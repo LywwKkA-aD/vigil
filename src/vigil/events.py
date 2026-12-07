@@ -32,17 +32,29 @@ def _text(content: Any) -> str:
     return str(content)
 
 
-def error_text(exc: BaseException, base_url: str, timeout: float = 1800) -> str:
-    seen: set[int] = set()
+def _chain(exc: BaseException) -> list[BaseException]:
+    """The exception and its causes: the libraries wrap a connection error several times."""
+    chain: list[BaseException] = []
     cause: BaseException | None = exc
-    while cause is not None and id(cause) not in seen:          # the framework may wrap the connection error
-        if silent(cause):
-            return (f"the model server took the request and then sent nothing for {timeout:g} s, so the request was given up. "
-                    "Check the server (/model status); /retry asks again.")
-        if isinstance(cause, (openai.APIConnectionError, ConnectionError)):
-            return UNREACHABLE.format(url=base_url)
-        seen.add(id(cause))
+    while cause is not None and all(cause is not seen for seen in chain):
+        chain.append(cause)
         cause = cause.__cause__ or cause.__context__
+    return chain
+
+
+def error_text(exc: BaseException, base_url: str, timeout: float = 1800) -> str:
+    chain = _chain(exc)
+    if any(silent(cause) for cause in chain):
+        return (f"the model server took the request and then sent nothing for {timeout:g} s, so the request was given up. "
+                "Check the server (/model status); /retry asks again.")
+    # The server was reached and then closed the connection before the reply was complete: it is running (or was),
+    # so "not reachable" would send the engineer the wrong way. A crash of the engine on every request looks like this.
+    dropped = next((c for c in chain if type(c).__name__ in ("RemoteProtocolError", "ReadError")), None)
+    if dropped is not None:
+        return (f"the model server closed the connection before its reply was complete ({dropped}). "
+                "Check the server and its log (/model status); /retry asks again.")
+    if any(isinstance(cause, (openai.APIConnectionError, ConnectionError)) for cause in chain):
+        return UNREACHABLE.format(url=base_url)
     if isinstance(exc, openai.APIStatusError):
         if exc.status_code == 400 and "context" in str(exc.message).lower() and "exceed" in str(exc.message).lower():
             return (f"the conversation no longer fits into the model's context ({exc.message}). "

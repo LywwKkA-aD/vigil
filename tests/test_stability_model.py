@@ -188,3 +188,13 @@ async def test_a_file_name_that_is_not_utf8_can_be_read_after_glob_listed_it(moc
         await asyncio.sleep(0.05)
     screen = term.text()
     assert "internal error" not in screen and "There is one file." in screen, screen
+
+
+# ---- what the engineer is told
+
+async def test_a_server_that_breaks_off_every_reply_is_not_reported_as_unreachable(bad_server, tmp_path):
+    broken = {"sse": [START, chunk({"content": "half "})], "chunked": True, "end": "break"}
+    srv = await bad_server([dict(broken), dict(broken), dict(broken)])
+    [events] = await ask(config(tmp_path, srv.url), "hello")
+    [error] = said(events, "error")
+    assert len(srv.requests) == 3 and "not reachable" not in error, error
