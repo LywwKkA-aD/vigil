@@ -119,15 +119,38 @@ def _run(cfg: Config, args, stdin: str | None) -> int:
     except OSError as problem:
         print(f"vigil: cannot read the task: {problem}", file=sys.stderr)
         return 2
+    problem = _json_problem(Path(args.json)) if args.json else None
+    if problem:                                              # found before any model work is spent on the run
+        print(f"vigil: cannot write the result to {args.json}: {problem}", file=sys.stderr)
+        return 2
     result = asyncio.run(run_task(cfg, text, skills=args.skill))
-    if args.json:
-        out = Path(args.json)
-        out.unlink(missing_ok=True)                          # a new file, so the mode below holds
-        with os.fdopen(os.open(out, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
-            f.write(json.dumps(result, ensure_ascii=False, indent=1))
     if result["answer"]:
         print(result["answer"])
+    code = 0
     if result["error"]:
         print(f"vigil: {result['error']}", file=sys.stderr)
-        return 2 if result["unreachable"] else 1
-    return 0
+        code = 2 if result["unreachable"] else 1
+    if args.json:
+        try:
+            _write_json(Path(args.json), result)
+        except OSError as problem:
+            print(f"vigil: cannot write the result to {args.json}: {problem.strerror or problem}", file=sys.stderr)
+            code = code or 1
+    return code
+
+
+def _json_problem(out: Path) -> str | None:
+    """Why the result file cannot be written at `out`, or None. Only a regular file is ever replaced."""
+    if not out.parent.is_dir():
+        return f"{out.parent} is not a directory"
+    if not os.access(out.parent, os.W_OK | os.X_OK):
+        return f"{out.parent} is not writable"
+    if out.exists() and not out.is_symlink() and not out.is_file():
+        return "it is not a regular file"
+    return None
+
+
+def _write_json(out: Path, result: dict) -> None:
+    out.unlink(missing_ok=True)                              # a new file, so the mode below holds
+    with os.fdopen(os.open(out, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
+        f.write(json.dumps(result, ensure_ascii=False, indent=1))

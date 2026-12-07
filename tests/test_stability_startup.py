@@ -1,0 +1,90 @@
+"""Start-up, settings and the command line: what the engineer meets when something around the program is wrong.
+Each test states the right behaviour for a defect a stability hunt found; the program runs as a real subprocess."""
+import asyncio
+import os
+import shutil
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from tests.conftest import DOWN
+from vigil.config import Config
+from vigil.sandbox import sandbox_available
+
+needs_sandbox = pytest.mark.skipif(not sandbox_available(), reason="bwrap is not installed")
+
+
+def _env(tmp_path, **extra):
+    env = {**os.environ, "VIGIL_STATE_DIR": str(tmp_path / "state"), "VIGIL_DATA_DIR": str(tmp_path / "data"),
+           "XDG_CONFIG_HOME": str(tmp_path / "cfg"), "TERM": "xterm-256color"}
+    for key, value in extra.items():
+        if value is None:
+            env.pop(key, None)
+        else:
+            env[key] = value
+    return env
+
+
+async def vigil(tmp_path, *argv, env=None, cwd=None, stdin=b"", url=DOWN):
+    """The program as the engineer starts it; the model and embedding URLs never point at a real server."""
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, "-m", "vigil", "--set", f"base_url={url}", "--set", f"embed_url={DOWN}", *argv,
+        stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, env=env or _env(tmp_path), cwd=cwd or tmp_path)
+    try:
+        out, err = await asyncio.wait_for(process.communicate(stdin), 120)
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+    return process.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+
+
+def _fake(folder: Path, name: str, body: str) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    program = folder / name
+    program.write_text("#!/bin/sh\n" + body)
+    program.chmod(0o755)
+    return folder
+
+
+@pytest.fixture
+def task(tmp_path):
+    path = tmp_path / "task.txt"
+    path.write_text("say hello")
+    return path
+
+
+# ---- the command line
+
+
+async def test_run_does_not_lose_the_answer_when_the_json_path_cannot_be_written(mock_server, tmp_path, task):
+    srv = await mock_server([{"content": "the firewall is fine"}])
+    code, out, err = await vigil(tmp_path, "run", "--task", str(task), "--json", str(tmp_path / "missing" / "out.json"),
+                                 url=srv.url)
+    assert "Traceback" not in err
+    assert not srv.requests or "the firewall is fine" in out          # refused before the model call, or answer kept
+
+
+@pytest.mark.parametrize("where", ["dir", "missing-dir"])
+async def test_a_json_path_that_is_not_a_writable_file_is_refused_before_the_model_is_asked(mock_server, tmp_path, task, where):
+    srv = await mock_server([{"content": "the firewall is fine"}])
+    target = tmp_path if where == "dir" else tmp_path / "missing" / "out.json"
+    code, _, err = await vigil(tmp_path, "run", "--task", str(task), "--json", str(target), url=srv.url)
+    assert code == 2 and not srv.requests and "Traceback" not in err and str(target) in err
+    assert tmp_path.is_dir()
+
+
+async def test_the_answer_is_printed_before_a_failing_json_write(mock_server, tmp_path, monkeypatch, capsys):
+    from vigil import cli
+    srv = await mock_server([{"content": "the firewall is fine"}])
+    task = tmp_path / "task.txt"
+    task.write_text("check")
+    monkeypatch.setattr(cli, "_write_json", lambda out, result: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+    code = await asyncio.to_thread(cli.main, ["--workspace", str(tmp_path), "--set", f"base_url={srv.url}", "run",
+                                              "--task", str(task), "--json", str(tmp_path / "out.json")])
+    captured = capsys.readouterr()
+    assert code == 1 and "the firewall is fine" in captured.out and "No space left on device" in captured.err
