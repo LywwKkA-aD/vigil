@@ -135,7 +135,13 @@ class LocalChat(ChatOpenAI):
     async def _astream(self, *args: Any, **kwargs: Any):
         calls: list[tuple[int, dict]] = []      # (index, call) in the order the calls began
         latest: dict[int, dict] = {}            # the call each index is adding to now
+        usage = None                            # the server's last count for this request
         async for generation in super()._astream(*args, **kwargs):
+            # Pieces are added up into the reply, and so are their counts. Some servers repeat a running total on
+            # every piece (or on the last two), which would multiply it: only the last count is kept.
+            if isinstance(generation.message, AIMessageChunk) and generation.message.usage_metadata:
+                usage = generation.message.usage_metadata
+                generation.message.usage_metadata = None
             for tc in getattr(generation.message, "tool_call_chunks", None) or []:
                 index, new_id = tc.get("index") or 0, tc.get("id") or ""
                 slot = latest.get(index)
@@ -147,9 +153,10 @@ class LocalChat(ChatOpenAI):
                 slot["args"] += tc.get("args") or ""
                 slot["id"] = slot["id"] or new_id
             yield generation
-        if calls:
+        if calls or usage:
             ordered = [call for _, call in sorted(calls, key=lambda pair: pair[0])]
-            yield ChatGenerationChunk(message=AIMessageChunk(content="", additional_kwargs={_RAW: json.dumps(ordered)}))
+            yield ChatGenerationChunk(message=AIMessageChunk(content="", usage_metadata=usage,
+                                                             additional_kwargs={_RAW: json.dumps(ordered)} if calls else {}))
 
     async def ainvoke(self, input: Any, config: Any = None, **kwargs: Any) -> AIMessage:
         return finalize(await super().ainvoke(input, config, **kwargs))

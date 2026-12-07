@@ -282,3 +282,15 @@ async def test_a_call_streamed_in_pieces_that_each_repeat_its_id_stays_one_call(
     [events] = await ask(config(tmp_path, srv.url), "list the folder")
     calls = [e for e in events if e["type"] == "tool_call"]
     assert [(c["name"], c["args"]) for c in calls] == [("ls", {"path": "/"})]
+
+
+async def test_usage_the_server_repeats_on_every_chunk_is_not_added_up(bad_server, tmp_path):
+    # running totals on each chunk (vLLM / SGLang continuous usage stats); the last one is the count of the request
+    def counted(delta, n, finish=None):
+        return chunk(delta, finish, usage={"prompt_tokens": 30000, "completion_tokens": n, "total_tokens": 30000 + n})
+    pieces = [counted({"role": "assistant", "content": None}, 0), *(counted({"content": c}, i + 1) for i, c in enumerate("hello")),
+              counted({}, 5, "stop"), DONE]
+    srv = await bad_server([{"sse": pieces}])
+    [events] = await ask(config(tmp_path, srv.url), "hello")
+    [used] = [e for e in events if e["type"] == "usage"]
+    assert (used["prompt_tokens"], used["completion_tokens"]) == (30000, 5), used
