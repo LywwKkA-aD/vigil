@@ -147,13 +147,14 @@ class App:
     @contextmanager
     def _stop_keys(self, stop: Callable[[], None] | None = None):
         """While an answer (or a command given as `stop`) runs, Esc or Ctrl-C stops it, and so does SIGINT; other
-        keys are ignored, also those typed ahead with the request."""
+        keys are ignored, also those typed ahead with the request. An Esc followed by another key in the same read
+        is the Alt prefix of that key (Alt-Enter), not a stop."""
         self._drop_typed_keys()
         stop = stop or self.session.cancel
 
         def on_keys() -> None:
             presses = [*self._input.read_keys(), *self._input.flush_keys()]
-            if any(p.key in (Keys.Escape, Keys.ControlC) for p in presses):
+            if any(p.key == Keys.ControlC for p in presses) or (presses and presses[-1].key == Keys.Escape):
                 stop()
 
         before, self._stop = self._stop, stop

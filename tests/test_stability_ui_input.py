@@ -396,3 +396,14 @@ async def test_an_interrupt_signal_during_an_answer_cancels_it_like_ctrl_c(mock_
         await asyncio.sleep(0.05)
     assert srv.dropped == 1 and term.process.poll() is None
 
+
+async def test_alt_enter_typed_during_an_answer_does_not_cancel_it(mock_server, launch):
+    srv = await mock_server([{"content": "slow answer", "delay": 2}])
+    term = launch(srv.url)
+    await input_line(term)
+    term.send("question\r")
+    await requests_reach(srv, 1)
+    term.send("and also\x1b\r")                         # Alt-Enter: the documented key for a new line
+    await term.wait_for("slow answer", timeout=30)
+    assert "cancelled" not in term.text()
+
