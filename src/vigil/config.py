@@ -9,6 +9,7 @@ EFFORTS = ("off", "high", "xhigh")
 SEND_THINKING = ("all", "off")
 THEMES = ("ember", "ember-light", "terminal")
 INSTRUCTIONS = ("all", "user", "off")
+HINTS = ("on", "off")
 _TRUE, _FALSE = {"true", "yes", "on", "1"}, {"false", "no", "off", "0"}
 
 
@@ -54,6 +55,8 @@ class Config:
     embed_model: str = "Qwen3-Embedding-0.6B"      # sent as the model name; vectors of another model are not mixed
     instructions: str = "all"        # instruction files: all (the engineer's own and trusted workspace files),
                                      # user (only ~/.config/vigil/instructions.md) or off (none; measurements use this)
+    hints: str = "on"                # on: vigil appends short facts to tool results (syntax errors, known failures,
+                                     # repeated calls, failing streaks, tested copies); off: results stay as they are
 
     @classmethod
     def load(cls, path: Path | None = None, **overrides) -> "Config":
@@ -85,6 +88,8 @@ class Config:
             raise ValueError(f"reasoning_effort must be one of {', '.join(EFFORTS)}, got {cfg.reasoning_effort!r}")
         if cfg.instructions not in INSTRUCTIONS:
             raise ValueError(f"instructions must be one of {', '.join(INSTRUCTIONS)}, got {cfg.instructions!r}")
+        if cfg.hints not in HINTS:
+            raise ValueError(f"hints must be one of {', '.join(HINTS)}, got {cfg.hints!r}")
         return cfg
 
 

@@ -94,3 +94,10 @@ def test_instruction_files_are_all_used_by_default_and_the_setting_takes_only_kn
     assert Config.load(None, workspace=tmp_path, instructions="off").instructions == "off"
     with pytest.raises(ValueError, match="instructions must be one of all, user, off"):
         Config.load(None, workspace=tmp_path, instructions="none")
+
+
+def test_tool_result_hints_are_on_by_default_and_the_setting_takes_only_on_or_off(tmp_path):
+    assert Config.load(None, workspace=tmp_path).hints == "on"
+    assert Config.load(None, workspace=tmp_path, hints="off").hints == "off"
+    with pytest.raises(ValueError, match="hints must be one of on, off"):
+        Config.load(None, workspace=tmp_path, hints="true")
