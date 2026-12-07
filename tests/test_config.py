@@ -108,3 +108,14 @@ def test_tool_result_hints_are_on_by_default_and_the_setting_takes_only_on_or_of
     assert Config.load(None, workspace=tmp_path, hints="off").hints == "off"
     with pytest.raises(ValueError, match="hints must be one of on, off"):
         Config.load(None, workspace=tmp_path, hints="true")
+
+
+def test_answer_checks_are_on_by_default_switch_off_by_text_and_take_only_true_or_false(tmp_path):
+    from vigil.config import parse_overrides
+    assert Config.load(None, workspace=tmp_path).answer_checks is True
+    assert parse_overrides(["answer_checks=off"]) == {"answer_checks": False}
+    assert Config.load(None, workspace=tmp_path, **parse_overrides(["answer_checks=off"])).answer_checks is False
+    f = tmp_path / "vigil.toml"
+    f.write_text('answer_checks = "off"\n')                    # a string in the file would read as true
+    with pytest.raises(ValueError, match="answer_checks must be true or false"):
+        Config.load(f, workspace=tmp_path)

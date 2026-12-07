@@ -1,7 +1,8 @@
 """One flat stream of JSON-serialisable events for a run; the terminal, the headless runner and the log all read it.
 
 Event types: thinking_delta, text_delta {text}; tool_call {id, name, args[, error]}; tool_result {id, name, text, ok};
-approval_request {id, name, args}; requirements {items}; check {kind, unmet}; usage {prompt_tokens,
+approval_request {id, name, args}; requirements {items}; check {kind, unmet} (kind format: {demand, removed}, the
+text cut from the answer); usage {prompt_tokens,
 completion_tokens, cached_tokens, thinking_sent, tok_per_s, first_token_s} (thinking_sent: estimated tokens of earlier
 thinking the request carried; None when thinking is not sent back); notice {text} (the run stopped short of an
 answer); error {text};

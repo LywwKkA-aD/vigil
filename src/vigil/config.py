@@ -45,6 +45,9 @@ class Config:
     ask_writes: bool = False
     check_ran_code: bool = True
     check_requirements: bool = False
+    answer_checks: bool = True             # mechanical checks of the final answer, no model call: a JSON-only (or one
+                                           # code block only) answer is cut down to that object or block; named output
+                                           # files that are missing and written files that do not parse go back once
     theme: str = "ember"
     compact_at: float = 0.75
     remote: str = "none"             # "none": the models run on this machine; otherwise a host alias from ~/.ssh/config
@@ -89,6 +92,8 @@ class Config:
             raise ValueError(f"send_thinking must be one of {', '.join(SEND_THINKING)}, got {cfg.send_thinking!r}")
         if cfg.reasoning_effort not in EFFORTS:
             raise ValueError(f"reasoning_effort must be one of {', '.join(EFFORTS)}, got {cfg.reasoning_effort!r}")
+        if not isinstance(cfg.answer_checks, bool):
+            raise ValueError(f"answer_checks must be true or false, got {cfg.answer_checks!r}")
         if cfg.instructions not in INSTRUCTIONS:
             raise ValueError(f"instructions must be one of {', '.join(INSTRUCTIONS)}, got {cfg.instructions!r}")
         if cfg.prompt not in PROMPTS:

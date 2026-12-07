@@ -22,7 +22,8 @@ def call(name, **args):
 async def go(mock_server, tmp_path, script, frame=None, **cfg):
     """Runs one request; returns the stored tool results (in order) and the server."""
     srv = await mock_server([*script, {"content": "done"}])
-    config = Config.load(None, workspace=tmp_path / "ws", base_url=srv.url, check_ran_code=False,
+    # the end-of-run checks are off: these tests are about what a tool result says at the moment it is stored
+    config = Config.load(None, workspace=tmp_path / "ws", base_url=srv.url, check_ran_code=False, answer_checks=False,
                          state_dir=tmp_path / "state", **cfg)
     config.workspace.mkdir(exist_ok=True)
     agent = build_agent(config, InMemorySaver(), session_id="s1", frame=frame)
