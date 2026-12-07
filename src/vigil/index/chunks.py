@@ -54,7 +54,7 @@ class _Unit:
 
 @dataclass
 class _Section:
-    path: list[str]
+    levels: list[tuple[int, str]]  # the headings above and including this one: (level, text)
     heading: str = ""            # the heading line as written, used when the section is carried into the next
     units: list[_Unit] = field(default_factory=list)
 
@@ -117,7 +117,7 @@ def _front_matter(lines: list[str]) -> tuple[str | None, list[str]]:
 
 
 def _sections(lines: list[str]) -> list[_Section]:
-    sections = [_Section(path=[])]
+    sections = [_Section(levels=[])]
     stack: list[tuple[int, str]] = []
     para: list[tuple[int, str]] = []
     code: list[tuple[int, str]] | None = None
@@ -145,8 +145,7 @@ def _sections(lines: list[str]) -> list[_Section]:
             while stack and stack[-1][0] >= level:
                 stack.pop()
             stack.append((level, title))
-            sections.append(_Section(path=[t for _, t in stack], heading=line.strip()))
-            sections[-1].level_path = list(stack)      # type: ignore[attr-defined]
+            sections.append(_Section(levels=list(stack), heading=line.strip()))
             continue
         if not line.strip():
             flush_para()
@@ -235,13 +234,12 @@ def parse_markdown(text: str, title: str | None = None, *, fallback: str | None 
     meta_title, lines = _front_matter(lines)
     lines = _clean(lines)
     sections = _sections(lines)
-    top = [s for s in sections if getattr(s, "level_path", None) and len(s.level_path) == 1 and s.level_path[0][0] == 1]
+    top = [s for s in sections if len(s.levels) == 1 and s.levels[0][0] == 1]
     single_h1 = len(top) == 1
-    doc_title = meta_title or title or (top[0].path[0] if single_h1 else None) or fallback or "untitled"
+    doc_title = meta_title or title or (top[0].levels[0][1] if single_h1 else None) or fallback or "untitled"
 
     def path_of(section: _Section) -> list[str]:
-        levels = getattr(section, "level_path", [])
-        return [t for lvl, t in levels if not (single_h1 and lvl == 1)]
+        return [t for lvl, t in section.levels if not (single_h1 and lvl == 1)]
 
     doc = Document(title=doc_title)
     carry: _Unit | None = None
