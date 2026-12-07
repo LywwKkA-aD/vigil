@@ -279,3 +279,9 @@ async def test_the_settings_file_is_read_as_utf8_whatever_the_locale(tmp_path, l
     settings.write_text('theme = "тема"\n', encoding="utf-8")
     code, _, err = await vigil(tmp_path, "--config", str(settings), "skills", env=_env(tmp_path, **latin1))
     assert code == 2 and "Traceback" not in err and "\\u0442\\u0435\\u043c\\u0430" in err   # escaped by stderr, not garbled
+
+
+async def test_an_answer_the_locale_cannot_show_is_not_a_traceback(mock_server, tmp_path, task, latin1):
+    srv = await mock_server([{"content": "Готово — правила в порядке"}])
+    code, out, err = await vigil(tmp_path, "run", "--task", str(task), url=srv.url, env=_env(tmp_path, **latin1))
+    assert "Traceback" not in err and code == 0 and "?" in out

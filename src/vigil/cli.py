@@ -129,6 +129,8 @@ def _run(cfg: Config, args, stdin: str | None) -> int:
         print(f"vigil: cannot write the result to {args.json}: {problem}", file=sys.stderr)
         return 2
     result = asyncio.run(run_task(cfg, text, skills=args.skill))
+    if hasattr(sys.stdout, "reconfigure"):                   # a locale that cannot show every character: the answer
+        sys.stdout.reconfigure(errors="replace")             # is printed with ?, and --json keeps it whole
     if result["answer"]:
         print(result["answer"])
     code = 0
