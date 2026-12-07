@@ -6,8 +6,10 @@ they were, Windows line endings included. A write never opens a named pipe, sock
 file operation runs in a thread that the program does not wait for when it ends, so one that never returns (a hung
 network mount) cannot keep the program from exiting."""
 import asyncio
+import errno
 import os
 import stat
+import tempfile
 import threading
 from functools import partial
 from pathlib import Path
@@ -52,6 +54,32 @@ async def detached(fn, *args, **kwargs):
 
     threading.Thread(target=work, name="vigil-file-tool", daemon=True).start()
     return await future
+
+
+def _replace(target: Path, data: bytes) -> None:
+    """Make `data` the content of the existing file `target` without a moment in which it is half written: the bytes
+    go into a new file beside it, which then takes its place with its mode. A full disk leaves the old file whole.
+    Where no new file can be made beside it (a folder that is not writable), the file is written in place."""
+    mode = stat.S_IMODE(os.stat(target).st_mode)
+    if not os.access(target, os.W_OK):                  # a rename would replace a file the engineer made read-only
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(target))
+    try:
+        fd, temporary = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".vigil-new", dir=target.parent)
+    except PermissionError:
+        with os.fdopen(os.open(target, os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW), "wb") as handle:
+            handle.write(data)
+        return
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        os.chmod(temporary, mode)
+        os.replace(temporary, target)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
 
 
 def _size(size: int) -> str:
@@ -128,7 +156,13 @@ class WorkspaceFiles(FilesystemBackend):
         if mode is not None and not stat.S_ISREG(mode) and not stat.S_ISLNK(mode):
             return WriteResult(error=f"Error writing file '{file_path}': it is not a regular file (a named pipe, socket, "
                                      "device or directory); nothing was written")
-        return super().write(file_path, content)
+        if mode is None or stat.S_ISLNK(mode):
+            return super().write(file_path, content)          # a new file; a link is refused there in its own words
+        try:
+            _replace(target, content.encode("utf-8"))
+        except (OSError, UnicodeEncodeError) as problem:
+            return WriteResult(error=f"Error writing file '{file_path}': {problem}")
+        return WriteResult(path=file_path)
 
     def edit(self, file_path: str, old_string: str, new_string: str, replace_all: bool = False) -> EditResult:
         """The framework's edit read the file with universal newlines and wrote it back with LF only, so a one-line
@@ -155,8 +189,9 @@ class WorkspaceFiles(FilesystemBackend):
             if isinstance(result, str):
                 return EditResult(error=result)
             changed, occurrences = result
-            with os.fdopen(os.open(target, os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW), "wb") as handle:
-                handle.write(changed.encode("utf-8", "surrogateescape"))
+            if os.path.islink(target):                    # replaced since it was read: not followed
+                return EditResult(error=f"Error editing file '{file_path}': it is a link")
+            _replace(target, changed.encode("utf-8", "surrogateescape"))
             return EditResult(path=file_path, occurrences=int(occurrences))
         except (OSError, UnicodeError) as problem:
             return EditResult(error=f"Error editing file '{file_path}': {problem}")
