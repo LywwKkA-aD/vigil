@@ -20,10 +20,10 @@ CAP = 8000                       # characters per file that reach the model
 MAX_BYTES = 1_000_000            # a larger file is not read at all
 WORKSPACE_FILES = ("AGENTS.md", ".vigil/instructions.md")
 
-_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.S)
+COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.S)
 # A line that looks like the start or the end of an instruction section: instruction text must not be able to close
 # its own section and open one that claims more authority.
-_BOUNDARY = re.compile(r"[\s#>*_`=-]*(?:end of the |end of )?instructions (?:from the engineer|for this workspace)", re.I)
+BOUNDARY = re.compile(r"[\s#>*_`=-]*(?:end of the |end of )?instructions (?:from the engineer|for this workspace)", re.I)
 
 _USER = """\
 Instructions from the engineer
@@ -127,9 +127,9 @@ def _shown(path: Path) -> str:
 
 
 def _clean(raw: bytes) -> tuple[str, bool, int]:
-    text = sanitize(_COMMENT.sub("", raw.decode("utf-8", errors="replace")))
+    text = sanitize(COMMENT.sub("", raw.decode("utf-8", errors="replace")))
     lines = text.split("\n")
-    kept = [line for line in lines if not _BOUNDARY.match(line)]
+    kept = [line for line in lines if not BOUNDARY.match(line)]
     text = "\n".join(kept).strip()
     if len(text) <= CAP:
         return text, False, len(lines) - len(kept)
@@ -137,7 +137,7 @@ def _clean(raw: bytes) -> tuple[str, bool, int]:
     return (head.rsplit("\n", 1)[0] if "\n" in head else head).rstrip(), True, len(lines) - len(kept)
 
 
-def _read(path: Path) -> bytes:
+def read_plain(path: Path) -> bytes:
     """The bytes of a plain file, without waiting on a pipe or reading a device."""
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     try:
@@ -159,7 +159,7 @@ def _load(cfg: Config, kind: str, path: Path, shown: str) -> InstructionFile | N
     if kind == "workspace" and not path.resolve().is_relative_to(Path(cfg.workspace).resolve()):
         return replace(entry, problem="it links to a file outside the workspace")
     try:
-        raw = _read(path)
+        raw = read_plain(path)
     except (OSError, ValueError) as problem:
         return replace(entry, problem=str(problem) if isinstance(problem, ValueError) else problem.strerror or str(problem))
     digest = hashlib.sha256(raw).hexdigest()

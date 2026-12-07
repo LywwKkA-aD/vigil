@@ -15,6 +15,7 @@ class Frame:
     run_host: bool = True                # somebody can approve a command outside the sandbox
     sections: tuple[str, ...] = ()       # blocks of text that follow the rules, in this order
     reattach: tuple = ()                 # providers of text attached again after a compaction (vigil.reattach)
+    skills: tuple = ()                   # the skills of the catalogue (vigil.skills.SkillFile), bodies frozen at the start
 
 
 def make_frame(cfg: Config, *, interactive: bool = True) -> Frame:
