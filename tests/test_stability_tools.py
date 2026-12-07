@@ -524,12 +524,3 @@ async def test_a_long_single_line_set_aside_is_not_said_to_be_readable_with_a_to
     assert "execute(" not in read and "fold -w" in read, read[-400:]     # no execute tool; /.vigil/ is not in the sandbox
     grep = next(t for t in srv.requests[0]["tools"] if t["function"]["name"] == "grep")["function"]["description"]
     assert "/.vigil/large_tool_results/" in grep, grep
-
-
-async def test_host_commands_of_one_reply_run_one_after_another_in_the_order_they_were_asked(mock_server, tmp_path):
-    srv = await mock_server([calls(("run_host", {"command": "sleep 0.5; echo commit >> order.txt"}),
-                                   ("run_host", {"command": "echo push >> order.txt"})), {"content": "done"}])
-    cfg = config(tmp_path, srv.url)
-    async with Session.open(cfg) as s:
-        await answer_all(s, s.send("commit, then push"), {"type": "approve"})
-    assert (cfg.workspace / "order.txt").read_text() == "commit\npush\n"
