@@ -22,8 +22,9 @@ from langgraph.types import Command
 from vigil.agent import build_agent
 from vigil.frame import Frame, make_frame, probed_frame
 from vigil.checks import NOTE
-from vigil.compact import compact
+from vigil.compact import REQUEST, SUMMARY, compact, is_request
 from vigil.config import Config
+from vigil.reattach import is_reattached
 from vigil.events import approval_event, stream_events
 from vigil.instructions import Found, add_to_frame, find
 from vigil import skills as skillset
@@ -46,8 +47,20 @@ def _private_file(path: Path) -> None:
     os.chmod(path, 0o600)
 
 
-def _is_request(msg: Any) -> bool:
-    return isinstance(msg, HumanMessage) and not msg.additional_kwargs.get(NOTE)
+def _last_request(messages: list) -> tuple[int, str | None, bool] | None:
+    """Where the last request and its answer start, the request's text, and whether a compaction replaced the request.
+    A replaced request lives on in the summary: what follows the summary (and the text attached again after it) is
+    its answer, and its text is the copy the summary keeps (None when the summary keeps none)."""
+    for i in range(len(messages) - 1, -1, -1):
+        m = messages[i]
+        if is_request(m):
+            return i, m.content if isinstance(m.content, str) else str(m.content), False
+        if isinstance(m, HumanMessage) and m.additional_kwargs.get(SUMMARY):
+            start = i + 1
+            while start < len(messages) and is_reattached(messages[start]):
+                start += 1
+            return start, m.additional_kwargs.get(REQUEST), True
+    return None
 
 
 class Session:
@@ -278,21 +291,21 @@ class Session:
         """Continue a run that stopped (error, cancel), or ask the last request again if it had finished."""
         state = await self.agent.aget_state(self._config)
         messages = state.values.get("messages", [])
-        requests = [m for m in messages if _is_request(m)]
+        found = _last_request(messages)
         if state.interrupts:                       # e.g. an approved command was cancelled: ask for it again
             stream = self._waiting([approval_event(i) for i in state.interrupts])
-        elif not requests:
-            stream = self._failed("there is nothing to retry")
-        elif state.next:
+        elif state.next:                           # its request may have been compacted away: it continues all the same
             self._write({"type": "retry", "mode": "continue"})
             stream = self._run(None)
+        elif found is None or found[1] is None:
+            stream = self._failed("there is nothing to retry" if found is None else
+                                  "the last request was replaced by a summary and cannot be asked again; type it again")
         else:
-            text = requests[-1].content
-            after = messages[max(i for i, m in enumerate(messages) if m is requests[-1]) + 1:]
-            pinned = [n for m in after if isinstance(m, HumanMessage) and m.additional_kwargs.get(NOTE) == PINNED
+            start, text, _ = found
+            pinned = [n for m in messages[start:] if isinstance(m, HumanMessage) and m.additional_kwargs.get(NOTE) == PINNED
                       for n in m.additional_kwargs.get(PINS) or []]
-            await self.undo()
-            stream = self.send(text if isinstance(text, str) else str(text), skills=pinned)
+            await self._remove(messages, start)
+            stream = self.send(text, skills=pinned)
         async for event in stream:
             yield event
 
@@ -332,11 +345,16 @@ class Session:
         return info
 
     async def undo(self) -> bool:
-        """Remove the last request and everything after it from the conversation. Files are not restored."""
+        """Remove the last request and everything after it from the conversation. Files are not restored. False:
+        there is no request, or a compaction replaced it, and the summary must stay (it holds the earlier work too)."""
         messages = await self.messages()
-        start = max((i for i, m in enumerate(messages) if _is_request(m)), default=None)
-        if start is None:
+        found = _last_request(messages)
+        if found is None or found[2]:
             return False
-        await self.agent.aupdate_state(self._config, {"messages": [RemoveMessage(id=m.id) for m in messages[start:]]})
-        self._write({"type": "undo", "removed": len(messages) - start})
+        await self._remove(messages, found[0])
         return True
+
+    async def _remove(self, messages: list, start: int) -> None:
+        if start < len(messages):
+            await self.agent.aupdate_state(self._config, {"messages": [RemoveMessage(id=m.id) for m in messages[start:]]})
+            self._write({"type": "undo", "removed": len(messages) - start})
