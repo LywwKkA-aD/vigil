@@ -88,3 +88,25 @@ async def test_the_answer_is_printed_before_a_failing_json_write(mock_server, tm
                                               "--task", str(task), "--json", str(tmp_path / "out.json")])
     captured = capsys.readouterr()
     assert code == 1 and "the firewall is fine" in captured.out and "No space left on device" in captured.err
+
+
+@pytest.mark.parametrize("kind", ["missing", "file"])
+async def test_a_workspace_that_is_not_a_directory_is_refused_before_the_model_is_asked(mock_server, tmp_path, task, kind):
+    srv = await mock_server([{"tool_calls": [{"id": "id-run", "name": "run", "arguments": '{"command": "ls"}'}]},
+                             {"content": "done"}])
+    workspace = tmp_path / "ws"
+    if kind == "file":
+        workspace.write_text("not a folder")
+    code, _, err = await vigil(tmp_path, "run", "--task", str(task), "--workspace", str(workspace), url=srv.url)
+    assert code == 2 and "workspace" in err and not srv.requests
+
+
+@pytest.mark.parametrize("command", [[], ["skills"]])
+async def test_the_terminal_and_the_skill_list_refuse_a_workspace_that_is_not_a_directory(tmp_path, command):
+    code, _, err = await vigil(tmp_path, "--workspace", str(tmp_path / "moved"), *command)
+    assert code == 2 and f"workspace {tmp_path / 'moved'} is not a directory" in err
+
+
+async def test_doctor_still_reports_a_workspace_that_is_not_a_directory_among_its_checks(tmp_path):
+    code, out, _ = await vigil(tmp_path, "--workspace", str(tmp_path / "moved"), "doctor")
+    assert code == 1 and "FAIL  workspace:" in out and "python" in out

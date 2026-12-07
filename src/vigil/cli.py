@@ -70,6 +70,9 @@ def main(argv: list[str] | None = None, stdin: str | None = None) -> int:
     except (ValueError, OSError) as problem:
         print(f"vigil: {problem}", file=sys.stderr)
         return 2
+    if args.command in (None, "run", "skills") and not cfg.workspace.is_dir():   # doctor reports it among its checks
+        print(f"vigil: workspace {cfg.workspace} is not a directory; give one with --workspace DIR", file=sys.stderr)
+        return 2
     if args.command == "run":
         return _run(cfg, args, stdin)
     if args.command == "model":
