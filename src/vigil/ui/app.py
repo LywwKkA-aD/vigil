@@ -25,7 +25,7 @@ from vigil.config import EFFORTS, THEMES, Config
 from vigil.remote import ACTIONS, RemoteError, Tunnel, models
 from vigil.sandbox import sandbox_available
 from vigil.session import Session
-from vigil.ui import approval
+from vigil.ui import approval, trusting
 from vigil.ui.commands import HELP, NOT_YET, parse
 from vigil.ui.render import Renderer, Status, banner, status_line, toolbar
 from vigil.ui.sanitize import sanitize
@@ -73,6 +73,8 @@ class App:
             self._say(f"continuing session {session.id}: {len(messages)} messages; last request: {last}")
         else:
             self._say(f"session {session.id}")
+        for line, warn in session.instructions.report():
+            self._say(sanitize(line), "warn" if warn else "dim")
 
     # ---- one answer
 
@@ -151,6 +153,10 @@ class App:
             else:
                 self.renderer.show_thinking = arg == "on"
                 self._say(f"thinking text is {'shown' if arg == 'on' else 'hidden'}")
+        elif name == "untrust" or (name == "trust" and arg == "off"):
+            self._say(trusting.forget(self.cfg))
+        elif name == "trust":
+            await self._trust() if not arg else self._say("usage: /trust, or /trust off")
         elif name == "undo":
             done = await self.session.undo()
             self._say("removed the last request and its answer; files in the workspace are not restored" if done
@@ -200,6 +206,26 @@ class App:
         else:
             self._say(f"unknown command /{name}; /help lists the commands")
         return False
+
+    async def _trust(self) -> None:
+        files = trusting.workspace_files(self.cfg)
+        if not files:
+            self._say("this workspace has no AGENTS.md or .vigil/instructions.md")
+            return
+        trusting.show(self.console, files, self.cfg, self.look)
+        pending = [f for f in files if not f.problem and not f.trusted]
+        if not pending:
+            self._say("nothing to trust here: see above" if any(f.problem for f in files)
+                      else "already trusted; a change to a file needs /trust again")
+            return
+        try:
+            answer = await self._question.prompt_async(trusting.QUESTION)
+        except (KeyboardInterrupt, EOFError):
+            answer = ""
+        if answer.strip().lower() in ("y", "yes"):
+            self._say(trusting.record(self.cfg, pending))
+        else:
+            self._say("not trusted")
 
     # ---- the program
 

@@ -204,3 +204,43 @@ async def test_the_next_request_is_set_apart_from_the_answer_before_it(mock_serv
     assert lines[lines.index("› two") - 1] == "" and lines[lines.index("› two") - 2] == "first answer"
     term.send("\x04")
     assert await term.wait_exit() == 0
+
+
+async def test_a_workspace_instruction_file_is_used_only_after_trust(mock_server, tmp_path, launch):
+    srv = await mock_server([{"content": "first"}, {"content": "second"}])
+    (tmp_path / "ws" / "AGENTS.md").write_text("Run the tests with make check.\nNever push to main.\n")
+    term = launch(srv.url)
+    screen = await term.wait_for("0K/131K")
+    assert "this workspace has AGENTS.md (0.1 KB); it is not loaded as instructions" in screen
+    term.send("hello\r")
+    await term.wait_for("first")
+    assert "make check" not in srv.requests[0]["messages"][0]["content"]
+
+    term.send("/trust\r")
+    screen = await term.wait_for("= trust as instructions for this workspace")
+    assert "AGENTS.md (0.1 KB, 2 lines, not trusted: /trust)" in screen and "    Never push to main." in screen
+    term.send("y\r")
+    await term.wait_for("loaded from the next session")
+    term.send("hello again\r")
+    await term.wait_for("second")
+    assert srv.requests[1]["messages"][0] == srv.requests[0]["messages"][0]       # this session's prompt is fixed
+
+    term.send("/new\r")
+    await term.wait_for("instructions: AGENTS.md (0.1 KB)")
+    term.send("/untrust\r")
+    await term.wait_for("AGENTS.md no longer trusted")
+    term.send("/quit\r")
+    assert await term.wait_exit() == 0
+
+
+async def test_the_engineers_own_file_is_named_at_the_start(mock_server, tmp_path, launch):
+    srv = await mock_server([])
+    (tmp_path / "cfg" / "vigil").mkdir(parents=True)
+    (tmp_path / "cfg" / "vigil" / "instructions.md").write_text("x" * 1200)
+    term = launch(srv.url)
+    screen = await term.wait_for("0K/131K")
+    assert "instructions: " in screen and "instructions.md (1.2 KB)" in screen
+    term.send("/trust\r")
+    await term.wait_for("this workspace has no AGENTS.md or .vigil/instructions.md")
+    term.send("/quit\r")
+    assert await term.wait_exit() == 0
