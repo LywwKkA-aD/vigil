@@ -1,0 +1,109 @@
+import asyncio
+import json
+import os
+import sys
+
+import pytest
+
+from tests.ptyterm import PtyTerminal
+from vigil.sandbox import sandbox_available
+
+pytestmark = pytest.mark.skipif(not sandbox_available(), reason="bwrap is not installed")
+BIG = {"prompt_tokens": 12000, "completion_tokens": 345}
+
+
+def call(name, **args):
+    return {"tool_calls": [{"id": f"id-{name}", "name": name, "arguments": json.dumps(args)}]}
+
+
+@pytest.fixture
+def launch(tmp_path):
+    terminals = []
+    (tmp_path / "ws").mkdir()
+
+    def start(url, *extra):
+        env = {**os.environ, "VIGIL_STATE_DIR": str(tmp_path / "state"), "XDG_CONFIG_HOME": str(tmp_path / "cfg"),
+               "TERM": "xterm-256color", "NO_COLOR": ""}
+        env.pop("NO_COLOR")
+        term = PtyTerminal([sys.executable, "-m", "vigil", "--workspace", str(tmp_path / "ws"), "--set", f"base_url={url}", *extra],
+                           env, str(tmp_path))
+        terminals.append(term)
+        return term
+
+    yield start
+    for term in terminals:
+        term.close()
+
+
+async def test_a_whole_exchange_in_a_real_terminal(mock_server, tmp_path, launch):
+    srv = await mock_server([
+        {**call("run_host", command="echo from-host > host.txt"), "reasoning": "the host is needed", "usage": BIG},
+        {"content": "## Done\n\nThe file is **written**.", "usage": BIG},
+        {"content": "too late", "delay": 30},
+    ])
+    term = launch(srv.url)
+    await term.wait_for("qwen4 high │ context 0K / 180K")
+
+    term.send("write the file on the host\r")
+    screen = await term.wait_for("y = yes")
+    assert "OUTSIDE the sandbox" in screen and "echo from-host > host.txt" in screen and str(tmp_path / "ws") in screen
+    assert not (tmp_path / "ws" / "host.txt").exists()
+    term.send("y\r")
+    screen = await term.wait_for("The file is written.")
+    assert (tmp_path / "ws" / "host.txt").read_text() == "from-host\n"
+    await term.wait_for("context 12K / 180K")
+    screen = term.text()
+    assert screen.count("● run_host echo from-host > host.txt") == 1 and "✔" in screen and "**" not in screen
+
+    term.send("/effort xhigh\r")
+    await term.wait_for("qwen4 xhigh │")
+
+    term.send("/nonsense\r")
+    await term.wait_for("unknown command")
+
+    term.send("this one will be stopped\r")
+    for _ in range(200):
+        if len(srv.requests) == 3:
+            break
+        await asyncio.sleep(0.05)
+    assert len(srv.requests) == 3 and srv.requests[2]["reasoning_effort"] == "xhigh"
+    term.send("\x1b")
+    await term.wait_for("cancelled")
+
+    term.send("/undo\r")
+    await term.wait_for("removed")
+    term.send("/quit\r")
+    assert await term.wait_exit() == 0
+
+
+async def test_continue_shows_where_the_session_stands(mock_server, tmp_path, launch):
+    srv = await mock_server([{"content": "first answer"}])
+    term = launch(srv.url)
+    await term.wait_for("context 0K")
+    term.send("remember this request\r")
+    await term.wait_for("first answer")
+    term.send("\x04")
+    assert await term.wait_exit() == 0
+    term = launch(srv.url, "-c")
+    screen = await term.wait_for("continuing")
+    assert "2 messages" in screen and "remember this request" in screen
+    term.send("/quit\r")
+    assert await term.wait_exit() == 0
+
+
+async def test_model_server_down_is_reported_and_the_prompt_comes_back(tmp_path, launch):
+    term = launch("http://127.0.0.1:9/v1")
+    await term.wait_for("context 0K")
+    term.send("hello\r")
+    await term.wait_for("model server is not reachable at http://127.0.0.1:9/v1")
+    term.send("/help\r")
+    await term.wait_for("/effort off|high|xhigh")
+    term.send("/quit\r")
+    assert await term.wait_exit() == 0
+
+
+def test_without_a_terminal_the_program_says_what_to_use_instead(tmp_path):
+    import subprocess
+    done = subprocess.run([sys.executable, "-m", "vigil", "--workspace", str(tmp_path)], capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL, timeout=60, env={**os.environ, "VIGIL_STATE_DIR": str(tmp_path / "s")})
+    assert done.returncode == 2 and "vigil run" in done.stderr

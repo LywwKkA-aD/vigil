@@ -1,0 +1,176 @@
+import io
+
+import pyte
+import pytest
+from rich.console import Console
+
+from vigil.ui.commands import parse
+from vigil.ui.render import Renderer, Status, status_line
+from vigil.ui.sanitize import sanitize
+
+
+@pytest.mark.parametrize("dirty, clean", [
+    ("\x1b[31mred\x1b[0m", "red"),
+    ("\x1b[2J\x1b[Hwiped", "wiped"),
+    ("see \x1b]8;;http://evil.example\x07here\x1b]8;;\x07", "see here"),
+    ("\x1b]0;new title\x07text", "text"),
+    ("\x1b]52;c;ZXZpbA==\x1b\\text", "text"),
+    ("\x1bP1$r0m\x1b\\text", "text"),
+    ("a\rb", "ab"),
+    ("line\r\nnext", "line\nnext"),
+    ("bell\x07 null\x00 del\x7f", "bell null del"),
+    ("\x9b31mc1 csi\x9d0;t\x9c", "c1 csi"),
+    ("rtl ‮evil‬ ⁦x⁩", "rtl evil x"),
+    ("tab\tand\nnewline stay", "tab\tand\nnewline stay"),
+    ("кириллица │ ✔ 日本 🙂", "кириллица │ ✔ 日本 🙂"),
+    ("\x1b", ""),
+    ("cut \x1b[3", "cut "),
+])
+def test_sanitize(dirty, clean):
+    assert sanitize(dirty) == clean
+
+
+def test_status_line_format():
+    full = Status(model="qwen4", effort="high", context_used=12345, context_max=180224, tok_per_s=112.4, first_token_s=0.71)
+    assert status_line(full) == "qwen4 high │ context 12K / 180K │ 112 tok/s │ first token 0.7 s"
+    assert status_line(Status(model="qwen4", effort="off", context_max=180224)) == "qwen4 off │ context 0K / 180K │ – tok/s │ first token – s"
+
+
+@pytest.mark.parametrize("line, expected", [
+    ("/effort xhigh", ("effort", "xhigh")),
+    ("  /help  ", ("help", "")),
+    ("/resume 20261207-101500-ab12", ("resume", "20261207-101500-ab12")),
+    ("/hepl", ("hepl", "")),
+    ("/etc/passwd looks odd, why?", None),
+    ("what does /etc/shadow hold?", None),
+    ("/", None),
+    ("", None),
+])
+def test_command_parser(line, expected):
+    assert parse(line) == expected
+
+
+EVENTS = [
+    {"type": "thinking_delta", "text": "first I will "}, {"type": "thinking_delta", "text": "look at the file"},
+    {"type": "usage", "prompt_tokens": 1000, "completion_tokens": 40, "tok_per_s": 110.0, "first_token_s": 0.5},
+    {"type": "tool_call", "id": "c1", "name": "run", "args": {"command": "echo hi"}},
+    {"type": "tool_result", "id": "c1", "name": "run", "text": "hi\n[exit code 0]", "ok": True},
+    {"type": "tool_call", "id": "c2", "name": "edit_file", "args": {"file_path": "/a.py", "old_string": "x = 1", "new_string": "x = 2"}},
+    {"type": "tool_result", "id": "c2", "name": "edit_file", "text": "Successfully replaced 1 instance", "ok": True},
+    {"type": "tool_call", "id": "c3", "name": "run", "args": {"command": "false"}},
+    {"type": "tool_result", "id": "c3", "name": "run", "text": "(no output)\n[exit code 1]", "ok": True},
+    {"type": "requirements", "items": ["one function", "no imports"]},
+    {"type": "check", "kind": "requirements", "total": 2, "unmet": ["no imports"]},
+    {"type": "text_delta", "text": "## Result\n\nThe answer "}, {"type": "text_delta", "text": "is **4**.\n\n- point one\n- point two\n"},
+    {"type": "usage", "prompt_tokens": 12000, "completion_tokens": 345, "tok_per_s": 112.4, "first_token_s": 0.71},
+    {"type": "done", "reason": "answer"},
+]
+
+
+def render(events, **kw):
+    console = Console(record=True, width=100, file=io.StringIO())
+    renderer = Renderer(console, **kw)
+    for event in events:
+        renderer.feed(event)
+    return console.export_text(), renderer
+
+
+def test_finished_blocks_are_printed_once_each():
+    out, renderer = render(EVENTS)
+    assert out.count("● run echo hi") == 1 and out.count("● edit_file /a.py") == 1 and out.count("● run false") == 1
+    lines = out.splitlines()
+    assert "✔" in next(l for l in lines if "● run echo hi" in l) and "✘" in next(l for l in lines if "● run false" in l)
+    assert "- x = 1" in out and "+ x = 2" in out
+    assert out.count("Result") == 1 and "The answer is 4." in out and "**" not in out and "point two" in out
+    assert "2 requirements" in out and "1 of 2 not met" in out and "no imports" in out
+    assert "look at the file" not in out and out.count("thought") == 1
+    assert renderer.status.context_used == 12345 and renderer.status.tok_per_s == 112.4
+
+
+def test_thinking_text_is_shown_when_switched_on():
+    out, _ = render(EVENTS, show_thinking=True)
+    assert "first I will look at the file" in out
+
+
+def test_error_and_cancel_are_reported_plainly():
+    out, _ = render([{"type": "error", "text": "model server is not reachable at http://127.0.0.1:8091/v1; start it with /model start"},
+                     {"type": "done", "reason": "error"}])
+    assert "✘ model server is not reachable" in out
+    out, _ = render([{"type": "text_delta", "text": "half an ans"}, {"type": "done", "reason": "cancelled"}])
+    assert "half an ans" in out and "cancelled" in out
+
+
+def test_broken_tool_call_is_shown_as_failed():
+    out, _ = render([{"type": "tool_call", "id": "b1", "name": "write_file", "args": '{"file_path": "/a', "error": "truncated by max_tokens"},
+                     {"type": "tool_result", "id": "b1", "name": "write_file", "text": "This tool call was not executed", "ok": False},
+                     {"type": "done", "reason": "answer"}])
+    assert out.count("● write_file") == 1 and "✘" in out and "truncated by max_tokens" in out
+
+
+HOSTILE = "\x1b[2J\x1b[5;35mBLINK\x1b]0;pwned title\x07\x1b]52;c;ZXZpbA==\x07\x07[bold red]markup[/bold red]"
+
+
+def hostile_events():
+    return [
+        {"type": "thinking_delta", "text": HOSTILE},
+        {"type": "tool_call", "id": "c1", "name": "run", "args": {"command": "cat log " + HOSTILE}},
+        {"type": "tool_result", "id": "c1", "name": "run", "text": HOSTILE + "\n[exit code 0]", "ok": True},
+        {"type": "tool_call", "id": "c2", "name": "edit_file", "args": {"file_path": "/a" + HOSTILE, "old_string": HOSTILE, "new_string": "y"}},
+        {"type": "tool_result", "id": "c2", "name": "edit_file", "text": "ok", "ok": True},
+        {"type": "requirements", "items": [HOSTILE]}, {"type": "check", "kind": "requirements", "total": 1, "unmet": [HOSTILE]},
+        {"type": "text_delta", "text": "answer " + HOSTILE}, {"type": "error", "text": HOSTILE},
+        {"type": "done", "reason": "error"},
+    ]
+
+
+def test_control_sequences_from_the_model_or_from_tools_never_reach_the_terminal():
+    stream = io.StringIO()
+    console = Console(file=stream, force_terminal=True, color_system="truecolor", width=100)
+    renderer = Renderer(console, show_thinking=True)
+    for event in hostile_events():
+        renderer.feed(event)
+    raw = stream.getvalue()
+    for forbidden in ("\x1b[2J", "\x1b[5;35m", "\x1b]0;", "\x1b]52;", "\x07", "pwned title", "ZXZpbA"):
+        assert forbidden not in raw
+    assert "[bold red]markup[/bold red]" in raw                     # shown as text, not interpreted as styling
+
+
+def screen_of(raw, columns=100, rows=60):
+    screen = pyte.Screen(columns, rows)
+    pyte.Stream(screen).feed(raw.replace("\n", "\r\n"))
+    return "\n".join(line.rstrip() for line in screen.display).strip()
+
+
+def test_on_a_real_terminal_the_screen_ends_with_each_block_once():
+    stream = io.StringIO()
+    console = Console(file=stream, force_terminal=True, color_system="standard", width=100, height=40)
+    renderer = Renderer(console, refresh_s=0)
+    long_answer = [{"type": "text_delta", "text": f"Paragraph {i} of the answer.\n\n"} for i in range(1, 21)]
+    for event in EVENTS[:9] + long_answer + EVENTS[-2:]:
+        renderer.feed(event)
+    shown = screen_of(stream.getvalue())
+    assert shown.count("● run echo hi") == 1 and shown.count("● edit_file /a.py") == 1
+    for i in range(1, 21):
+        assert shown.count(f"Paragraph {i} of the answer.") == 1
+    assert shown.index("Paragraph 1 of") < shown.index("Paragraph 20 of") and shown.count("thought") == 1
+
+
+def test_streamed_answer_has_no_blank_lines_added_between_its_pieces():
+    stream = io.StringIO()
+    console = Console(file=stream, force_terminal=True, color_system="standard", width=100, height=40)
+    renderer = Renderer(console, refresh_s=0)
+    for i in range(1, 31):
+        renderer.feed({"type": "text_delta", "text": f"- item {i}\n"})
+    renderer.feed({"type": "done", "reason": "answer"})
+    shown = [line.strip() for line in screen_of(stream.getvalue()).splitlines()]
+    first = shown.index("• item 1")
+    assert shown[first:first + 30] == [f"• item {i}" for i in range(1, 31)]
+
+
+def test_a_long_command_is_shortened_so_the_mark_stays_on_the_same_line():
+    long = "python3 merge.py " + " ".join(f"10.0.{i}.0/24" for i in range(40))
+    out, _ = render([{"type": "tool_call", "id": "c1", "name": "run", "args": {"command": long}},
+                     {"type": "tool_result", "id": "c1", "name": "run", "text": "ok\n[exit code 0]", "ok": True},
+                     {"type": "done", "reason": "answer"}])
+    line = next(l for l in out.splitlines() if l.startswith("● run python3 merge.py"))
+    assert "…" in line and "✔" in line and len(line) <= 100

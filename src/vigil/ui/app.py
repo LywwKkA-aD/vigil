@@ -1,0 +1,236 @@
+"""The terminal program: a prompt at the bottom, output above it as ordinary scrolling text."""
+import asyncio
+import os
+import signal
+import sys
+import traceback
+from contextlib import AsyncExitStack, contextmanager
+from pathlib import Path
+
+from prompt_toolkit import PromptSession
+from prompt_toolkit.history import FileHistory
+from prompt_toolkit.input import create_input
+from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.keys import Keys
+from rich.console import Console
+from rich.text import Text
+
+from vigil.config import EFFORTS, Config
+from vigil.sandbox import sandbox_available
+from vigil.session import Session
+from vigil.ui import approval
+from vigil.ui.commands import HELP, NOT_YET, parse
+from vigil.ui.render import Renderer, Status, status_line
+from vigil.ui.sanitize import sanitize
+
+
+class App:
+    def __init__(self, cfg: Config, session_id: str | None = None, continue_last: bool = False) -> None:
+        self.cfg = cfg
+        self._first = (session_id, continue_last)
+        self.console = Console(highlight=False)
+        self.status = Status(model=cfg.model, effort=cfg.reasoning_effort, context_max=cfg.context_tokens)
+        self.renderer = Renderer(self.console, status=self.status, animate=True)
+        self.session: Session | None = None
+        self._stack: AsyncExitStack | None = None
+
+    def _say(self, text: str, style: str = "dim") -> None:
+        self.console.print(Text(text, style=style))
+
+    # ---- sessions
+
+    async def _open(self, session_id: str | None, continue_last: bool = False) -> None:
+        stack = AsyncExitStack()
+        session = await stack.enter_async_context(Session.open(self.cfg, session_id, continue_last))
+        if self._stack is not None:
+            await self._stack.aclose()
+        self._stack, self.session = stack, session
+        self.status.context_used, self.status.tok_per_s, self.status.first_token_s = 0, None, None
+        messages = await session.messages()
+        if messages:
+            requests = [m for m in messages if m.type == "human" and isinstance(m.content, str)]
+            last = sanitize(requests[-1].content).strip().partition("\n")[0][:80] if requests else ""
+            self._say(f"continuing session {session.id}: {len(messages)} messages; last request: {last}")
+        else:
+            self._say(f"session {session.id}")
+
+    # ---- one answer
+
+    @contextmanager
+    def _stop_keys(self):
+        """While an answer runs, Esc or Ctrl-C stops it; other keys are ignored."""
+        def on_keys() -> None:
+            for press in [*self._input.read_keys(), *self._input.flush_keys()]:
+                if press.key in (Keys.Escape, Keys.ControlC) and self.session is not None:
+                    self.session.cancel()
+
+        with self._input.raw_mode(), self._input.attach(on_keys):
+            yield
+
+    async def _turn(self, stream) -> None:
+        while True:
+            requests, reason = [], None
+            try:
+                with self._stop_keys():
+                    async for event in stream:
+                        self.renderer.feed(event)
+                        if event["type"] == "approval_request":
+                            requests.append(event)
+                        elif event["type"] == "done":
+                            reason = event["reason"]
+            finally:
+                self.renderer.close()
+            if reason != "approval" or not requests:
+                return
+            stream = self.session.resume(await self._ask(requests))
+
+    async def _ask(self, requests: list[dict]) -> dict[str, dict]:
+        decisions: dict[str, dict] = {}
+        for request in requests:
+            approval.show(self.console, request, self.cfg.workspace)
+            decided = None
+            while decided is None:
+                try:
+                    decided = approval.decide(await self._question.prompt_async(approval.QUESTION), request)
+                except (KeyboardInterrupt, EOFError):
+                    decided = approval.decide("n", request)
+            decision, allow = decided
+            if allow is not None:
+                self.session.allow_command(allow)
+            decisions[request["id"]] = decision
+        return decisions
+
+    # ---- commands
+
+    async def _command(self, name: str, arg: str) -> bool:
+        """Returns True when the program should end."""
+        if name in ("quit", "exit"):
+            return True
+        if name == "help":
+            self.console.print(Text(HELP))
+        elif name in NOT_YET:
+            self._say(NOT_YET[name])
+        elif name == "effort":
+            if arg not in EFFORTS:
+                self._say(f"usage: /effort {'|'.join(EFFORTS)} (now: {self.cfg.reasoning_effort})")
+            else:
+                self.session.reconfigure(reasoning_effort=arg)
+                self.cfg = self.session.cfg
+                self.status.effort = arg
+                self._say(f"thinking level: {arg}")
+        elif name == "thinking":
+            if arg not in ("on", "off"):
+                self._say("usage: /thinking on|off")
+            else:
+                self.renderer.show_thinking = arg == "on"
+                self._say(f"thinking text is {'shown' if arg == 'on' else 'hidden'}")
+        elif name == "undo":
+            done = await self.session.undo()
+            self._say("removed the last request and its answer; files in the workspace are not restored" if done
+                      else "there is nothing to undo")
+        elif name == "retry":
+            await self._turn(self.session.retry())
+        elif name == "context":
+            self._say(f"{status_line(self.status)} │ {len(await self.session.messages())} messages")
+        elif name == "new":
+            await self._open(None)
+        elif name == "resume":
+            known = Session.listing(self.cfg)
+            if not arg:
+                for item in known[:20]:
+                    self._say(f"{item['id']}  {item['started'][:16]}  {sanitize(item['first_request'])[:70]}")
+                if not known:
+                    self._say("no earlier sessions in this workspace")
+            elif arg not in {item["id"] for item in known}:
+                self._say(f"no session {sanitize(arg)!r} in this workspace; /resume lists them")
+            else:
+                await self._open(arg)
+        else:
+            self._say(f"unknown command /{name}; /help lists the commands")
+        return False
+
+    # ---- the program
+
+    def _problem(self) -> None:
+        """Something of ours failed: say so, keep the details, keep running."""
+        log = Path(self.cfg.state_dir) / "vigil.log"
+        try:
+            fd = os.open(log, os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o600)
+            with os.fdopen(fd, "a") as f:
+                traceback.print_exc(file=f)
+        except OSError:
+            pass
+        kind, value = sys.exc_info()[:2]
+        self.console.print(Text(f"✘ internal error: {kind.__name__}: {sanitize(str(value))[:300]} (details in {log})", style="red"))
+
+    async def run(self) -> int:
+        state = Path(self.cfg.state_dir)
+        state.mkdir(parents=True, exist_ok=True)
+        os.chmod(state, 0o700)
+        history = state / "history"
+        os.close(os.open(history, os.O_CREAT | os.O_WRONLY, 0o600))
+
+        keys = KeyBindings()
+
+        @keys.add("enter")
+        def _(event) -> None:
+            event.current_buffer.validate_and_handle()
+
+        @keys.add("escape", "enter")
+        @keys.add("c-j")
+        def _(event) -> None:
+            event.current_buffer.insert_text("\n")
+
+        self._input = create_input()
+        prompt = PromptSession("› ", history=FileHistory(str(history)), multiline=True, key_bindings=keys, input=self._input,
+                               prompt_continuation="  ", bottom_toolbar=lambda: status_line(self.status))
+        self._question = PromptSession(input=self._input)
+
+        loop, me = asyncio.get_running_loop(), asyncio.current_task()
+        loop.add_signal_handler(signal.SIGINT, lambda: self.session and self.session.cancel())
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            loop.add_signal_handler(sig, me.cancel)
+
+        self._say(f"vigil · {self.cfg.workspace} · /help for commands", "bold")
+        if not sandbox_available():
+            self._say("bwrap is not installed, so the run tool cannot work; install the bubblewrap package", "red")
+        try:
+            await self._open(*self._first)
+            waiting = await self.session.pending()
+            if waiting:
+                self._say("an approval was waiting when this session was closed:")
+                await self._turn(self.session.resume(await self._ask(waiting)))
+            while True:
+                try:
+                    line = (await prompt.prompt_async()).strip()
+                except KeyboardInterrupt:
+                    continue
+                except EOFError:
+                    return 0
+                if not line:
+                    continue
+                try:
+                    command = parse(line)
+                    if command is None:
+                        await self._turn(self.session.send(line))
+                    elif await self._command(*command):
+                        return 0
+                except Exception:      # noqa: BLE001 - one failed turn must not end the working session
+                    self._problem()
+        except asyncio.CancelledError:
+            return 0
+        finally:
+            self.renderer.close()
+            if self._stack is not None:
+                await self._stack.aclose()
+
+
+def main(cfg: Config, session_id: str | None = None, continue_last: bool = False) -> int:
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print("vigil: the terminal interface needs a terminal; for scripts use `vigil run --task FILE`", file=sys.stderr)
+        return 2
+    try:
+        return asyncio.run(App(cfg, session_id, continue_last).run())
+    except ValueError as problem:
+        print(f"vigil: {problem}", file=sys.stderr)
+        return 2

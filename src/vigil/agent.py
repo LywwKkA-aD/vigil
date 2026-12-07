@@ -5,6 +5,7 @@ from pathlib import Path
 import openai
 from deepagents.backends import CompositeBackend, FilesystemBackend
 from deepagents.middleware import FilesystemMiddleware, FilesystemPermission
+from deepagents.middleware.patch_tool_calls import PatchToolCallsMiddleware
 from langchain.agents import create_agent
 from langchain.agents.middleware import (HumanInTheLoopMiddleware, ModelCallLimitMiddleware, ModelRetryMiddleware,
                                          ToolErrorMiddleware)
@@ -50,6 +51,7 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
         gated["write_file"] = gated["edit_file"] = {"allowed_decisions": ["approve", "reject"]}
 
     middleware = [
+        PatchToolCallsMiddleware(),      # a call left without a result (cancel, unanswered approval) gets one
         ToolCallRepair(),
         FilesystemMiddleware(
             backend=files, tools=FILE_TOOLS,

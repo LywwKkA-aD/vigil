@@ -135,3 +135,9 @@ async def test_huge_tool_output_is_set_aside_outside_the_workspace_and_stays_rea
     srv.script += [call("grep", pattern="8999", path=path, output_mode="content"), {"content": "found"}]
     await agent.ainvoke({"messages": [HumanMessage("look it up")]}, thread)
     assert "8999" in srv.requests[3]["messages"][-1]["content"]
+
+
+async def test_exit_code_is_reported_to_the_model_once(mock_server, tmp_path):
+    _, _, _, srv = await start(mock_server, tmp_path, [call("run", command="echo oops >&2; exit 3"), {"content": "done"}])
+    result = srv.requests[1]["messages"][-1]["content"]
+    assert result.lower().count("exit code") == 1 and result.rstrip().endswith("[exit code 3]") and "oops" in result

@@ -9,7 +9,11 @@ from vigil.sandbox import SandboxShellBackend
 
 
 def _format(response) -> str:
-    text = response.output or "(no output)"
+    text = (response.output or "").rstrip()
+    tail = f"Exit code: {response.exit_code}"          # the backend adds this line for failures; we report it once, below
+    if text.endswith(tail):
+        text = text[:-len(tail)].rstrip()
+    text = text or "(no output)"
     if response.truncated:
         text += "\n[output truncated]"
     return f"{text}\n[exit code {response.exit_code}]"

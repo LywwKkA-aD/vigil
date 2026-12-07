@@ -213,3 +213,64 @@ async def test_session_id_cannot_point_outside_the_sessions_directory(tmp_path):
     with pytest.raises(ValueError):
         async with Session.open(config(tmp_path, "http://127.0.0.1:1/v1"), session_id="../../etc/passwd"):
             pass
+
+
+async def test_reconfigure_changes_the_next_request_and_keeps_the_conversation(mock_server, tmp_path):
+    srv = await mock_server([{"content": "first"}, {"content": "second"}])
+    async with Session.open(config(tmp_path, srv.url)) as s:
+        await collect(s.send("one"))
+        s.reconfigure(reasoning_effort="xhigh")
+        await collect(s.send("two"))
+        assert (srv.requests[0]["reasoning_effort"], srv.requests[1]["reasoning_effort"]) == ("high", "xhigh")
+        assert [m["content"] for m in srv.requests[1]["messages"][1:]] == ["one", "first", "two"]
+        with pytest.raises(ValueError):
+            s.reconfigure(reasoning_effort="low")
+        assert s.cfg.reasoning_effort == "xhigh"
+
+
+async def test_sessions_of_the_workspace_are_listed_newest_first(mock_server, tmp_path):
+    srv = await mock_server([{"content": "a"}, {"content": "b"}])
+    cfg = config(tmp_path, srv.url)
+    async with Session.open(cfg, session_id="first-one") as s:
+        await collect(s.send("the first request\nwith a second line"))
+    await asyncio.sleep(0.02)
+    async with Session.open(cfg, session_id="second-one") as s:
+        await collect(s.send("the second request"))
+    listed = Session.listing(cfg)
+    assert [(x["id"], x["first_request"]) for x in listed] == [("second-one", "the second request"), ("first-one", "the first request")]
+    assert all(x["started"] for x in listed)
+
+
+def well_formed(messages):
+    """Every tool call of an assistant message is answered by a tool message before the next user or assistant turn."""
+    waiting: set[str] = set()
+    for m in messages:
+        if m["role"] == "tool":
+            waiting.discard(m["tool_call_id"])
+            continue
+        if waiting:
+            return False
+        waiting = {c["id"] for c in m.get("tool_calls") or []}
+    return not waiting
+
+
+async def test_cancel_during_a_command_leaves_a_history_the_model_server_accepts(mock_server, tmp_path):
+    srv = await mock_server([call("run", command="sleep 3"), {"content": "moving on"}])
+    async with Session.open(config(tmp_path, srv.url)) as s:
+        asyncio.get_running_loop().call_later(0.8, s.cancel)
+        events = await collect(s.send("start the long command"))
+        assert events[-1] == {"type": "done", "reason": "cancelled"} and kinds(events)[-2] == "tool_call"
+        events = await collect(s.send("never mind, something else"))
+        assert events[-1] == {"type": "done", "reason": "answer"}
+        sent = srv.requests[1]["messages"]
+        assert well_formed(sent) and [m["role"] for m in sent] == ["system", "user", "assistant", "tool", "user"]
+
+
+async def test_a_new_request_while_an_approval_waits_drops_that_call_cleanly(mock_server, tmp_path):
+    srv = await mock_server([call("run_host", command="echo x > host.txt"), {"content": "fine"}])
+    cfg = config(tmp_path, srv.url)
+    async with Session.open(cfg) as s:
+        await collect(s.send("go"))
+        events = await collect(s.send("forget that, just say fine"))
+        assert events[-1] == {"type": "done", "reason": "answer"} and await s.pending() == []
+        assert well_formed(srv.requests[1]["messages"]) and not (cfg.workspace / "host.txt").exists()

@@ -9,6 +9,7 @@ import re
 import secrets
 import time
 from contextlib import asynccontextmanager
+from dataclasses import fields
 from pathlib import Path
 from typing import Any, AsyncIterator
 
@@ -88,6 +89,36 @@ class Session:
                 session.cancel()
                 for extra in state.glob("checkpoints.sqlite*"):
                     os.chmod(extra, 0o600)
+
+    @staticmethod
+    def listing(cfg: Config) -> list[dict]:
+        """Sessions of this workspace, newest first: {id, started, first_request}."""
+        found = []
+        logs = sorted((Path(cfg.state_dir) / "sessions").glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
+        for path in logs:
+            try:
+                with path.open(encoding="utf-8") as f:
+                    head = json.loads(f.readline())
+                    if head.get("workspace") != str(cfg.workspace):
+                        continue
+                    first = ""
+                    for line in f:
+                        record = json.loads(line)
+                        if record.get("type") == "user":
+                            first = str(record.get("text", "")).strip().partition("\n")[0]
+                            break
+            except (OSError, ValueError):
+                continue
+            found.append({"id": path.stem, "started": head.get("ts", ""), "first_request": first})
+        return found
+
+    def reconfigure(self, **changes) -> None:
+        """Change settings (e.g. reasoning_effort) for the rest of the session; the conversation is kept."""
+        current = {f.name: getattr(self.cfg, f.name) for f in fields(Config)}
+        self.cfg = Config.load(None, **{**current, **changes})
+        self.agent = build_agent(self.cfg, self._saver, model=self._model, session_allow=self.allow)
+        self._config = {"configurable": {"thread_id": self.id}, "recursion_limit": self.cfg.run_limit * 12 + 50}
+        self._write({"type": "settings", **changes})
 
     # ---- log
 
