@@ -434,3 +434,26 @@ async def test_resizing_a_tmux_window_five_times_while_a_list_streams_keeps_ever
     finally:
         tmux("kill-server")
         await srv.stop()
+
+
+# ---- steps: what a tool did, in a few lines
+
+
+def test_a_long_line_of_command_output_takes_one_line_under_the_step():
+    out = io.StringIO()
+    renderer = Renderer(Console(file=out, width=80), refresh_s=0)
+    renderer.feed({"type": "tool_call", "id": "1", "name": "run", "args": {"command": "cat bundle.min.json"}})
+    renderer.feed({"type": "tool_result", "id": "1", "name": "run", "ok": True,
+                   "text": '{"k":"' + "x" * 8000 + '"}\n[exit code 1]'})
+    lines = out.getvalue().splitlines()
+    assert len(lines) <= 3 and all(len(line) <= 80 for line in lines)
+
+
+def test_a_step_with_tabs_keeps_its_mark_on_its_own_line():
+    out = io.StringIO()
+    renderer = Renderer(Console(file=out, width=60), refresh_s=0)
+    renderer.feed({"type": "tool_call", "id": "1", "name": "run", "args": {"command": "printf '%s\\n' " + "\t".join("abcdef")}})
+    renderer.feed({"type": "tool_result", "id": "1", "name": "run", "ok": True,
+                   "text": "\t".join(f"column-{i}" for i in range(12)) + "\n[exit code 0]"})
+    lines = out.getvalue().splitlines()
+    assert len(lines) == 2 and "\u2714" in lines[0] and all(len(line) <= 60 for line in lines), lines

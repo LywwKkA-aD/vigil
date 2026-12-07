@@ -142,7 +142,7 @@ def summary(name: str, args) -> str:
     else:
         text = json.dumps(args, ensure_ascii=False)
     first, _, rest = sanitize(text).strip().partition("\n")
-    return first + (" …" if rest.strip() else "")
+    return first.expandtabs(4) + (" …" if rest.strip() else "")      # as wide as it is drawn, for _fit
 
 
 class Renderer:
@@ -190,7 +190,11 @@ class Renderer:
             self._live = None
 
     def _print(self, renderable) -> None:
-        self.console.print(renderable, markup=False, highlight=False, soft_wrap=False)
+        """Print for good. A Text meant to stay on one line is cut at the terminal's edge: Console.print does not
+        keep the no_wrap of a Text it is given, so it is passed on here."""
+        one_line = isinstance(renderable, Text) and bool(renderable.no_wrap)
+        self.console.print(renderable, markup=False, highlight=False, soft_wrap=False, no_wrap=one_line or None,
+                           overflow=renderable.overflow if one_line else None, crop=True)
 
     # ---- events
 
