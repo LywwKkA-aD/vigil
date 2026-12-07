@@ -1,5 +1,7 @@
 """Commands run inside bubblewrap: no network, the file system read-only, only the workspace writable, every `.git`
-in it (the folder of a repository, the file of a worktree or submodule, at any depth) read-only, the contents of `.env*` files hidden. Where a systemd user session exists, each command also gets a
+in it (the folder of a repository, the file of a worktree or submodule, at any depth) read-only, the contents of `.env*` files hidden. A workspace that holds the engineer's home folder (vigil started in ~ or /)
+keeps the home folder's dot-files and dot-folders read-only: shell start-up files, ~/.ssh, and vigil's own
+instructions and trust records under ~/.config and ~/.local, which no command may change without an approval. Where a systemd user session exists, each command also gets a
 memory and a process-count limit (a transient scope)."""
 import functools
 import os
@@ -49,8 +51,30 @@ def limits_available() -> bool:
     return _scope() is not None
 
 
+def home_inside(workspace: Path) -> Path | None:
+    """The engineer's home folder, if the workspace holds it."""
+    home = Path.home().resolve()
+    return home if home.is_relative_to(workspace) and home.is_dir() else None
+
+
+def _home_guard(workspace: Path) -> list[str]:
+    """The top level of the home folder read-only (no new ~/.bash_login either), its other entries writable again."""
+    home = home_inside(workspace)
+    if home is None:
+        return []
+    args = ["--ro-bind", str(home), str(home)]
+    try:
+        entries = sorted(os.scandir(home), key=lambda entry: entry.name)
+    except OSError:
+        return args
+    for entry in entries:
+        if not entry.name.startswith(".") and not entry.is_symlink():   # a link's target is not the home's to open
+            args += ["--bind", entry.path, entry.path]
+    return args
+
+
 def _protections(workspace: Path) -> list[str]:
-    args: list[str] = []
+    args: list[str] = _home_guard(workspace)
     covered: set[str] = set()
     for root, dirs, files in os.walk(workspace):
         for name in (*dirs, *files):

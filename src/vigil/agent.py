@@ -26,6 +26,7 @@ from vigil.hosttool import make_run, make_run_host, scratch
 from vigil.index.lookup import make_lookup
 from vigil.model import LocalChat, make_model, silent
 from vigil.prompts import system_prompt
+from vigil.sandbox import home_inside
 from vigil.repair import ToolCallRepair
 from vigil.skilltool import make_skill_tool
 
@@ -103,6 +104,11 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
     if cfg.ask_writes:
         gated["write_file"] = gated["edit_file"] = {"allowed_decisions": ["approve", "reject"]}
 
+    # Started in ~ (or above it): the engineer's dot-files and dot-folders are not the model's to write, as in the sandbox.
+    home, own = home_inside(workspace), []
+    if home is not None:
+        prefix = "" if home == workspace else "/" + home.relative_to(workspace).as_posix()
+        own = [f"{prefix}/.*", f"{prefix}/.*/**"]
     environment = any(section.startswith(ENVIRONMENT) for section in frame.sections)
     middleware = [
         PatchToolCallsMiddleware(),      # a call left without a result (cancel, unanswered approval) gets one
@@ -110,7 +116,8 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
         ToolCallRepair(),
         FilesystemMiddleware(
             backend=files, tools=FILE_TOOLS,
-            permissions=[FilesystemPermission(operations=["read", "write"], paths=PROTECTED, mode="deny")],
+            permissions=[FilesystemPermission(operations=["read", "write"], paths=PROTECTED, mode="deny"),
+                         *([FilesystemPermission(operations=["write"], paths=own, mode="deny")] if own else [])],
             tool_token_limit_before_evict=4000),
         HumanInTheLoopMiddleware(gated, interrupt_mode="per_call"),
         ModelCallLimitMiddleware(run_limit=cfg.run_limit, exit_behavior="end"),
