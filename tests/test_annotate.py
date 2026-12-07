@@ -7,6 +7,8 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from vigil.agent import build_agent
 from vigil.config import Config
+from vigil.envsheet import HEADING
+from vigil.frame import Frame
 from vigil.sandbox import sandbox_available
 
 pytestmark = pytest.mark.skipif(not sandbox_available(), reason="bwrap is not installed")
@@ -17,13 +19,13 @@ def call(name, **args):
     return {"tool_calls": [{"id": f"id-{next(_ids)}", "name": name, "arguments": json.dumps(args)}]}
 
 
-async def go(mock_server, tmp_path, script, **cfg):
+async def go(mock_server, tmp_path, script, frame=None, **cfg):
     """Runs one request; returns the stored tool results (in order) and the server."""
     srv = await mock_server([*script, {"content": "done"}])
     config = Config.load(None, workspace=tmp_path / "ws", base_url=srv.url, check_ran_code=False,
                          state_dir=tmp_path / "state", **cfg)
     config.workspace.mkdir(exist_ok=True)
-    agent = build_agent(config, InMemorySaver(), session_id="s1")
+    agent = build_agent(config, InMemorySaver(), session_id="s1", frame=frame)
     out = await agent.ainvoke({"messages": [HumanMessage("go")]}, {"configurable": {"thread_id": "t"}})
     return [m for m in out["messages"] if isinstance(m, ToolMessage)], srv
 
@@ -61,3 +63,25 @@ async def test_the_real_workspace_path_and_tmp_files_are_checked_too(mock_server
 async def test_nothing_is_appended_when_hints_are_off(mock_server, tmp_path):
     results, _ = await go(mock_server, tmp_path, [call("write_file", file_path="/a.py", content="def f(:\n")], hints="off")
     assert results[0].content == "Updated file /a.py"
+
+
+async def test_a_missing_command_gets_the_hint_and_the_pointer_only_when_the_environment_section_exists(mock_server, tmp_path):
+    results, _ = await go(mock_server, tmp_path, [call("run", command="nosuchtool --version")])
+    assert results[0].content.endswith(
+        "[exit code 127]\n\nnosuchtool is not installed in the sandbox, and there is no network to install it.")
+    frame = Frame(lookup=False, sections=(HEADING + "\n- Commands run in bash.",))
+    results, _ = await go(mock_server, tmp_path, [call("run", command="nosuchtool --version")], frame=frame)
+    assert results[0].content.endswith("nosuchtool is not installed in the sandbox (the Environment section lists what "
+                                       "is), and there is no network to install it.")
+
+
+async def test_a_write_to_a_read_only_place_gets_the_writable_places(mock_server, tmp_path):
+    results, _ = await go(mock_server, tmp_path, [call("run", command="touch /usr/x")])
+    assert results[0].content.endswith(
+        "\n\nOnly the workspace and /tmp are writable in commands; the workspace .git is read-only.")
+
+
+async def test_an_absolute_path_meant_for_the_workspace_gets_the_relative_path_hint(mock_server, tmp_path):
+    script = [call("write_file", file_path="/solution.py", content="print(1)\n"), call("run", command="python3 /solution.py")]
+    results, _ = await go(mock_server, tmp_path, script)
+    assert results[1].content.endswith('use relative paths such as ./solution.py. "/" in a command is the machine root.')

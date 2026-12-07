@@ -16,6 +16,7 @@ from vigil.budget import StepBudget
 from vigil.checks import RanCodeCheck, RequirementCheck
 from vigil.compact import Compaction, ThinkingSent
 from vigil.config import Config
+from vigil.envsheet import HEADING as ENVIRONMENT
 from vigil.frame import Frame, make_frame
 from vigil.hosttool import make_run, make_run_host, scratch
 from vigil.index.lookup import make_lookup
@@ -93,7 +94,8 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
         ToolErrorMiddleware(_tool_error),
         RealPaths(workspace),
         # after RealPaths: it sees paths as the file tools do
-        *([Annotations(cfg, scratch(cfg))] if cfg.hints == "on" else []),
+        *([Annotations(cfg, scratch(cfg), environment=any(s.startswith(ENVIRONMENT) for s in frame.sections))]
+          if cfg.hints == "on" else []),
         # A connection that fails is tried again; a server that took the request and stayed silent is not: it is most
         # likely still working on it, and a second copy would only wait behind the first.
         ModelRetryMiddleware(max_retries=2, on_failure="error",

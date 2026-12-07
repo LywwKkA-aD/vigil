@@ -11,6 +11,7 @@ from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import ToolMessage
 
 from vigil.config import Config
+from vigil.hints import hints
 from vigil.syntax import syntax_note
 
 WRITERS = ("write_file", "edit_file")
@@ -22,9 +23,10 @@ def virtual(path: str) -> str:
 
 
 class Annotations(AgentMiddleware):
-    def __init__(self, cfg: Config, scratch: Path) -> None:
+    def __init__(self, cfg: Config, scratch: Path, *, environment: bool = False) -> None:
+        """`scratch`: the folder commands see as /tmp. `environment`: the system prompt has the Environment section."""
         super().__init__()
-        self.cfg, self.scratch = cfg, Path(scratch)
+        self.cfg, self.scratch, self.environment = cfg, Path(scratch), environment
         self.workspace = Path(cfg.workspace)
 
     def locate(self, path: str) -> tuple[Path, str] | None:
@@ -52,6 +54,8 @@ class Annotations(AgentMiddleware):
             where = self.locate(args["file_path"])
             if where and (found := await syntax_note(self.cfg, where[0], where[1], self.scratch)):
                 notes.append(found)
+        if name == "run" and isinstance(args.get("command"), str):
+            notes += hints(args["command"], result.content, self.workspace, environment=self.environment)
         return notes
 
     async def awrap_tool_call(self, request, handler):
