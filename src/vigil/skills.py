@@ -20,7 +20,7 @@ from vigil.frame import Frame
 from vigil.instructions import BOUNDARY, COMMENT, read_plain
 from vigil.skilltool import Reattach
 from vigil.trust import is_trusted
-from vigil.ui.sanitize import sanitize
+from vigil.ui.sanitize import reveal, sanitize
 
 BODY_CAP = 12_000                # characters of a body; less than the size at which a tool result is set aside
 DESCRIPTION_CAP = 200            # characters of a description in the catalogue
@@ -121,11 +121,15 @@ class Found:
             lines.append((f"this workspace has skills in .vigil/skills/ ({', '.join(f.name or f.shown for f in untrusted)}); "
                           "they are not loaded because you have not trusted them in their current form: read them, then "
                           "/trust", True))
+        over = [f.name for f in self.files if f.skipped.startswith("more than")]
+        if over:                                          # one line, not one per skill: a team may keep hundreds
+            lines.append((f"{len(over)} skill{'s are' if len(over) != 1 else ' is'} not loaded: more than {MOST} skills; "
+                          f"the catalogue holds {MOST} ({', '.join(over)}); /skills lists them", True))
         for f in self.files:
             label = f.name or f.shown
             if f.problem:
                 lines.append((f"skill {f.shown} is not read: {f.problem}", True))
-            elif f.skipped and f.trusted and not f.skipped.startswith("skills ="):
+            elif f.skipped and f.trusted and not f.skipped.startswith(("skills =", "more than")):
                 lines.append((f"skill {label} ({f.shown}) is not loaded: {f.skipped}", True))
             if self.replaces(f):
                 lines.append((f"skill {f.name}: your own ({f.shown}) is used instead of the built-in one", True))
@@ -151,11 +155,15 @@ class Found:
 
 
 def _shown(path: Path, cfg: Config) -> str:
+    """The folder for the engineer's eyes. A repository names its folders: anything in the name that would act on the
+    terminal or start a new line is written as an escape."""
     home, ws = str(Path.home()), str(cfg.workspace)
     text = str(path)
     if text.startswith(ws + "/"):
-        return text[len(ws) + 1:]
-    return "~" + text[len(home):] if text.startswith(home + "/") else text
+        text = text[len(ws) + 1:]
+    elif text.startswith(home + "/"):
+        text = "~" + text[len(home):]
+    return reveal(text).replace("\n", "\\n").replace("\t", "\\t")
 
 
 def _front_matter(text: str) -> tuple[dict, str] | None:
@@ -168,11 +176,11 @@ def _front_matter(text: str) -> tuple[dict, str] | None:
         end = next(i for i in range(1, len(lines)) if lines[i].strip() == "---")
     except StopIteration:
         return None
-    values: dict[str, str] = {}
+    parts: dict[str, list[str]] = {}         # the pieces of each value, joined once at the end (not copied per line)
     key = None
     for line in lines[1:end]:
         if key and line[:1] in (" ", "\t") and line.strip():
-            values[key] = (values[key] + " " + line.strip()).strip()
+            parts[key].append(line.strip())
             continue
         name, sep, value = line.partition(":")
         if not sep or not name.strip() or name[:1] in (" ", "\t", "#"):
@@ -183,7 +191,8 @@ def _front_matter(text: str) -> tuple[dict, str] | None:
             value = ""
         elif len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
             value = value[1:-1]
-        values[key] = value
+        parts[key] = [value]
+    values = {key: " ".join(piece for piece in pieces if piece).strip() for key, pieces in parts.items()}
     return values, "\n".join(lines[end + 1:])
 
 
@@ -213,7 +222,7 @@ def _load(cfg: Config, source: str, folder: Path) -> SkillFile:
     except (OSError, ValueError) as problem:
         return replace(entry, problem=str(problem) if isinstance(problem, ValueError) else problem.strerror or str(problem))
     entry = replace(entry, size=len(raw), digest=hashlib.sha256(raw).hexdigest())
-    parsed = _front_matter(raw.decode("utf-8", errors="replace"))
+    parsed = _front_matter(raw.decode("utf-8-sig", errors="replace"))     # -sig: a leading byte order mark goes
     if parsed is None:
         return replace(entry, problem="no front matter (--- name: ... description: ... ---) at the top of SKILL.md")
     values, body = parsed

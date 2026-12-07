@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Annotated
 
 from langchain.tools import ToolRuntime
-from langchain_core.messages import AnyMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, ToolMessage
 from langchain_core.tools import BaseTool, tool
 
 from vigil.checks import NOTE
@@ -82,6 +82,15 @@ class Reattach:
         return [(PREFIX + name, by_name[name].body) for name in loaded(replaced) if name in by_name and name not in present]
 
 
+def _asked_before(messages: list[AnyMessage], wanted: str, call_id: str | None) -> bool:
+    """An earlier call in the same reply asks for this skill too: the calls of one reply run side by side, and none
+    sees the others' results, so only the first one returns the body."""
+    reply = next((m for m in reversed(messages) if isinstance(m, AIMessage)), None)
+    calls = [c.get("id") for c in (reply.tool_calls if reply else [])
+             if c.get("name") == TOOL and str((c.get("args") or {}).get("name", "")).strip().lower() == wanted]
+    return call_id in calls and calls[0] != call_id
+
+
 def make_skill_tool(skills: tuple) -> BaseTool:
     """`skills`: the session's catalogue, with the bodies read when it started."""
     by_name = {s.name: s for s in skills}
@@ -92,7 +101,8 @@ def make_skill_tool(skills: tuple) -> BaseTool:
         found = by_name.get(wanted)
         if found is None:
             return UNKNOWN.format(name=name.strip()[:80], names=", ".join(by_name)), None
-        if wanted in loaded((runtime.state or {}).get("messages", [])):
+        messages = (runtime.state or {}).get("messages", [])
+        if wanted in loaded(messages) or _asked_before(messages, wanted, runtime.tool_call_id):
             return AGAIN.format(name=wanted), None
         return f"{LOADED.format(name=wanted)}\n{block(found)}", {TOOL: wanted}
 

@@ -361,8 +361,13 @@ class Session:
             start, text, _ = found
             pinned = [n for m in messages[start:] if isinstance(m, HumanMessage) and m.additional_kwargs.get(NOTE) == PINNED
                       for n in m.additional_kwargs.get(PINS) or []]
-            await self._remove(messages, start)
-            stream = self.send(text, skills=pinned)
+            gone = self.unknown_skills(dict.fromkeys(pinned))
+            if gone:                               # checked before anything is removed: the request and answer stay
+                stream = self._failed(f"the last request had the skill {', '.join(gone)} attached, which this session "
+                                      "does not have (/skills lists its skills); type the request again")
+            else:
+                await self._remove(messages, start)
+                stream = self.send(text, skills=pinned)
         async for event in stream:
             yield event
 
