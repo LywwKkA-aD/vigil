@@ -73,3 +73,24 @@ def test_a_polite_question_that_asks_for_a_file_still_names_it():
     from vigil.deliverables import named
     assert named("Could you write the findings to report.json?") == ["report.json"]
     assert named("Why does terraform write its state to state.json? Does the job save it to out.json?") == []
+
+
+async def test_a_request_about_what_a_program_outputs_keeps_the_whole_answer(mock_server, tmp_path):
+    """"The endpoint must return JSON only" is about the endpoint, not about the answer: the explanation was cut away
+    from the answer and from the stored history, and only the example object was left."""
+    reply = ("It returns HTML because Flask's default error handler renders a page. Register a JSON handler for "
+             "HTTPException in app.py:\n\n@app.errorhandler(HTTPException)\ndef handle(e): ...\n\n"
+             'The body then looks like {"error": "not found", "status": 404}.')
+    messages, srv = await ask(mock_server, tmp_path, [{"content": reply}],
+                              "The endpoint must return JSON only. Why does it send HTML on errors?", check_ran_code=False)
+    assert messages[-1].content == reply
+
+
+@pytest.mark.parametrize("request_text", [
+    "Make the script output only JSON.", "The service logs JSON only, but the parser chokes on line 3.",
+    "How can I make jq print just the JSON and nothing else?", "Should the webhook send only JSON?",
+    "Our linter accepts only one code block per snippet; how do I fix the docs?",
+])
+def test_a_demand_on_another_program_or_a_question_is_not_a_demand_on_the_answer(request_text):
+    from vigil.formatguard import demands
+    assert demands(request_text) is None

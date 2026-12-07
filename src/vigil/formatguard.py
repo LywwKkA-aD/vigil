@@ -29,6 +29,12 @@ _BLOCK = re.compile("|".join([
     _NO_TEXT + r"\bcode\s*block\b"]), re.I | re.M)
 # A sentence that names a file is about that file's content, not about the answer.
 _FILE = re.compile(r"[\w./-]*\w\.(?:json|ya?ml|toml|csv|md|txt|sh|py|conf|cfg|ini|tf|sarif|xml|log|rules)\b", re.I)
+# Nor is a sentence about what another program puts out ("the endpoint must return JSON only", "make the script output
+# only JSON"), or a question ("should the webhook send only JSON?") other than a polite form of asking for the answer.
+_PRODUCER = re.compile(r"\b(?:script|program|endpoint|api|service|server|function|tool|command|cli|webhook|handler|job|"
+                       r"pipeline|logger|parser|linter|app|application|jq|it)\s+(?:must|should|shall|to|will|can|"
+                       r"outputs?|prints?|returns?|emits?|logs?|sends?|responds?|writes?|accepts?|produces?)\b", re.I)
+_POLITE = re.compile(r"\s*(?:please\s+)?(?:can|could|would|will)\s+you\b", re.I)
 _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n")
 _FENCE = re.compile(r"^```[^\n`]*\n.*?^```[ \t]*$", re.M | re.S)
 _OPEN = re.compile(r"[{\[]")                  # where a JSON object or array may start
@@ -37,7 +43,8 @@ _OPEN = re.compile(r"[{\[]")                  # where a JSON object or array may
 def demands(request: str) -> str | None:
     """'json' when the request demands an answer of only one JSON object, 'block' for only one fenced code block."""
     for kind, pattern in (("json", _JSON), ("block", _BLOCK)):
-        if any(pattern.search(s) and not _FILE.search(s) for s in _SENTENCE.split(request)):
+        if any(pattern.search(s) and not _FILE.search(s) and not _PRODUCER.search(s)
+               and (not s.rstrip().endswith("?") or _POLITE.match(s)) for s in _SENTENCE.split(request)):
             return kind
     return None
 
