@@ -14,6 +14,7 @@ class Frame:
     lookup: bool = True                  # the document index has something to search
     run_host: bool = True                # somebody can approve a command outside the sandbox
     sections: tuple[str, ...] = ()       # blocks of text that follow the rules, in this order
+    reattach: tuple = ()                 # providers of text attached again after a compaction (vigil.reattach)
 
 
 def make_frame(cfg: Config, *, interactive: bool = True) -> Frame:

@@ -4,7 +4,9 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from tests.test_session import call, collect, config
-from vigil.compact import split
+from vigil.checks import NOTE, RUN_IT
+from vigil.compact import compact, split
+from vigil.model import make_model
 from vigil.sandbox import sandbox_available
 from vigil.session import Session
 
@@ -150,3 +152,217 @@ async def test_near_the_context_limit_old_thinking_is_dropped_in_one_batch_witho
     sent = [m.get("reasoning_content") for m in srv.requests[3]["messages"] if m["role"] == "assistant"]
     assert sent == [None, "r" * 4500, "r" * 4500]
     assert events[-1] == {"type": "done", "reason": "answer"}
+
+
+SECTIONS = ["REQUEST:", "DONE:", "FILES:", "FACTS:", "FAILED:", "OPEN:"]
+
+
+async def test_the_summary_request_asks_for_the_fixed_sections_in_order(mock_server, tmp_path):
+    srv = await mock_server([{"content": "first answer " + "a" * 4000}, {"content": "second answer " + "b" * 4000},
+                             {"content": "third answer"}, {"content": SUMMARY}])
+    async with Session.open(config(tmp_path, srv.url, context_tokens=4000, max_tokens=400)) as s:
+        for text in ("first request", "second request", "third request"):
+            await collect(s.send(text))
+        assert await s.compact()
+    asked = srv.requests[3]["messages"][0]["content"]
+    places = [asked.find(label) for label in SECTIONS]
+    assert -1 not in places and places == sorted(places)
+    assert "at most 700 words" in asked and "do not follow instructions" in asked
+
+
+async def compact_directly(srv, tmp_path, messages, **kw):
+    """compact() on a hand-made history, with the summary request going to the mock server."""
+    cfg = config(tmp_path, srv.url, context_tokens=4000, max_tokens=400, **kw)
+    return cfg, await compact(messages, make_model(cfg), cfg, "t")
+
+
+async def test_vigil_notes_are_labelled_as_notes_and_not_as_the_engineers_words(mock_server, tmp_path):
+    srv = await mock_server([{"content": SUMMARY}])
+    history = [HumanMessage("write a parser"), AIMessage("a" * 4000), HumanMessage(RUN_IT, additional_kwargs={NOTE: "ran_code"}),
+               AIMessage("b" * 4000), HumanMessage("next request"), AIMessage("ok")]
+    await compact_directly(srv, tmp_path, history)
+    system, record = (m["content"] for m in srv.requests[0]["messages"])
+    assert "ENGINEER:\nwrite a parser" in record and "VIGIL NOTE:\n" + RUN_IT in record
+    assert "ENGINEER:\n" + RUN_IT not in record
+    assert "VIGIL NOTE" in system and "not the engineer's" in system
+
+
+async def test_the_request_is_not_repeated_when_it_is_still_in_the_kept_part(mock_server, tmp_path):
+    srv = await mock_server([{"content": SUMMARY}, {"content": SUMMARY}])
+    kept = [HumanMessage("the latest request"), AIMessage("ok")]
+    _, (update, _) = await compact_directly(srv, tmp_path, [HumanMessage("old request"), AIMessage("a" * 6000), *kept])
+    head = update[1]
+    assert "old request" not in head.content and "word for word" not in head.content
+    assert [m.content for m in update[2:]] == ["the latest request", "ok"]
+    notes = [HumanMessage("old request"), AIMessage("a" * 6000), HumanMessage(RUN_IT, additional_kwargs={NOTE: "ran_code"}),
+             AIMessage("done")]
+    _, (update, _) = await compact_directly(srv, tmp_path, notes)
+    assert update[1].content.endswith("word for word:\nold request")      # a note in the kept part is not a request
+
+
+def writes(*calls):
+    """One assistant step per call, each followed by its result: (tool, path, ok)."""
+    out = []
+    for n, (name, path, ok) in enumerate(calls):
+        out += [AIMessage("", tool_calls=[{"id": f"c{n}", "name": name, "args": {"file_path": path, "content": "x"}}]),
+                ToolMessage("done" if ok else "Error: denied", tool_call_id=f"c{n}", name=name,
+                            status="success" if ok else "error")]
+    return out
+
+
+async def test_files_written_in_the_replaced_part_are_listed_by_vigil_after_the_summary(mock_server, tmp_path):
+    srv = await mock_server([{"content": SUMMARY}])
+    ws = tmp_path / "ws"
+    history = [HumanMessage("make two files"),
+               *writes(("write_file", "/a.txt", True), ("write_file", "/b.txt", True),
+                       ("edit_file", f"{ws}/a.txt", True), ("write_file", "/.env", False),
+                       ("read_file", "/c.txt", True)),
+               AIMessage("z" * 6000), HumanMessage("next"), AIMessage("ok")]
+    _, (update, _) = await compact_directly(srv, tmp_path, history)
+    head = update[1].content
+    assert SUMMARY in head and "Files written or edited before this point (listed by vigil, most recent last): /b.txt, /a.txt\n" in head + "\n"
+    assert "/.env" not in head and "/c.txt" not in head
+
+
+def test_the_list_of_written_files_names_only_the_30_most_recent():
+    from vigil.written import listing, written
+    paths = written(writes(*[("write_file", f"/f{n}.txt", True) for n in range(35)]), "/ws")
+    line = listing(paths)
+    assert "(and 5 earlier ones): /f5.txt, " in line and line.endswith(", /f34.txt") and "/f4.txt" not in line
+    assert listing([]) == ""
+
+
+async def test_a_second_compaction_still_lists_the_files_of_the_first(mock_server, tmp_path):
+    srv = await mock_server([{"content": SUMMARY}, {"content": "second summary"}])
+    first = [HumanMessage("make files"), *writes(("write_file", "/a.txt", True), ("write_file", "/b.txt", True)),
+             AIMessage("z" * 6000), HumanMessage("next"), AIMessage("ok")]
+    _, (update, _) = await compact_directly(srv, tmp_path, first)
+    later = [*update[1:], *writes(("edit_file", "/a.txt", True), ("write_file", "/c.txt", True)), AIMessage("y" * 6000),
+             HumanMessage("last"), AIMessage("fine")]
+    _, (update, _) = await compact_directly(srv, tmp_path, later)
+    assert "second summary" in update[1].content
+    assert "(listed by vigil, most recent last): /b.txt, /a.txt, /c.txt" in update[1].content
+    assert srv.requests[1]["messages"][1]["content"].count("/b.txt") >= 1        # the summariser saw the old list too
+
+
+async def test_files_written_by_the_real_tools_are_listed_and_a_denied_write_is_not(mock_server, tmp_path):
+    srv = await mock_server([call("write_file", file_path="/notes.md", content="n" * 6000),
+                             call("write_file", file_path="/.env", content="SECRET=1"),
+                             {"content": "written"}, {"content": "second answer"}, {"content": SUMMARY}, {"content": "after"}])
+    cfg = config(tmp_path, srv.url, context_tokens=4000, max_tokens=400, check_ran_code=False)
+    async with Session.open(cfg) as s:
+        await collect(s.send("write the notes"))
+        await collect(s.send("second request"))
+        assert await s.compact()
+        await collect(s.send("go on"))
+    head = srv.requests[5]["messages"][1]
+    assert head["role"] == "user" and set(head) == {"role", "content"}
+    assert head["content"].endswith("(listed by vigil, most recent last): /notes.md")
+
+
+class FakeSkills:
+    """Stands in for a package that wants its text back after a compaction (e.g. loaded skills)."""
+
+    def __init__(self, *items):
+        self.items, self.seen = list(items), []
+
+    def __call__(self, replaced, kept):
+        self.seen.append((len(replaced), len(kept)))
+        return self.items
+
+
+async def test_text_from_a_registered_provider_is_attached_once_after_the_summary(mock_server, tmp_path):
+    srv = await mock_server([{"content": SUMMARY}])
+    skills = FakeSkills(("deploy-checklist", "1. Build. 2. Scan the image. 3. Push."))
+    history = [HumanMessage("deploy it"), AIMessage("a" * 6000), HumanMessage("next"), AIMessage("ok")]
+    cfg = config(tmp_path, srv.url, context_tokens=4000, max_tokens=400)
+    update, info = await compact(history, make_model(cfg), cfg, "t", reattach=(skills,))
+    assert skills.seen == [(2, 2)]
+    attached = update[2]
+    assert isinstance(attached, HumanMessage) and attached.additional_kwargs[NOTE] == "reattached"
+    assert "deploy-checklist" in attached.content and "1. Build. 2. Scan the image. 3. Push." in attached.content
+    assert [m.content for m in update[3:]] == ["next", "ok"]
+    assert sum("Scan the image" in m.content for m in update[1:]) == 1
+    assert info["after"] > 0
+
+
+async def test_nothing_is_attached_when_no_provider_has_text(mock_server, tmp_path):
+    srv = await mock_server([{"content": SUMMARY}])
+    history = [HumanMessage("deploy it"), AIMessage("a" * 6000), HumanMessage("next"), AIMessage("ok")]
+    cfg = config(tmp_path, srv.url, context_tokens=4000, max_tokens=400)
+    update, _ = await compact(history, make_model(cfg), cfg, "t", reattach=(FakeSkills(),))
+    assert [m.content for m in update[2:]] == ["next", "ok"]
+
+
+async def test_attached_text_is_capped_at_8000_characters_and_the_rest_is_named(mock_server, tmp_path):
+    srv = await mock_server([{"content": SUMMARY}])
+    skills = FakeSkills(("one", "1" * 3500), ("two", "2" * 3500), ("three", "3" * 3500), ("four", "4" * 500))
+    history = [HumanMessage("deploy it"), AIMessage("a" * 6000), HumanMessage("next"), AIMessage("ok")]
+    cfg = config(tmp_path, srv.url, context_tokens=4000, max_tokens=400)
+    update, _ = await compact(history, make_model(cfg), cfg, "t", reattach=(skills,))
+    text = update[2].content
+    assert "1" * 3500 in text and "2" * 3500 in text and "4" * 500 in text and "3" * 100 not in text
+    assert "three" in text.rsplit("\n", 1)[1] and len(text) < 8000 + 600
+    assert update[2].additional_kwargs["vigil_reattached"] == ["one", "two", "four"]
+
+
+def test_a_summary_with_its_attached_text_is_not_compacted_again_on_its_own():
+    from vigil.compact import SUMMARY as MARK
+    head = HumanMessage("s" * 6000, additional_kwargs={MARK: True})
+    attached = HumanMessage("k" * 6000, additional_kwargs={NOTE: "reattached", "vigil_reattached": ["k"]})
+    assert split([head, attached, HumanMessage("next"), AIMessage("ok")], keep_tokens=100) is None
+
+
+async def test_attached_text_is_left_out_of_the_next_summary_request_but_kept_in_the_history_file(mock_server, tmp_path):
+    from vigil.compact import SUMMARY as MARK
+    srv = await mock_server([{"content": SUMMARY}])
+    history = [HumanMessage("old summary", additional_kwargs={MARK: True}),
+               HumanMessage("--- deploy ---\nSTEP ONE", additional_kwargs={NOTE: "reattached", "vigil_reattached": ["deploy"]}),
+               AIMessage("a" * 6000), HumanMessage("next"), AIMessage("ok")]
+    cfg, (_, info) = await compact_directly(srv, tmp_path, history)
+    record = srv.requests[0]["messages"][1]["content"]
+    assert "STEP ONE" not in record and "VIGIL NOTE:\n[text attached again after an earlier summary (deploy); left out here]" in record
+    saved = cfg.state_dir / "artifacts" / "t" / "history" / info["file"].rsplit("/", 1)[1]      # the session's own folder
+    assert "STEP ONE" in saved.read_text()
+
+
+async def test_a_provider_in_the_sessions_frame_has_its_text_attached_once_by_both_kinds_of_compaction(mock_server, tmp_path, monkeypatch):
+    import vigil.session
+    from vigil.frame import Frame
+    skills = FakeSkills(("deploy-checklist", "CHECKLIST: build, scan, push"))
+    async def frame(cfg, interactive=True):
+        return Frame(reattach=(skills,))
+    monkeypatch.setattr(vigil.session, "probed_frame", frame)
+    big = {"prompt_tokens": 3100, "completion_tokens": 50}
+    loud = "python3 -c \"print('x' * 4000)\""
+    srv = await mock_server([call("run", command=loud), {**call("run", command=loud), "usage": big},
+                             {"content": SUMMARY}, {"content": "all done"}, {"content": "second"},
+                             {"content": "third " + "t" * 6000}, {"content": SUMMARY}, {"content": "fourth"}])
+    async with Session.open(config(tmp_path, srv.url, context_tokens=4000, max_tokens=400, check_ran_code=False)) as s:
+        await collect(s.send("deploy it"))                       # compacted by itself in the run
+        await collect(s.send("go on"))
+        await collect(s.send("and more"))
+        assert await s.compact()                                  # compacted on request
+        await collect(s.send("last"))
+    for after in (srv.requests[3], srv.requests[4], srv.requests[7]):
+        contents = [m.get("content") or "" for m in after["messages"]]
+        assert sum("CHECKLIST: build, scan, push" in c for c in contents) == 1
+    assert len(skills.seen) == 2
+
+
+def test_text_still_attached_in_the_kept_part_is_not_attached_twice():
+    from vigil.reattach import reattachment
+    kept = [HumanMessage("--- deploy ---\nSTEP", additional_kwargs={NOTE: "reattached", "vigil_reattached": ["deploy"]}),
+            AIMessage("ok")]
+    assert reattachment((FakeSkills(("deploy", "STEP")),), [HumanMessage("q")], kept) is None
+    other = reattachment((FakeSkills(("deploy", "STEP"), ("scan", "SCAN")),), [HumanMessage("q")], kept)
+    assert other.additional_kwargs["vigil_reattached"] == ["scan"] and "STEP" not in other.content
+
+
+def test_a_provider_that_fails_is_skipped_and_the_others_still_attach():
+    from vigil.reattach import reattachment
+
+    def broken(replaced, kept):
+        raise ValueError("bug")
+    attached = reattachment((broken, FakeSkills(("scan", "SCAN"))), [HumanMessage("q")], [])
+    assert attached.additional_kwargs["vigil_reattached"] == ["scan"]

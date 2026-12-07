@@ -285,7 +285,8 @@ class Session:
         """Replace the older part of the conversation by a summary now. None: there is nothing to replace."""
         if await self.pending():
             raise RuntimeError("an approval is waiting; answer it first")
-        done = await compact(await self.messages(), self._model or make_model(self.cfg), self.cfg, self.id)
+        done = await compact(await self.messages(), self._model or make_model(self.cfg), self.cfg, self.id,
+                             self.frame.reattach)
         if done is None:
             return None
         update, info = done
