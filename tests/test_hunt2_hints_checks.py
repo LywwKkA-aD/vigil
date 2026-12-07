@@ -96,6 +96,19 @@ def test_a_demand_on_another_program_or_a_question_is_not_a_demand_on_the_answer
     assert demands(request_text) is None
 
 
+@pytest.mark.parametrize("request_text, kind", [
+    ("Output only JSON so my script can parse it.", "json"), ("Reply with JSON only, the tool will read it.", "json"),
+    ("Answer with only JSON: it must be valid.", "json"), ("Return only a JSON object for the parser to read.", "json"),
+    ("Print only the JSON so the pipeline can use it.", "json"),
+    ("Give me only a code block so the script can paste it.", "block"),
+])
+def test_a_demand_on_the_answer_that_names_the_program_reading_it_is_still_a_demand(request_text, kind):
+    """A program named after the demand reads the answer ("so my script can parse it"): the demand is on the answer,
+    and the reply must still be cut down to the object for that program."""
+    from vigil.formatguard import demands
+    assert demands(request_text) == kind
+
+
 @needs_sandbox
 async def test_a_cloudformation_template_with_its_own_tags_is_not_reported_as_broken(tmp_path):
     """safe_load does not know !Ref or !Sub and failed on every CloudFormation, SAM or GitLab CI file, telling the model

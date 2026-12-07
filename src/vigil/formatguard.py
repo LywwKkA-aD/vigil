@@ -43,9 +43,13 @@ _OPEN = re.compile(r"[{\[]")                  # where a JSON object or array may
 def demands(request: str) -> str | None:
     """'json' when the request demands an answer of only one JSON object, 'block' for only one fenced code block."""
     for kind, pattern in (("json", _JSON), ("block", _BLOCK)):
-        if any(pattern.search(s) and not _FILE.search(s) and not _PRODUCER.search(s)
-               and (not s.rstrip().endswith("?") or _POLITE.match(s)) for s in _SENTENCE.split(request)):
-            return kind
+        for s in _SENTENCE.split(request):
+            demand = pattern.search(s)
+            if not demand or _FILE.search(s) or (s.rstrip().endswith("?") and not _POLITE.match(s)):
+                continue
+            producer = _PRODUCER.search(s)       # named before the demand it is the program's; after, it reads the answer
+            if producer is None or producer.start() > demand.start():
+                return kind
     return None
 
 
