@@ -28,7 +28,7 @@ async def test_run_task_returns_the_answer_and_the_counts(mock_server, tmp_path)
     assert (result["model_calls"], result["tool_calls"]) == (2, 1)
     assert result["usage"] == {"prompt_tokens": 80, "completion_tokens": 14}
     assert result["wall_s"] >= 0 and result["session"]
-    assert [e["type"] for e in result["events"]] == ["usage", "tool_call", "tool_result", "text", "usage", "done"]
+    assert [e["type"] for e in result["events"]] == ["usage", "tool_call", "tool_result", "text", "usage", "answer", "done"]
     json.dumps(result)
 
 
@@ -130,3 +130,12 @@ def test_resume_with_an_id_that_does_not_exist_says_so_and_starts_nothing(tmp_pa
     code = main(["--workspace", str(tmp_path / "ws"), "--set", f"state_dir={tmp_path / 'state'}", "--resume", "20260101-000000-abcd"])
     assert code == 2 and "no session '20260101-000000-abcd'" in capsys.readouterr().err
     assert not list((tmp_path / "state").glob("sessions/*"))
+
+
+async def test_an_answer_sent_back_by_a_check_is_replaced_by_the_new_one_not_joined_to_it(mock_server, tmp_path):
+    # the check sends the first answer back (code written, never run); the model answers again without a tool call
+    srv = await mock_server([call("write_file", file_path="/a.py", content="print(1)\n"),
+                             {"content": "First answer."}, {"content": "Second answer."}])
+    result = await run_task(Config.load(None, workspace=tmp_path, base_url=srv.url), "write a.py")
+    assert result["answer"] == "Second answer." and result["error"] is None
+    assert [e["text"] for e in result["events"] if e["type"] == "answer"] == ["Second answer."]

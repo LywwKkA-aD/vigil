@@ -44,7 +44,8 @@ async def test_events_of_a_run_arrive_in_order_and_are_in_the_log(mock_server, t
     async with Session.open(cfg) as s:
         events = await collect(s.send("go"))
         sid = s.id
-    assert kinds(events) == ["usage", "tool_call", "tool_result", "usage", "done"]
+    assert kinds(events) == ["usage", "tool_call", "tool_result", "usage", "answer", "done"]
+    assert events[-2] == {"type": "answer", "text": "All done here."}
     assert "".join(e["text"] for e in events if e["type"] == "text_delta") == "All done here."
     assert "".join(e["text"] for e in events if e["type"] == "thinking_delta") == "let me run itfine"
     tool_call, tool_result = events[kinds_index(events, "tool_call")], events[kinds_index(events, "tool_result")]
@@ -55,7 +56,7 @@ async def test_events_of_a_run_arrive_in_order_and_are_in_the_log(mock_server, t
     assert usage[0]["first_token_s"] >= 0 and usage[0]["tok_per_s"] > 0
     assert events[-1] == {"type": "done", "reason": "answer"}
     log = log_records(cfg, sid)
-    assert [r["type"] for r in log] == ["session", "user", "thinking", "usage", "tool_call", "tool_result", "thinking", "text", "usage", "done"]
+    assert [r["type"] for r in log] == ["session", "user", "thinking", "usage", "tool_call", "tool_result", "thinking", "text", "usage", "answer", "done"]
     assert log[1]["text"] == "go" and log[7]["text"] == "All done here." and all("ts" in r for r in log)
 
 
@@ -127,7 +128,7 @@ async def test_pending_approval_survives_close_and_reopen(mock_server, tmp_path)
         pending = await s.pending()
         assert [(p["id"], p["args"]) for p in pending] == [(request["id"], request["args"])]
         events = await collect(s.resume({request["id"]: {"type": "approve"}}))
-        assert kinds(events) == ["tool_result", "usage", "done"] and (cfg.workspace / "host.txt").exists()
+        assert kinds(events) == ["tool_result", "usage", "answer", "done"] and (cfg.workspace / "host.txt").exists()
         assert await s.pending() == []
 
 
@@ -270,7 +271,7 @@ async def test_cancel_during_a_command_leaves_a_history_the_model_server_accepts
         await stopper
         assert events[-1] == {"type": "done", "reason": "cancelled"} and kinds(events)[-2] == "tool_call"
         events = await collect(s.send("never mind, something else"))
-        assert kinds(events) == ["usage", "done"] and events[-1] == {"type": "done", "reason": "answer"}
+        assert kinds(events) == ["usage", "answer", "done"] and events[-1] == {"type": "done", "reason": "answer"}
         sent = srv.requests[1]["messages"]
         assert well_formed(sent) and [m["role"] for m in sent] == ["system", "user", "assistant", "tool", "user"]
 
@@ -311,8 +312,9 @@ async def test_answer_cut_off_by_max_tokens_is_reported_not_passed_off_as_comple
     srv = await mock_server([{"content": "The first half of", "reasoning": "long thinking", "finish_reason": "length"}])
     async with Session.open(config(tmp_path, srv.url)) as s:
         events = await collect(s.send("explain"))
-    assert kinds(events) == ["usage", "notice", "done"] and events[-1]["reason"] == "stopped"
-    assert "max_tokens" in events[-2]["text"] and len(srv.requests) == 1
+    # what there is still counts as the answer (the headless run prints it), but the run is reported as stopped
+    assert kinds(events) == ["usage", "notice", "answer", "done"] and events[-1]["reason"] == "stopped"
+    assert "max_tokens" in events[-3]["text"] and events[-2]["text"] == "The first half of" and len(srv.requests) == 1
 
 
 async def test_reaching_the_step_limit_is_a_notice_not_an_answer(mock_server, tmp_path):

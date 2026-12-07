@@ -3,6 +3,7 @@
 Event types: thinking_delta, text_delta {text}; tool_call {id, name, args[, error]}; tool_result {id, name, text, ok};
 approval_request {id, name, args}; requirements {items}; check {kind, unmet}; usage {prompt_tokens,
 completion_tokens, tok_per_s, first_token_s}; notice {text} (the run stopped short of an answer); error {text};
+answer {text} (the final reply as it stands at the end of the run; streamed text is only a preview of it);
 done {reason: answer | stopped | approval | error | cancelled}.
 """
 import time
@@ -10,6 +11,7 @@ from typing import Any, AsyncIterator
 
 import openai
 
+from vigil.answer import final_answer
 from vigil.model import silent
 from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 
@@ -49,6 +51,7 @@ async def stream_events(agent, input: Any, config: dict, *, base_url: str = "", 
     first_token: float | None = None       # when its first piece arrived
     text_streamed = False
     stopped = False                        # the run ended on a notice (cut off, step limit, broken calls), not an answer
+    replies: set[str] = set()              # ids of the replies the model wrote in this run
     try:
         async for mode, payload in agent.astream(input, config, stream_mode=["messages", "updates", "custom"]):
             if mode == "messages":
@@ -82,6 +85,8 @@ async def stream_events(agent, input: Any, config: dict, *, base_url: str = "", 
                         if isinstance(msg, AIMessage):
                             now = time.monotonic()
                             if node != "model":                               # a stop message a middleware wrote
+                                if msg.id in replies:                         # or a check rewrote a reply in place
+                                    continue
                                 if _text(msg.content):
                                     stopped = True
                                     yield {"type": "notice", "text": _text(msg.content)}
@@ -92,6 +97,7 @@ async def stream_events(agent, input: Any, config: dict, *, base_url: str = "", 
                             elif _text(msg.content) and not text_streamed:
                                 yield {"type": "text_delta", "text": _text(msg.content)}
                             if node == "model":
+                                replies.add(msg.id)
                                 used = msg.usage_metadata or {}
                                 out = used.get("output_tokens")
                                 seconds = now - first_token if first_token is not None else 0.0
@@ -108,6 +114,10 @@ async def stream_events(agent, input: Any, config: dict, *, base_url: str = "", 
                             yield {"type": "tool_result", "id": msg.tool_call_id, "name": msg.name or "", "text": _text(msg.content),
                                    "ok": msg.status != "error"}
                             call_started, first_token, text_streamed = time.monotonic(), None, False
+        if reason == "answer":
+            answer = final_answer((await agent.aget_state(config)).values.get("messages", []), replies)
+            if answer is not None and _text(answer.content):
+                yield {"type": "answer", "text": _text(answer.content)}
     except Exception as exc:       # noqa: BLE001 - every failure of a run becomes one plain event
         reason = "error"
         yield {"type": "error", "text": error_text(exc, base_url, timeout)}

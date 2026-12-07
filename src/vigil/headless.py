@@ -46,12 +46,12 @@ async def run_task(cfg: Config, text: str) -> dict:
     errors = [e["text"] for e in events if e["type"] == "error"]
     notices = [e["text"] for e in events if e["type"] == "notice"]
     joined = coalesce(events)
-    # The answer is the model's text after its last tool step; stop messages and errors are not answers.
-    last_step = max((i for i, e in enumerate(joined) if e["type"] in ("tool_call", "tool_result")), default=-1)
-    texts = [e["text"] for e in joined[last_step + 1:] if e["type"] == "text"]
+    # The answer is the final reply as it stands at the end of the run (a check may have replaced it or asked for a new
+    # one), not the text that streamed past; stop messages and errors are not answers.
+    answers = [e["text"] for e in events if e["type"] == "answer"]
     usage = [e for e in events if e["type"] == "usage"]
     return {
-        "answer": "" if errors else "".join(texts),
+        "answer": "" if errors or not answers else answers[-1],
         "error": (errors or notices or [None])[-1],
         "unreachable": bool(errors) and errors[-1] == UNREACHABLE.format(url=cfg.base_url),
         "session": session_id,

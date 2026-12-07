@@ -135,6 +135,7 @@ class Renderer:
         self._tail, self._refresh_s, self._animate = tail_lines, refresh_s, animate
         self._live: Live | None = None
         self._text = ""                 # the answer text that is streaming now
+        self._shown = ""                # the last text block printed in full
         self._printed = 0               # how many of its rendered lines are already printed for good
         self._drawn_at = 0.0
         self._thinking = ""
@@ -216,6 +217,12 @@ class Renderer:
                 self.status.context_used = event["after"]
                 self._print(Text(f"◇ context compacted: {event['before'] // 1000}K → {event['after'] // 1000}K tokens · "
                                  f"the earlier part is in {sanitize(str(event['file']))}", style=self.look.dim))
+        elif kind == "answer":
+            self._settle()
+            if event["text"].strip() != self._shown.strip():   # a check changed the reply after it streamed
+                self._print(Text("◇ final answer:", style=self.look.dim))
+                self._text = event["text"]
+                self._end_text()
         elif kind == "notice":
             self._settle()
             self._print(Text("■ " + sanitize(event["text"]), style=self.look.warn))
@@ -252,7 +259,7 @@ class Renderer:
     def _end_text(self) -> None:
         if self._text:
             self._draw_text(final=True)
-            self._text, self._printed = "", 0
+            self._shown, self._text, self._printed = self._text, "", 0
 
     def _draw_text(self, final: bool) -> None:
         """Print the rendered lines that will not change any more; keep the last few in the live area."""
