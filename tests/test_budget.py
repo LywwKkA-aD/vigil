@@ -91,4 +91,4 @@ async def test_a_check_sends_an_answer_back_only_while_two_model_calls_are_left(
 
 def test_steps_left_counts_the_reply_being_checked_as_used():
     from vigil.checks import steps_left
-    assert steps_left({"run_model_call_count": 2}, 5) == 2 and steps_left({}, 3) == 2 and steps_left({"run_model_call_count": 2}, 3) == 0
+    assert steps_left({"vigil_steps": 3}, 5) == 2 and steps_left({}, 3) == 2 and steps_left({"vigil_steps": 3}, 3) == 0

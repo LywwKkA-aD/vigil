@@ -186,3 +186,17 @@ async def test_a_failed_automatic_compaction_is_not_tried_again_before_every_ste
     failed = [e for e in events if e["type"] == "compaction" and e.get("error")]
     summaries = [r for r in srv.requests if "tools" not in r]
     assert len(summaries) <= 2 and len(failed) <= 2, (len(summaries), len(failed))
+
+
+# ---- the step budget across an approval
+
+
+async def test_an_approval_in_the_middle_of_a_run_does_not_restart_its_step_budget(mock_server, tmp_path):
+    script = [call("run", command="echo 1"), call("run", command="echo 2"), call("run_host", command="echo host")]
+    srv = await mock_server(script + [call("run", command=f"echo {i}") for i in range(10)] + [{"content": "end"}])
+    async with Session.open(config(tmp_path, srv.url, run_limit=5, check_ran_code=False)) as s:
+        events = await collect(s.send("go"))
+        waiting = next(e for e in events if e["type"] == "approval_request")
+        await collect(s.resume({waiting["id"]: {"type": "approve"}}))
+    # five model calls, the last one possibly asked twice (once more without tools)
+    assert len(srv.requests) <= 6, len(srv.requests)

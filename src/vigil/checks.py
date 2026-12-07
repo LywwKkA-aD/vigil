@@ -14,6 +14,8 @@ from typing import Any, NotRequired
 from langchain.agents.middleware import AgentMiddleware, AgentState, hook_config
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
+from vigil.budget import STEPS
+
 NOTE = "vigil_note"                                # marks our own notes in the history
 SIDE = {"tags": ["nostream"]}                      # side requests are not part of the answer stream
 _RUNNABLE = {"python", "py", "python3", "bash", "sh", "shell", "zsh", "sql", "jq", "awk", "sed", "go", "js",
@@ -35,9 +37,9 @@ def _run_messages(messages: list) -> list:
 
 def steps_left(state, limit: int) -> int:
     """Model calls the run may still make after the reply being checked. Sending an answer back needs at least two:
-    one to act on the note, and the last step, which the step budget keeps for the answer. The checks come after
-    ModelCallLimitMiddleware in the middleware list, so their after_model runs before it counts the reply."""
-    return limit - state.get("run_model_call_count", 0) - 1
+    one to act on the note, and the last step, which the step budget keeps for the answer. The step budget's count
+    (budget.STEPS) includes the reply being checked."""
+    return limit - state.get(STEPS, 1)
 
 
 def _notes(run: list, kind: str) -> int:
