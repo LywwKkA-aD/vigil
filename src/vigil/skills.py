@@ -121,11 +121,15 @@ class Found:
             lines.append((f"this workspace has skills in .vigil/skills/ ({', '.join(f.name or f.shown for f in untrusted)}); "
                           "they are not loaded because you have not trusted them in their current form: read them, then "
                           "/trust", True))
+        over = [f.name for f in self.files if f.skipped.startswith("more than")]
+        if over:                                          # one line, not one per skill: a team may keep hundreds
+            lines.append((f"{len(over)} skill{'s are' if len(over) != 1 else ' is'} not loaded: more than {MOST} skills; "
+                          f"the catalogue holds {MOST} ({', '.join(over)}); /skills lists them", True))
         for f in self.files:
             label = f.name or f.shown
             if f.problem:
                 lines.append((f"skill {f.shown} is not read: {f.problem}", True))
-            elif f.skipped and f.trusted and not f.skipped.startswith("skills ="):
+            elif f.skipped and f.trusted and not f.skipped.startswith(("skills =", "more than")):
                 lines.append((f"skill {label} ({f.shown}) is not loaded: {f.skipped}", True))
             if self.replaces(f):
                 lines.append((f"skill {f.name}: your own ({f.shown}) is used instead of the built-in one", True))

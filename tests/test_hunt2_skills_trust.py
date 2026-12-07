@@ -150,3 +150,15 @@ async def test_the_same_skill_asked_twice_in_one_step_is_loaded_once(mock_server
         await collect(s.send("go"))
     results = [m["content"] for m in srv.requests[1]["messages"] if m["role"] == "tool"]
     assert sum(BODY in r for r in results) == 1 and results[1].startswith("Skill verify-code is already loaded")
+
+
+def test_many_skills_beyond_the_catalogue_are_named_in_one_line_at_the_start(tmp_path):
+    """A team keeps 200 skills: every session start printed 176 warning lines, one per skill left out, pushing
+    everything else off the screen."""
+    from tests.test_skills import config as skills_config
+    from vigil.skills import MOST, find
+    cfg = skills_config(tmp_path)
+    for i in range(200):
+        write_skill(own_dir(), f"skill-{i:03d}")
+    warnings = [line for line, warn in find(cfg).report() if warn]
+    assert len(warnings) == 1 and f"{200 - MOST} skills are not loaded" in warnings[0] and "skill-199" in warnings[0]
