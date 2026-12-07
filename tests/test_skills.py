@@ -211,3 +211,26 @@ def test_the_catalogue_holds_at_most_a_fixed_number_of_skills(tmp_path, builtin)
     found = find(config(tmp_path))
     assert len(found.skills) == MOST
     assert any("not loaded" in line and str(MOST) in line for line, warn in found.report() if warn)
+
+
+def test_vigil_skills_lists_every_skill_with_its_source_size_and_state(tmp_path, builtin, capsys):
+    from vigil.cli import main
+    write_skill(builtin, "verify-code", description="Test code you wrote.")
+    write_skill(own_dir(), "verify-code", description="My way of testing.")
+    write_skill(own_dir(), "my-runbook", description="Restart things.")
+    write_skill(tmp_path / "ws" / ".vigil" / "skills", "team-deploy")
+    (tmp_path / "ws").mkdir(exist_ok=True)
+    assert main(["skills", "--workspace", str(tmp_path / "ws"), "--set", f"state_dir={tmp_path / 'state'}"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert any(line.split()[:2] == ["verify-code", "built-in"] and "your own skill verify-code is used instead" in line
+               for line in out)
+    assert any(line.split()[:2] == ["verify-code", "own"] and "loaded" in line and "My way of testing." in line for line in out)
+    assert any(line.split()[:2] == ["my-runbook", "own"] and "0.1 KB" in line for line in out)
+    assert any(line.split()[:2] == ["team-deploy", "workspace"] and "not trusted: /trust" in line for line in out)
+
+
+def test_vigil_skills_says_so_when_there_are_none(tmp_path, builtin, capsys):
+    from vigil.cli import main
+    (tmp_path / "ws").mkdir()
+    assert main(["skills", "--workspace", str(tmp_path / "ws")]) == 0
+    assert "no skills" in capsys.readouterr().out

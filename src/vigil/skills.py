@@ -90,7 +90,9 @@ class SkillFile:
         return f"not loaded: {self.skipped}" if self.skipped else f"not loaded: skills = {setting}"
 
     def fine(self) -> bool:
-        return not (self.problem or self.cut or self.dropped or not self.trusted or self.skipped)
+        """Nothing here the engineer needs to act on (a built-in skill replaced by their own is their choice)."""
+        return not (self.problem or self.cut or self.dropped or not self.trusted
+                    or self.skipped.startswith(("a workspace skill", "more than")))
 
 
 @dataclass(frozen=True)
@@ -125,7 +127,7 @@ class Found:
                 lines.append((f"skill {f.shown} is not read: {f.problem}", True))
             elif f.skipped and f.trusted and not f.skipped.startswith("skills ="):
                 lines.append((f"skill {label} ({f.shown}) is not loaded: {f.skipped}", True))
-            if f.loaded and f.source == "own" and any(g.name == f.name and g.source == "built-in" for g in self.files):
+            if self.replaces(f):
                 lines.append((f"skill {f.name}: your own ({f.shown}) is used instead of the built-in one", True))
             if f.loaded and f.cut:
                 lines.append((f"skill {f.name} is longer than {BODY_CAP:,} characters: only the first {BODY_CAP:,} are "
@@ -135,11 +137,17 @@ class Found:
                               "or end of a skill or instruction section were left out", True))
         return lines
 
+    def replaces(self, f: SkillFile) -> bool:
+        """`f` is the engineer's own skill and is used instead of a built-in one of the same name."""
+        return f.loaded and f.source == "own" and any(g.name == f.name and g.source == "built-in" for g in self.files)
+
+    def state(self, f: SkillFile) -> str:
+        return f.state(self.setting) + (", replaces the built-in one" if self.replaces(f) else "")
+
     def listing(self) -> list[tuple[str, bool]]:
-        """Every skill found, one line each, for `vigil skills`, /skills and doctor: (text, is a warning)."""
-        return [(f"{f.name or '?':<20} {f.source:<9} {f.kb:>8}  {f.state(self.setting)}"
-                 + (f"  {f.description}" if f.loaded else f"  ({f.shown})"),
-                 bool(f.problem or f.cut or f.dropped or not f.trusted)) for f in self.files]
+        """Every skill found, one line each, for `vigil skills` and /skills: (text, is a warning)."""
+        return [(f"{f.name or '?':<20} {f.source:<9} {f.kb:>8}  {self.state(f)}"
+                 + (f"  {f.description}" if f.loaded else f"  ({f.shown})"), not f.fine()) for f in self.files]
 
 
 def _shown(path: Path, cfg: Config) -> str:

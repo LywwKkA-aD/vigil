@@ -1,5 +1,5 @@
 """Command line: `vigil` (terminal), `vigil run` (one request, no terminal), `vigil doctor` (self-check),
-`vigil docs ...` (the document index)."""
+`vigil skills` (the skills found), `vigil docs ...` (the document index)."""
 import argparse
 import asyncio
 import json
@@ -37,6 +37,7 @@ def _parser() -> argparse.ArgumentParser:
     model = sub.add_parser("model", parents=[_common(True)], help="start or stop the model servers, or ask their status")
     model.add_argument("action", choices=["start", "stop", "status"])
     sub.add_parser("doctor", parents=[_common(True)], help="check that this machine is ready")
+    sub.add_parser("skills", parents=[_common(True)], help="list the skills a session here would offer, and why others not")
     docs = sub.add_parser("docs", help="the document index the lookup tool searches")
     docs_sub = docs.add_subparsers(dest="docs_command")
     add = docs_sub.add_parser("add", parents=[_common(True)], help="index a directory or file (Markdown, HTML, text, PDF)")
@@ -83,6 +84,8 @@ def main(argv: list[str] | None = None, stdin: str | None = None) -> int:
     if args.command == "doctor":
         from vigil.doctor import main as doctor_main
         return doctor_main(cfg)
+    if args.command == "skills":
+        return _skills(cfg)
     if args.command == "docs":
         from vigil.index.commands import main as docs_main
         return docs_main(cfg, args)
@@ -93,6 +96,20 @@ def main(argv: list[str] | None = None, stdin: str | None = None) -> int:
             return 2
     from vigil.ui.app import main as terminal_main
     return terminal_main(cfg, session_id=args.resume, continue_last=args.continue_last)
+
+
+def _skills(cfg: Config) -> int:
+    from vigil.skills import builtin_dir, find, own_dir
+    from vigil.ui.sanitize import sanitize
+    found = find(cfg)
+    if not found.files:
+        print(f"no skills (built-in: {builtin_dir()}, your own: {own_dir()}, this workspace: .vigil/skills/)")
+    for line, _ in found.listing():
+        print(sanitize(line))
+    for line, warn in found.report():
+        if warn:
+            print("note: " + sanitize(line))
+    return 0
 
 
 def _run(cfg: Config, args, stdin: str | None) -> int:
