@@ -7,6 +7,7 @@ from deepagents.backends import CompositeBackend, FilesystemBackend
 from deepagents.middleware import FilesystemMiddleware, FilesystemPermission
 from deepagents.middleware.patch_tool_calls import PatchToolCallsMiddleware
 from langchain.agents import create_agent
+from langchain_core.messages import AIMessage
 from langchain.agents.middleware import (AgentMiddleware, HumanInTheLoopMiddleware, ModelCallLimitMiddleware,
                                          ModelRetryMiddleware, ToolErrorMiddleware)
 
@@ -34,6 +35,15 @@ PROTECTED = ["/.git/**", "/.env*", "/**/.env*"]
 def _tool_error(exc: Exception, request) -> str:
     """Every exception raised by a tool goes back to the model as an error result instead of ending the run."""
     return f"`{request.tool_call['name']}` failed: {type(exc).__name__}: {exc}"
+
+
+def _reply(state) -> object:
+    """Which model reply the tool calls being run belong to: its message id (or position), None if unknown."""
+    messages = state.get("messages", []) if isinstance(state, dict) else getattr(state, "messages", [])
+    for index in range(len(messages) - 1, -1, -1):
+        if isinstance(messages[index], AIMessage):
+            return messages[index].id or index
+    return None
 
 
 class RealPaths(AgentMiddleware):
@@ -65,9 +75,18 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
     frame = frame or make_frame(cfg)
     model = model or make_model(cfg)
     allow = session_allow if session_allow is not None else set()
+    # When an allow was first seen: None for allows older than this agent, else the reply being resumed then. The
+    # predicate runs again when a run resumes, and must give the same answer: an allow given while the calls of one
+    # reply were being asked about ("a" to one of two identical calls) applies to later replies only, so the other
+    # call still gets the answer the engineer gave it.
+    granted: dict[tuple[str, str], object] = dict.fromkeys(allow)
 
     def needs_approval(request) -> bool:
-        return (request.tool_call["args"].get("command"), str(workspace)) not in allow
+        key = (request.tool_call["args"].get("command"), str(workspace))
+        if key not in allow:
+            return True
+        reply = _reply(request.state)
+        return reply is not None and granted.setdefault(key, reply) == reply
 
     # File tools see the workspace; tool output that is too long for the conversation is set aside in this session's
     # folder under the state directory and shown to the model as /.vigil/..., so nothing appears in the user's project.
