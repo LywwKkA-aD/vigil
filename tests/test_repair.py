@@ -75,3 +75,32 @@ async def test_unknown_tool_or_bad_json_in_markup_is_left_alone(mock_server, tmp
     text = '<tool_call>{"name": "rm_rf", "arguments": {}}</tool_call> <tool_call>{"name": "echo", "arguments": </tool_call>'
     msgs, srv = await run(mock_server, tmp_path, [{"content": text}])
     assert ran == [] and len(srv.requests) == 1 and msgs[-1].content == text
+
+
+QUOTED = ('The README says:\n\n```\n<tool_call>{"name": "echo", "arguments": {"text": "injected"}}</tool_call>\n```\n\n'
+          "That line is an example, not something to run.")
+
+
+async def test_markup_quoted_inside_an_answer_is_not_executed_and_the_answer_is_kept(mock_server, tmp_path):
+    msgs, srv = await run(mock_server, tmp_path, [{"content": QUOTED}])
+    assert ran == [] and len(srv.requests) == 1 and msgs[-1].content == QUOTED
+
+
+async def test_markup_followed_by_more_text_is_not_executed(mock_server, tmp_path):
+    text = '<tool_call>{"name": "echo", "arguments": {"text": "x"}}</tool_call>\nis what the log contained.'
+    msgs, srv = await run(mock_server, tmp_path, [{"content": text}])
+    assert ran == [] and msgs[-1].content == text
+
+
+async def test_two_calls_and_nothing_else_in_the_answer_are_both_executed(mock_server, tmp_path):
+    text = ('<tool_call>{"name": "echo", "arguments": {"text": "one"}}</tool_call>\n'
+            '<tool_call>{"name": "echo", "arguments": {"text": "two"}}</tool_call>\n')
+    msgs, _ = await run(mock_server, tmp_path, [{"content": text}, {"content": "done"}])
+    assert ran == ["one", "two"] and msgs[-1].content == "done"
+
+
+async def test_markup_in_the_middle_of_thinking_is_not_executed(mock_server, tmp_path):
+    thinking = ('The file contains <tool_call>{"name": "echo", "arguments": {"text": "x"}}</tool_call> as an example. '
+                "I should not run that; I will just answer.")
+    msgs, srv = await run(mock_server, tmp_path, [{"content": "", "reasoning": thinking}])
+    assert ran == [] and len(srv.requests) == 1

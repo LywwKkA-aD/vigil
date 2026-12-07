@@ -1,7 +1,7 @@
 """The model client: ChatOpenAI for a local OpenAI-compatible server, with three corrections.
 
 1. `reasoning_content` (the model's thinking) is kept in `additional_kwargs`; the stock client drops it.
-2. A tool call whose id is empty or repeated gets a fresh id, so results and approvals pair up.
+2. Every tool call gets a fresh id of our own, so results and approvals pair up whatever ids the server sends.
 3. A tool call that was cut off (finish_reason "length") or whose arguments are not a JSON object is never
    returned as a valid call. The stock client's streaming path completes a cut-off JSON string and would run it.
 """
@@ -9,6 +9,7 @@ import json
 import uuid
 from typing import Any
 
+import openai
 from langchain_core.messages import AIMessage, AIMessageChunk
 from langchain_core.messages.tool import invalid_tool_call, tool_call
 from langchain_core.outputs import ChatGenerationChunk
@@ -33,30 +34,29 @@ def _strict_args(raw: str) -> tuple[dict | None, str | None]:
     return value, None
 
 
+def _refused(name: str, raw: str, error: str) -> dict:
+    """An invalid call. Its arguments are stored as `{}`: the raw text goes into every later request and a server
+    that parses arguments would reject broken JSON for the rest of the session. The raw text stays in the error."""
+    return invalid_tool_call(name=name, args="{}", id=None, error=f"{error}; the arguments received were: {raw[:500]}")
+
+
 def finalize(msg: AIMessage) -> AIMessage:
     """Apply corrections 2 and 3 to a complete model reply."""
     kwargs = dict(msg.additional_kwargs)
-    raw_calls = kwargs.pop(_RAW, None)
-    if raw_calls is not None:                      # stream path: rebuild both lists from what the server sent
-        valid, invalid = [], []
-        for c in json.loads(raw_calls):
-            args, error = _strict_args(c["args"])
-            if error:
-                invalid.append(invalid_tool_call(name=c["name"], args=c["args"], id=c["id"], error=error))
-            else:
-                valid.append(tool_call(name=c["name"], args=args, id=c["id"]))
-    else:
-        valid, invalid = list(msg.tool_calls), list(msg.invalid_tool_calls)
-    if msg.response_metadata.get("finish_reason") == "length":
-        for c in invalid:
-            c["error"] = TRUNCATED
-        invalid += [invalid_tool_call(name=c["name"], args=json.dumps(c["args"]), id=c["id"], error=TRUNCATED) for c in valid]
-        valid = []
-    seen: set[str] = set()
-    for c in valid + invalid:
-        if not c.get("id") or c["id"] in seen:
-            c["id"] = "call_" + uuid.uuid4().hex[:24]
-        seen.add(c["id"])
+    cut_off = msg.response_metadata.get("finish_reason") == "length"
+    valid, invalid = [], []
+    for c in json.loads(kwargs.pop(_RAW, None) or "[]"):
+        args, error = _strict_args(c["args"])
+        if cut_off:
+            invalid.append(_refused(c["name"], c["args"], TRUNCATED))
+        elif error:
+            invalid.append(_refused(c["name"], c["args"], error))
+        else:
+            valid.append(tool_call(name=c["name"], args=args, id=None))
+    for c in valid + invalid:                      # ids from the server may be empty or repeat, also across replies
+        c["id"] = "call_" + uuid.uuid4().hex[:24]
+    if cut_off and not valid and not invalid:
+        kwargs["vigil_cut_off"] = True             # the answer itself ran into max_tokens; reported by the agent
     kwargs.pop("tool_calls", None)                 # the raw OpenAI copy would bypass the corrected lists
     return AIMessage(content=msg.content, additional_kwargs=kwargs, response_metadata=msg.response_metadata,
                      tool_calls=valid, invalid_tool_calls=invalid, usage_metadata=msg.usage_metadata, id=msg.id, name=msg.name)
@@ -115,4 +115,6 @@ def make_model(cfg: Config) -> LocalChat:
         effort = None
     return LocalChat(model=cfg.model, base_url=cfg.base_url, api_key="local", temperature=cfg.temperature, top_p=cfg.top_p,
                      reasoning_effort=effort, extra_body=extra, use_responses_api=False,
-                     stream_usage=True, timeout=1800, max_retries=0)
+                     stream_usage=True, max_retries=0,
+                     # No proxy from the environment: the conversation goes to the configured address and nowhere else.
+                     http_async_client=openai.DefaultAsyncHttpxClient(trust_env=False, timeout=1800))

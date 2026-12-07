@@ -1,7 +1,9 @@
 """Tool-call repair: a broken or misplaced tool call never ends a turn silently.
 
-- A call the model wrote as text (`<tool_call>{...}</tool_call>`) in its answer, or in its thinking when there is
-  no answer at all, is promoted to a real call if it names a declared tool and has JSON-object arguments.
+- A call the model wrote as text (`<tool_call>{...}</tool_call>`) is promoted to a real call only when the answer
+  is nothing but such blocks, or when there is no answer at all and the thinking ends with them; it must name a
+  declared tool and have JSON-object arguments. Markup that is quoted from a file or followed by more text is
+  never a call: text the model read must not become an action.
 - A reply whose only tool calls are invalid gets an error result for each and the model is asked again in the same
   run. After `max_retries` broken replies in a row the run ends with a plain notice.
 """
@@ -28,11 +30,22 @@ def _declared(tools: list[Any]) -> set[str]:
     return names
 
 
-def _calls_in(text: str, names: set[str]) -> list[dict]:
+def _calls_in(text: str, names: set[str], *, whole: bool) -> list[dict]:
+    """Calls written as markup at the very end of the text. `whole`: there must be nothing else in the text.
+    Markup that is quoted, or followed by more text, is never a call."""
+    text = (text or "").strip()
+    blocks, end = [], len(text)
+    for block in reversed(list(_MARKUP.finditer(text))):       # the run of blocks that ends the text
+        if text[block.end():end].strip():
+            break
+        blocks.insert(0, block)
+        end = block.start()
+    if not blocks or (whole and text[:end].strip()):
+        return []
     found = []
-    for block in _MARKUP.findall(text or ""):
+    for block in blocks:
         try:
-            data = json.loads(block)
+            data = json.loads(block[1])
         except json.JSONDecodeError:
             return []
         if not isinstance(data, dict) or data.get("name") not in names or not isinstance(data.get("arguments"), dict):
@@ -58,9 +71,9 @@ class ToolCallRepair(AgentMiddleware):
             if not isinstance(msg, AIMessage) or msg.tool_calls or msg.invalid_tool_calls:
                 continue
             content = msg.content if isinstance(msg.content, str) else ""
-            calls, source = _calls_in(content, names), "content"
+            calls, source = _calls_in(content, names, whole=True), "content"
             if not calls and not content.strip():
-                calls, source = _calls_in(msg.additional_kwargs.get("reasoning_content") or "", names), "reasoning"
+                calls, source = _calls_in(msg.additional_kwargs.get("reasoning_content") or "", names, whole=False), "reasoning"
             if calls:
                 messages[i] = msg.model_copy(update={
                     "tool_calls": calls, "content": "" if source == "content" else msg.content,
