@@ -4,6 +4,7 @@ import logging
 import os
 import signal
 import sys
+import termios
 import time
 import traceback
 from contextlib import AsyncExitStack, contextmanager
@@ -15,6 +16,7 @@ from prompt_toolkit import PromptSession
 from prompt_toolkit.application import get_app
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.input import create_input
+from prompt_toolkit.input.typeahead import clear_typeahead
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.keys import Keys
 from prompt_toolkit.styles import DynamicStyle
@@ -79,9 +81,27 @@ class App:
 
     # ---- one answer
 
+    def _drop_typed_keys(self) -> None:
+        """Forget keys typed so far: those the input library keeps for the next prompt (type-ahead) and those the
+        terminal still holds. Keys typed before a question was on the screen must never answer it."""
+        clear_typeahead(self._input)
+        self._input.flush_keys()
+        try:
+            termios.tcflush(self._input.fileno(), termios.TCIFLUSH)
+        except (termios.error, OSError, ValueError):
+            pass
+
+    async def _question_line(self, message) -> str:
+        """Ask the engineer a question. Only keys typed after it is shown can answer it."""
+        self._drop_typed_keys()
+        return await self._question.prompt_async(message)
+
     @contextmanager
     def _stop_keys(self):
-        """While an answer runs, Esc or Ctrl-C stops it; other keys are ignored."""
+        """While an answer runs, Esc or Ctrl-C stops it; other keys are ignored, also those typed ahead with the
+        request."""
+        self._drop_typed_keys()
+
         def on_keys() -> None:
             for press in [*self._input.read_keys(), *self._input.flush_keys()]:
                 if press.key in (Keys.Escape, Keys.ControlC) and self.session is not None:
@@ -114,7 +134,7 @@ class App:
             decided = None
             while decided is None:
                 try:
-                    decided = approval.decide(await self._question.prompt_async(approval.question()), request)
+                    decided = approval.decide(await self._question_line(approval.question()), request)
                 except (KeyboardInterrupt, EOFError):
                     decided = approval.decide("n", request)
             decision, allow = decided
@@ -235,7 +255,7 @@ class App:
                       else "already trusted; a change to a file needs /trust again")
             return
         try:
-            answer = await self._question.prompt_async(trusting.QUESTION)
+            answer = await self._question_line(trusting.QUESTION)
         except (KeyboardInterrupt, EOFError):
             answer = ""
         if answer.strip().lower() in ("y", "yes"):
