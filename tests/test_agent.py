@@ -46,7 +46,7 @@ async def test_history_is_append_only_and_tools_and_system_prompt_never_change(m
     system = reqs[0]["messages"][0]
     assert system["role"] == "system" and "2026" not in system["content"]
     names = sorted(t["function"]["name"] for t in reqs[0]["tools"])
-    assert names == ["edit_file", "glob", "grep", "lookup", "ls", "read_file", "run", "run_host", "write_file"]
+    assert names == ["edit_file", "glob", "grep", "ls", "read_file", "run", "run_host", "write_file"]   # no index: no lookup
 
 
 async def test_run_host_waits_for_approval_and_runs_after_it(mock_server, tmp_path):

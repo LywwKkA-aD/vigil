@@ -114,6 +114,26 @@ def _private_file(path: Path) -> None:
     os.chmod(path, 0o600)
 
 
+def has_documents(path: Path) -> bool:
+    """Does the index hold anything to search? Cheap, and creates no file: a session decides with it whether the model
+    gets the lookup tool at all. A missing, empty or unreadable index is False."""
+    path = Path(path)
+    if not path.is_file():
+        return False
+    # A read-only connection to a WAL database creates the -wal and -shm files unless they exist already. Without
+    # them nobody is writing and everything is in the main file, which `immutable` reads without any side file.
+    live = Path(f"{path}-wal").exists() and Path(f"{path}-shm").exists()
+    uri = f"{path.resolve().as_uri()}?{'mode=ro' if live else 'immutable=1'}"
+    try:
+        db = sqlite3.connect(uri, uri=True, timeout=2)
+        try:
+            return db.execute("SELECT EXISTS (SELECT 1 FROM chunks)").fetchone()[0] == 1
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return False
+
+
 class Index:
     def __init__(self, path: Path):
         self.path = Path(path)
