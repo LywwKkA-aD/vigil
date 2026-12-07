@@ -79,7 +79,7 @@ class Config:
         values = {}
         if path is not None:
             try:
-                values.update(tomllib.loads(Path(path).read_text(encoding="utf-8")))
+                values.update(tomllib.loads(Path(path).read_text(encoding="utf-8-sig")))   # an editor may add a BOM
             except OSError as problem:
                 raise ValueError(f"settings file {path}: {problem.strerror or problem}") from None
             except ValueError as problem:          # not TOML, or not UTF-8
