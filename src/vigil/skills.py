@@ -218,7 +218,7 @@ def _load(cfg: Config, source: str, folder: Path) -> SkillFile:
     except (OSError, ValueError) as problem:
         return replace(entry, problem=str(problem) if isinstance(problem, ValueError) else problem.strerror or str(problem))
     entry = replace(entry, size=len(raw), digest=hashlib.sha256(raw).hexdigest())
-    parsed = _front_matter(raw.decode("utf-8", errors="replace"))
+    parsed = _front_matter(raw.decode("utf-8-sig", errors="replace"))     # -sig: a leading byte order mark goes
     if parsed is None:
         return replace(entry, problem="no front matter (--- name: ... description: ... ---) at the top of SKILL.md")
     values, body = parsed

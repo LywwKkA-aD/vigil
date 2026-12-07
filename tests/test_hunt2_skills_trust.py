@@ -81,3 +81,15 @@ def test_untrust_does_not_print_escape_sequences_from_a_skill_folder_name(tmp_pa
     trust(cfg, path, hashlib.sha256(path.read_bytes()).hexdigest())
     said = trusting.forget(cfg)
     assert "no longer trusted" in said and "\x1b" not in said and "\x07" not in said
+
+
+def test_a_skill_saved_with_a_byte_order_mark_is_read(tmp_path):
+    """Editors on Windows save UTF-8 with a byte order mark; the front matter is there, but vigil said it was not."""
+    from vigil.skills import find
+    from tests.test_skills import config as skills_config, skill_md
+    cfg = skills_config(tmp_path)
+    folder = own_dir() / "my-runbook"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_bytes(b"\xef\xbb\xbf" + skill_md("my-runbook").encode())
+    [f] = find(cfg).files
+    assert not f.problem and f.loaded and f.name == "my-runbook"
