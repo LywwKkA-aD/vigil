@@ -146,6 +146,21 @@ def _skills_check(cfg: Config) -> Check:
     return Check("skills", all(f.fine() for f in found.files), detail, required=False)
 
 
+async def _tools_check(cfg: Config) -> Check:
+    from vigil import toolbox
+    name = "sandbox tools"
+    if not sandbox_available():
+        return Check(name, False, "not checked: bwrap is missing", required=False)
+    try:
+        there, missing = await toolbox.survey(cfg, toolbox.TOOLS)
+    except (OSError, RuntimeError) as problem:
+        return Check(name, False, f"not checked: {problem}", required=False)
+    if not missing:
+        return Check(name, True, f"all {len(there)} there", required=False)
+    return Check(name, False, f"{len(there)} of {len(there) + len(missing)} there; missing: {', '.join(t.name for t in missing)}; "
+                 f"to install: vigil tools install (runs: {toolbox.install_line(missing)})", required=False)
+
+
 def _tracing_check() -> Check:
     on = [k for k in ("LANGSMITH_TRACING", "LANGCHAIN_TRACING_V2", "LANGSMITH_TRACING_V2")
           if os.environ.get(k, "").lower() in ("true", "1", "yes")]
@@ -179,6 +194,7 @@ async def _checks(cfg: Config, remote: list[Check]) -> list[Check]:
         Check("bwrap", bwrap is not None, bwrap or "not installed: install the bubblewrap package"),
         *await _sandbox_checks(),
         Check("rg", rg is not None, rg or "not installed: file search uses a slower built-in; install the ripgrep package", required=False),
+        await _tools_check(cfg),
         _state_check(cfg),
         _workspace_check(cfg),
         *remote,

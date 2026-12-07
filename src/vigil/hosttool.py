@@ -8,7 +8,7 @@ from pathlib import Path
 from langchain_core.tools import BaseTool, tool
 
 from vigil.config import Config
-from vigil.sandbox import SHELL, run_sandboxed
+from vigil.sandbox import SHELL, run_sandboxed, tool_dirs
 from vigil.shell import ShellResult, run_command
 
 OUTPUT_BYTES = 60_000
@@ -49,7 +49,7 @@ def make_run(cfg: Config) -> BaseTool:
     async def run(command: str) -> str:
         return _format(await run_sandboxed(cfg.workspace, command, timeout=cfg.run_timeout, max_output_bytes=OUTPUT_BYTES,
                                            memory_mb=cfg.sandbox_memory_mb, processes=cfg.sandbox_processes,
-                                           scratch=scratch(cfg)))
+                                           scratch=scratch(cfg), tools=tool_dirs(cfg.tool_dirs)))
 
     return run
 
