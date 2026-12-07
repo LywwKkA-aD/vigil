@@ -1,7 +1,11 @@
 """Compaction: when the conversation gets close to the model's context size, its older part is replaced by a
 summary. The recent messages stay as they are, and the full text of what was replaced is saved to a file the model
 can read. It happens once, as one visible event, so that the server's prompt cache is rebuilt once and not on every
-step."""
+step.
+
+When thinking is sent back, a cheaper first stage comes before the summary: the thinking of the oldest replies is
+dropped in one batch, down to half of the context, with no model call. Thinking that has been sent once is never
+changed on a step of its own, so the prompt cache is rebuilt once per batch."""
 import json
 import os
 import re
@@ -21,6 +25,8 @@ KEEP = 0.2                             # share of the context that the recent me
 RESULT_CHARS = 2000                    # how much of one tool result the summariser sees
 REQUEST_CHARS = 8000
 WORTH = 1000                           # tokens: a smaller part is not replaced, its summary would not be shorter
+TRIM_TO = 0.5                          # share of the context that dropping old thinking must reach, or summarise
+KEEP_THINKING = 2                      # the latest replies always keep their thinking
 
 INSTRUCTIONS = """\
 You are compacting the working record of a terminal assistant that helps a DevSecOps engineer. The record below is
@@ -81,6 +87,30 @@ def split(messages: list[AnyMessage], keep_tokens: int, thinking: bool = True) -
     if sum(_size(m, thinking) for m in replaced) < WORTH or all(m.additional_kwargs.get(SUMMARY) for m in replaced):
         return None
     return start
+
+
+def trim_thinking(messages: list[AnyMessage], target: int) -> tuple[list[AIMessage], int] | None:
+    """The state update (and how many replies lost their thinking) that drops the thinking of the oldest replies until the conversation is estimated at no more
+    than `target` tokens: copies with the same ids, which replace the stored messages in place. The server's token
+    counts on the replies describe requests that no longer exist, so they are cleared and the estimate counts the
+    messages themselves. None: even without all but the latest replies' thinking it would not fit."""
+    replies = [i for i, m in enumerate(messages) if isinstance(m, AIMessage)]
+    candidates = [i for i in replies[:-KEEP_THINKING] if sent_thinking(messages[i])]
+    excess = sum(_size(m) for m in messages) - target
+    dropped: set[int] = set()
+    for i in candidates:
+        if excess <= 0:
+            break
+        excess -= _size(messages[i]) - _size(messages[i], thinking=False)
+        dropped.add(i)
+    if excess > 0 or not dropped:
+        return None
+    update = []
+    for i in replies:
+        m = messages[i]
+        extra = {k: v for k, v in m.additional_kwargs.items() if i not in dropped or k != "reasoning_content"}
+        update.append(m.model_copy(update={"additional_kwargs": extra, "usage_metadata": None}))
+    return update, len(dropped)
 
 
 def _record(messages: list[AnyMessage], result_chars: int | None) -> str:
@@ -156,10 +186,18 @@ class Compaction(AgentMiddleware):
 
     async def abefore_model(self, state, runtime):
         messages = state["messages"]
-        size, most = estimate(messages, self.cfg.send_thinking == "all"), self.cfg.context_tokens
+        thinking = self.cfg.send_thinking == "all"
+        size, most = estimate(messages, thinking), self.cfg.context_tokens
         if size < most * self.cfg.compact_at and size + self.cfg.max_tokens < most:
             return None
         write = get_stream_writer()
+        trimmed = trim_thinking(messages, int(most * TRIM_TO)) if thinking else None
+        if trimmed is not None:
+            update, dropped = trimmed
+            changed = {m.id: m for m in update}
+            write({"type": "thinking_trim", "before": size, "after": estimate([changed.get(m.id, m) for m in messages]),
+                   "replies": dropped})
+            return {"messages": update}
         try:
             done = await compact(messages, self.model, self.cfg, str(get_config()["configurable"].get("thread_id", "session")))
         except RuntimeError as problem:

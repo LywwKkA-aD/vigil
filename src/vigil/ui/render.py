@@ -223,6 +223,11 @@ class Renderer:
                 self._print(Text("◇ final answer:", style=self.look.dim))
                 self._text = event["text"]
                 self._end_text()
+        elif kind == "thinking_trim":
+            self._settle()
+            self.status.context_used = event["after"]
+            self._print(Text(f"◇ context: thinking of {event['replies']} earlier steps dropped: "
+                             f"{event['before'] // 1000}K → {event['after'] // 1000}K tokens", style=self.look.dim))
         elif kind == "notice":
             self._settle()
             self._print(Text("■ " + sanitize(event["text"]), style=self.look.warn))

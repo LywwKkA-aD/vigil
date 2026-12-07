@@ -3,6 +3,7 @@
 Event types: thinking_delta, text_delta {text}; tool_call {id, name, args[, error]}; tool_result {id, name, text, ok};
 approval_request {id, name, args}; requirements {items}; check {kind, unmet}; usage {prompt_tokens,
 completion_tokens, tok_per_s, first_token_s}; notice {text} (the run stopped short of an answer); error {text};
+thinking_trim {before, after, replies} (old thinking dropped near the context limit);
 answer {text} (the final reply as it stands at the end of the run; streamed text is only a preview of it);
 done {reason: answer | stopped | approval | error | cancelled}.
 """
