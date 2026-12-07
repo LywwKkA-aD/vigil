@@ -611,3 +611,16 @@ async def test_a_reply_with_many_host_commands_can_be_refused_without_answering_
     await input_line(term)
     assert term.text().count("y = yes") <= 1 and "0K/131K" in term.text().splitlines()[-1], term.text()
     assert len(srv.requests) == 1
+
+
+# ---- keys typed while an answer runs
+
+async def test_keys_typed_while_an_answer_ends_wait_for_the_next_input_line(mock_server, launch):
+    srv = await mock_server([{"content": "first answer", "delay": 1}, {"content": "second answer"}])
+    term = launch(srv.url)
+    await input_line(term)
+    term.send("one\r")
+    await requests_reach(srv, 1)
+    term.send("two\r")                                  # typed before the first answer is complete
+    await term.wait_for("second answer", timeout=30)
+    assert srv.requests[1]["messages"][-1]["content"] == "two"
