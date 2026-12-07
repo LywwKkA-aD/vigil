@@ -102,11 +102,16 @@ def _size(message: AnyMessage, thinking: bool = True) -> int:
 
 
 def estimate(messages: list[AnyMessage], thinking: bool = True) -> int:
-    """Tokens the next request will hold: the server's own count at the last reply, plus what was added since."""
+    """Tokens the next request will hold: the server's own count at the last reply, plus what was added since. A count
+    made while thinking was not sent back (no SENT mark: send_thinking was off) misses the earlier thinking that the
+    next request carries, so that is added."""
     for i in range(len(messages) - 1, -1, -1):
         used = getattr(messages[i], "usage_metadata", None)
         if isinstance(messages[i], AIMessage) and used and used.get("input_tokens"):
-            return used["input_tokens"] + (used.get("output_tokens") or 0) + sum(_size(m, thinking) for m in messages[i + 1:])
+            unsent = (sum(tokens(t) for t in map(sent_thinking, messages[:i]) if t)
+                      if thinking and SENT not in messages[i].response_metadata else 0)
+            return (used["input_tokens"] + (used.get("output_tokens") or 0) + unsent
+                    + sum(_size(m, thinking) for m in messages[i + 1:]))
     return sum(_size(m, thinking) for m in messages)
 
 

@@ -237,3 +237,24 @@ async def test_a_failed_side_request_of_the_requirement_check_does_not_fail_the_
         events = await collect(s.send("tell me"))
     assert events[-1] == {"type": "done", "reason": "answer"}, [e for e in events if e["type"] in ("error", "done")]
     assert {"type": "answer", "text": "the answer"} in events
+
+
+# ---- a session resumed with other settings
+
+
+async def test_a_session_resumed_with_thinking_sent_back_is_not_sent_over_the_context_size(mock_server, tmp_path):
+    thought = "Let me weigh the options for this setting. " * 700                  # about 10,000 tokens
+    small_usage = {"prompt_tokens": 500, "completion_tokens": 20}
+    srv = await mock_server([{"content": f"answer {i}", "reasoning": thought, "usage": dict(small_usage)} for i in range(4)]
+                            + [{"content": "REQUEST:\nquestions\nDONE:\nnone"}, {"content": "next answer"}])
+    old = config(tmp_path, srv.url, context_tokens=30000, max_tokens=2000, send_thinking="off")
+    async with Session.open(old) as s:                  # made before thinking was sent back, or with send_thinking = off
+        for i in range(4):
+            await collect(s.send(f"question {i}"))
+        sid = s.id
+    new = config(tmp_path, srv.url, context_tokens=30000, max_tokens=2000)
+    async with Session.open(new, session_id=sid) as s:
+        await collect(s.send("one more question"))
+    sent = srv.requests[-1]["messages"]
+    size = sum(len(str(m.get("content") or "")) + len(str(m.get("reasoning_content") or "")) for m in sent) // 3
+    assert size < 30000, f"the request carried about {size} tokens into a 30000-token context"
