@@ -34,10 +34,14 @@ def _write(cfg: Config, records: dict) -> None:
     os.chmod(state, 0o700)
     target = store_path(cfg)
     temporary = target.with_name(f".trust-{os.getpid()}.json")
-    with os.fdopen(os.open(temporary, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-        json.dump(records, f, indent=1, ensure_ascii=False)
-    os.chmod(temporary, 0o600)
-    os.replace(temporary, target)
+    try:
+        with os.fdopen(os.open(temporary, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+            json.dump(records, f, indent=1, ensure_ascii=False)
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, target)
+    except OSError:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 def is_trusted(cfg: Config, path: Path | str, digest: str) -> bool:
@@ -47,9 +51,15 @@ def is_trusted(cfg: Config, path: Path | str, digest: str) -> bool:
 
 
 def trust(cfg: Config, path: Path | str, digest: str) -> None:
+    trust_all(cfg, [(path, digest)])
+
+
+def trust_all(cfg: Config, items) -> None:
+    """Trust each (path, digest) in one write: all of them or, when the store cannot be written (OSError), none."""
     records = _read(cfg)
-    records[_key(path)] = {"sha256": digest, "workspace": str(cfg.workspace),
-                           "trusted_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+    for path, digest in items:
+        records[_key(path)] = {"sha256": digest, "workspace": str(cfg.workspace),
+                               "trusted_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
     _write(cfg, records)
 
 

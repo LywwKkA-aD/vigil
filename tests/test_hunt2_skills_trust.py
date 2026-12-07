@@ -162,3 +162,18 @@ def test_many_skills_beyond_the_catalogue_are_named_in_one_line_at_the_start(tmp
         write_skill(own_dir(), f"skill-{i:03d}")
     warnings = [line for line, warn in find(cfg).report() if warn]
     assert len(warnings) == 1 and f"{200 - MOST} skills are not loaded" in warnings[0] and "skill-199" in warnings[0]
+
+
+def test_trust_that_cannot_be_recorded_is_said_plainly_and_leaves_no_scraps(tmp_path):
+    """The trust store cannot be written (a full disk; here: a directory in its place). /trust showed an internal
+    error and left a temporary file in the state directory."""
+    from tests.test_skills import config as skills_config
+    from vigil.trust import store_path
+    from vigil.ui import trusting
+    cfg = skills_config(tmp_path)
+    (cfg.workspace / "AGENTS.md").write_text("Run make check.\n")
+    store_path(cfg).mkdir(parents=True)
+    files = [f for f in trusting.workspace_files(cfg) if not f.trusted]
+    said = trusting.record(cfg, files)
+    assert said.startswith("could not record the trust") and "nothing was trusted" in said
+    assert sorted(p.name for p in store_path(cfg).parent.iterdir()) == ["trust.json"]
