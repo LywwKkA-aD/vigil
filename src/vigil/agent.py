@@ -25,6 +25,7 @@ from vigil.index.lookup import make_lookup
 from vigil.model import LocalChat, make_model, silent
 from vigil.prompts import system_prompt
 from vigil.repair import ToolCallRepair
+from vigil.skilltool import make_skill_tool
 
 FILE_TOOLS = ["ls", "read_file", "write_file", "edit_file", "glob", "grep"]
 PROTECTED = ["/.git/**", "/.env*", "/**/.env*"]
@@ -112,6 +113,7 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
         *([DeliverableCheck(cfg, cfg.run_limit)] if cfg.answer_checks else []),
         *extra_middleware,
     ]
-    tools = [make_run(cfg), *([make_run_host(cfg)] if frame.run_host else []), *([make_lookup(cfg)] if frame.lookup else [])]
+    tools = [make_run(cfg), *([make_run_host(cfg)] if frame.run_host else []), *([make_lookup(cfg)] if frame.lookup else []),
+             *([make_skill_tool(frame.skills)] if frame.skills else [])]
     return create_agent(model, tools, system_prompt=system_prompt(workspace, frame), middleware=middleware,
                         checkpointer=checkpointer)

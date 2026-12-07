@@ -17,6 +17,7 @@ class Frame:
     reattach: tuple = ()                 # providers of text attached again after a compaction (vigil.reattach)
     prompt: str = "v2"                   # the rules text: Config.prompt
     thinking: bool = True                # the model's earlier thinking is sent back to it (Config.send_thinking)
+    skills: tuple = ()                   # the skills of the catalogue (vigil.skills.SkillFile), bodies frozen at the start
 
 
 def make_frame(cfg: Config, *, interactive: bool = True) -> Frame:

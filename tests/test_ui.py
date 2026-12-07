@@ -249,3 +249,15 @@ def test_problems_with_the_deliverable_files_are_listed():
                       "unmet": ["`report.json` does not exist", "/a.yaml does not parse as YAML (line 2)"]}])
     assert "check: 2 problems with the requested or written files — sent back to the model" in out
     assert "· `report.json` does not exist" in out and "· /a.yaml does not parse" in out
+
+
+def test_pinned_and_hinted_skills_are_one_line_each():
+    out, _ = render([{"type": "skills", "pinned": ["verify-code"], "hinted": ["config-audit", "rule-evaluation"]}])
+    assert "◇ skill attached: verify-code" in out and "◇ skills named to the model: config-audit, rule-evaluation" in out
+    out, _ = render([{"type": "skills", "pinned": [], "hinted": []}])
+    assert out.strip() == ""
+
+
+@pytest.mark.parametrize("line, expected", [("/skill verify-code", ("skill", "verify-code")), ("/skills", ("skills", ""))])
+def test_the_skill_commands_parse(line, expected):
+    assert parse(line) == expected

@@ -18,6 +18,7 @@ from vigil.artifacts import session_dir
 from vigil.checks import NOTE
 from vigil.config import Config
 from vigil.reattach import NAMES, is_reattached, reattachment
+from vigil.skilltool import placeholder
 from vigil.thinking import sent_thinking
 from vigil.written import FILES, listing, written
 
@@ -143,6 +144,8 @@ def _record(messages: list[AnyMessage], result_chars: int | None) -> str:
         if is_reattached(m) and result_chars is not None:
             names = ", ".join(m.additional_kwargs.get(NAMES) or [])
             parts.append(f"VIGIL NOTE:\n[text attached again after an earlier summary ({names}); left out here]")
+        elif result_chars is not None and (hidden := placeholder(m)):
+            parts.append(f"{'TOOL RESULT (skill)' if isinstance(m, ToolMessage) else 'VIGIL NOTE'}:\n{hidden}")
         elif isinstance(m, HumanMessage):
             label = ("EARLIER SUMMARY" if m.additional_kwargs.get(SUMMARY)
                      else "VIGIL NOTE" if m.additional_kwargs.get(NOTE) else "ENGINEER")

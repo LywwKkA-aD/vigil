@@ -16,7 +16,7 @@ async def test_all_checks_pass_with_the_model_endpoint_up(mock_server, tmp_path)
     checks = await run_checks(cfg)
     assert [c.name for c in checks] == ["python", "bwrap", "sandbox has no network", "sandbox cannot write outside the workspace",
                                         "sandbox limits", "rg", "state directory", "workspace", "model endpoint", "tracing off",
-                                        "embedding endpoint", "document index", "instruction files"]
+                                        "embedding endpoint", "document index", "instruction files", "skills"]
     failed = [(c.name, c.detail) for c in checks if not c.ok and c.required]
     assert failed == [] and not by_name(checks)["rg"].required          # ripgrep is optional: a warning, not a failure
     assert "mock" in by_name(checks)["model endpoint"].detail and (tmp_path / "state").stat().st_mode & 0o777 == 0o700
@@ -27,7 +27,7 @@ async def test_endpoint_down_fails_that_check_and_the_others_still_report(tmp_pa
     checks = by_name(await run_checks(cfg))
     assert not checks["model endpoint"].ok
     assert checks["model endpoint"].detail == "model server is not reachable at http://127.0.0.1:9/v1; check that it is running"
-    assert checks["python"].ok and checks["bwrap"].ok and checks["state directory"].ok and len(checks) == 13
+    assert checks["python"].ok and checks["bwrap"].ok and checks["state directory"].ok and len(checks) == 14
 
 
 async def test_missing_workspace_is_reported(tmp_path):
@@ -48,7 +48,7 @@ async def test_cli_doctor_prints_every_check_and_exits_1_on_failure(mock_server,
     code = await asyncio.to_thread(main, ["doctor", "--workspace", str(tmp_path), "--set", f"base_url={srv.url}",
                                           "--set", f"embed_url={DOWN}"])
     out = capsys.readouterr().out
-    assert code == 0 and len(out.strip().splitlines()) == 13 and "FAIL" not in out
+    assert code == 0 and len(out.strip().splitlines()) == 14 and "FAIL" not in out
     assert "warn  embedding endpoint" in out and "warn  document index" in out          # optional: warnings only
     code = await asyncio.to_thread(main, ["doctor", "--workspace", str(tmp_path), "--set", "base_url=http://127.0.0.1:9/v1",
                                           "--set", f"embed_url={DOWN}"])
@@ -104,3 +104,22 @@ async def test_instruction_files_are_listed_with_their_sizes_and_whether_they_ar
     check = by_name(await run_checks(cfg))["instruction files"]
     assert not check.ok and not check.required
     assert f"{user_file()} (1.5 KB, loaded)" in check.detail and "AGENTS.md (0.3 KB, not trusted: /trust)" in check.detail
+
+
+async def test_skills_are_listed_with_their_source_and_size(tmp_path, monkeypatch):
+    import vigil.skills
+    from tests.test_skills import write_skill
+    from vigil.skills import own_dir
+    builtin = tmp_path / "builtin"
+    builtin.mkdir()
+    monkeypatch.setattr(vigil.skills, "builtin_dir", lambda: builtin)
+    cfg = Config.load(None, workspace=tmp_path, state_dir=tmp_path / "state", base_url=DOWN, embed_url=DOWN)
+    check = by_name(await run_checks(cfg))["skills"]
+    assert check.ok and not check.required and check.detail == "none"
+    write_skill(builtin, "verify-code")
+    write_skill(own_dir(), "verify-code")
+    write_skill(tmp_path / ".vigil" / "skills", "team-deploy")
+    check = by_name(await run_checks(cfg))["skills"]
+    assert not check.ok and not check.required
+    assert "verify-code (own, 0.1 KB, loaded, replaces the built-in one)" in check.detail
+    assert "team-deploy (workspace, 0.1 KB, not trusted: /trust)" in check.detail

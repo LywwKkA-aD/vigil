@@ -119,3 +119,18 @@ def test_answer_checks_are_on_by_default_switch_off_by_text_and_take_only_true_o
     f.write_text('answer_checks = "off"\n')                    # a string in the file would read as true
     with pytest.raises(ValueError, match="answer_checks must be true or false"):
         Config.load(f, workspace=tmp_path)
+
+
+def test_skills_are_all_used_by_default_and_the_setting_takes_only_known_values(tmp_path):
+    assert Config.load(None, workspace=tmp_path).skills == "all"
+    assert Config.load(None, workspace=tmp_path, skills="builtin").skills == "builtin"
+    assert Config.load(None, workspace=tmp_path, skills="off").skills == "off"
+    with pytest.raises(ValueError, match="skills must be one of builtin, all, off"):
+        Config.load(None, workspace=tmp_path, skills="none")
+
+
+def test_skill_hints_are_off_by_default_and_the_setting_takes_only_on_or_off(tmp_path):
+    assert Config.load(None, workspace=tmp_path).skill_hints == "off"
+    assert Config.load(None, workspace=tmp_path, skill_hints="on").skill_hints == "on"
+    with pytest.raises(ValueError, match="skill_hints must be one of off, on"):
+        Config.load(None, workspace=tmp_path, skill_hints="yes")

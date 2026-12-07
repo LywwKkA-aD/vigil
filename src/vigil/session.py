@@ -26,6 +26,9 @@ from vigil.compact import compact
 from vigil.config import Config
 from vigil.events import approval_event, stream_events
 from vigil.instructions import Found, add_to_frame, find
+from vigil import skills as skillset
+from vigil.skillhints import hint_note, hints
+from vigil.skilltool import PINNED, PINS, loaded, pin_note
 from vigil.model import make_model
 from vigil.remote import RemoteError, Tunnel
 
@@ -53,6 +56,7 @@ class Session:
         self.allow: set[tuple[str, str]] = set()          # (command, workspace) pairs allowed for this session
         self.frame = frame or make_frame(cfg)             # fixed for the life of the session
         self.instructions = Found()                       # the instruction files read at the start (in self.frame)
+        self.skills = skillset.Found()                    # the skills found at the start (their catalogue is in self.frame)
         self.agent = build_agent(cfg, saver, model=model, session_allow=self.allow, frame=self.frame, session_id=session_id)
         self._config = {"configurable": {"thread_id": session_id}, "recursion_limit": cfg.run_limit * 12 + 50}
         self._task: asyncio.Task | None = None
@@ -104,14 +108,15 @@ class Session:
         db = state / "checkpoints.sqlite"
         _private_file(db)
         async with AsyncSqliteSaver.from_conn_string(str(db)) as saver:
-            found = find(cfg)
-            # order of the prompt's sections: rules, environment, then the engineer's instructions
-            frame = add_to_frame(await probed_frame(cfg, interactive=interactive), found)
+            found, skills = find(cfg), skillset.find(cfg)
+            # order of the prompt's sections: rules, environment, skills, then the engineer's instructions
+            frame = add_to_frame(skillset.add_to_frame(await probed_frame(cfg, interactive=interactive), skills), found)
             session = cls(cfg, session_id, saver, log_path, model, frame)
-            session._tunnel, session.instructions = tunnel, found
+            session._tunnel, session.instructions, session.skills = tunnel, found, skills
             session._write({"type": "reopened" if known else "session", "id": session_id, "workspace": str(cfg.workspace),
                             "model": cfg.model, "instructions": [{"path": str(f.path), "sha256": f.digest, "cut": f.cut}
-                                                                 for f in found.files if f.loaded]})
+                                                                 for f in found.files if f.loaded],
+                            "skills": [{"name": f.name, "source": f.source, "sha256": f.digest} for f in skills.skills]})
             try:
                 yield session
             finally:
@@ -235,9 +240,32 @@ class Session:
         if self._task and not self._task.done():
             self._task.cancel()
 
-    async def send(self, text: str) -> AsyncIterator[dict]:
+    def unknown_skills(self, names) -> list[str]:
+        """The names that are not in this session's catalogue."""
+        known = {f.name for f in self.frame.skills}
+        return [n for n in names if n not in known]
+
+    async def send(self, text: str, skills=()) -> AsyncIterator[dict]:
+        """`skills`: names of catalogue skills the engineer pinned to this request; their bodies follow it as a note."""
+        pinned = list(dict.fromkeys(n.strip().lower() for n in skills))
+        unknown = self.unknown_skills(pinned)
+        if unknown:
+            raise ValueError(f"no skill named {', '.join(unknown)} in this session")
+        messages: list = [HumanMessage(text)]
+        history = await self.messages() if pinned or self.cfg.skill_hints == "on" else []
+        if pinned:
+            by_name = {f.name: f for f in self.frame.skills}
+            messages.append(pin_note([by_name[n] for n in pinned], history))
+        hinted = (hints(text, self.frame.skills, exclude={*pinned, *loaded(history)})
+                  if self.cfg.skill_hints == "on" else [])
+        if hinted:
+            messages.append(hint_note(hinted))
         self._write({"type": "user", "text": text})
-        async for event in self._run({"messages": [HumanMessage(text)]}):
+        if pinned or hinted:
+            event = {"type": "skills", "pinned": pinned, "hinted": hinted}
+            self._record(event)
+            yield event
+        async for event in self._run({"messages": messages}):
             yield event
 
     async def resume(self, decisions: dict[str, dict]) -> AsyncIterator[dict]:
@@ -260,8 +288,11 @@ class Session:
             stream = self._run(None)
         else:
             text = requests[-1].content
+            after = messages[max(i for i, m in enumerate(messages) if m is requests[-1]) + 1:]
+            pinned = [n for m in after if isinstance(m, HumanMessage) and m.additional_kwargs.get(NOTE) == PINNED
+                      for n in m.additional_kwargs.get(PINS) or []]
             await self.undo()
-            stream = self.send(text if isinstance(text, str) else str(text))
+            stream = self.send(text if isinstance(text, str) else str(text), skills=pinned)
         async for event in stream:
             yield event
 

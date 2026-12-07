@@ -139,3 +139,29 @@ async def test_an_answer_sent_back_by_a_check_is_replaced_by_the_new_one_not_joi
     result = await run_task(Config.load(None, workspace=tmp_path, base_url=srv.url), "write a.py")
     assert result["answer"] == "Second answer." and result["error"] is None
     assert [e["text"] for e in result["events"] if e["type"] == "answer"] == ["Second answer."]
+
+
+async def test_cli_run_pins_a_skill_and_the_result_says_which_skills_were_used(mock_server, tmp_path, capsys, monkeypatch):
+    import vigil.skills
+    from tests.test_skills import write_skill
+    from tests.test_skilltool import load
+    builtin = tmp_path / "builtin"
+    write_skill(builtin, "verify-code", body="1. Copy the examples.")
+    write_skill(builtin, "config-audit", body="1. Find every source.")
+    monkeypatch.setattr(vigil.skills, "builtin_dir", lambda: builtin)
+    srv = await mock_server([load("config-audit"), {"content": "ok"}])
+    out = tmp_path / "out.json"
+    code = await cli("run", "--task", "-", "--workspace", str(tmp_path), "--set", f"base_url={srv.url}",
+                     "--skill", "verify-code", "--json", str(out), stdin="test my function")
+    assert code == 0
+    assert [m["role"] for m in srv.requests[0]["messages"]] == ["system", "user", "user"]
+    assert '<skill name="verify-code">' in srv.requests[0]["messages"][2]["content"]
+    assert json.loads(out.read_text())["skills"] == {"catalogue": ["config-audit", "verify-code"], "pinned": ["verify-code"],
+                                                     "hinted": [], "loaded": ["config-audit"]}
+
+
+async def test_cli_run_with_an_unknown_skill_says_so_and_sends_nothing(mock_server, tmp_path, capsys):
+    srv = await mock_server([{"content": "ok"}])
+    code = await cli("run", "--task", "-", "--workspace", str(tmp_path), "--set", f"base_url={srv.url}",
+                     "--skill", "nope", stdin="go")
+    assert code == 1 and "no skill named nope" in capsys.readouterr().err and srv.requests == []

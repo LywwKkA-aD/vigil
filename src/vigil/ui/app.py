@@ -43,6 +43,7 @@ class App:
         self.tunnel = Tunnel(cfg)        # one connection to the model machine for the whole program, not per session
         self.session: Session | None = None
         self._stack: AsyncExitStack | None = None
+        self._pinned: list[str] = []      # skills to attach to the next request (/skill)
 
     def _say(self, text: str, role: str = "dim") -> None:
         self.console.print(Text(text, style=getattr(self.look, role)))
@@ -64,16 +65,16 @@ class App:
         session = await stack.enter_async_context(Session.open(self.cfg, session_id, continue_last, tunnel=self.tunnel))
         if self._stack is not None:
             await self._stack.aclose()
-        self._stack, self.session = stack, session
+        self._stack, self.session, self._pinned = stack, session, []
         self.status.context_used, self.status.tok_per_s, self.status.first_token_s = 0, None, None
         messages = await session.messages()
         if messages:
-            requests = [m for m in messages if m.type == "human" and isinstance(m.content, str)]
+            requests = [m for m in messages if m.type == "human" and isinstance(m.content, str) and not m.additional_kwargs]
             last = sanitize(requests[-1].content).strip().partition("\n")[0][:80] if requests else ""
             self._say(f"continuing session {session.id}: {len(messages)} messages; last request: {last}")
         else:
             self._say(f"session {session.id}")
-        for line, warn in session.instructions.report():
+        for line, warn in [*session.skills.report(), *session.instructions.report()]:
             self._say(sanitize(line), "warn" if warn else "dim")
 
     # ---- one answer
@@ -157,6 +158,21 @@ class App:
             self._say(trusting.forget(self.cfg))
         elif name == "trust":
             await self._trust() if not arg else self._say("usage: /trust, or /trust off")
+        elif name == "skills":
+            lines = self.session.skills.listing()
+            for line, warn in lines:
+                self._say(sanitize(line), "warn" if warn else "dim")
+            if not lines:
+                self._say("no skills: put a folder with a SKILL.md into ~/.config/vigil/skills/ (`vigil skills` says where)")
+        elif name == "skill":
+            if not arg:
+                self._say(f"usage: /skill <name>; attached to the next request: {', '.join(self._pinned) or 'none'}")
+            elif self.session.unknown_skills([arg.lower()]):
+                names = ", ".join(f.name for f in self.session.frame.skills) or "none"
+                self._say(f"no skill named {sanitize(arg)} in this session (skills: {names})", "warn")
+            else:
+                self._pinned = list(dict.fromkeys([*self._pinned, arg.lower()]))
+                self._say(f"{', '.join(self._pinned)}: attached to your next request")
         elif name == "undo":
             done = await self.session.undo()
             self._say("removed the last request and its answer; files in the workspace are not restored" if done
@@ -210,7 +226,7 @@ class App:
     async def _trust(self) -> None:
         files = trusting.workspace_files(self.cfg)
         if not files:
-            self._say("this workspace has no AGENTS.md or .vigil/instructions.md")
+            self._say("this workspace has no AGENTS.md or .vigil/instructions.md, and no skills in .vigil/skills/")
             return
         trusting.show(self.console, files, self.cfg, self.look)
         pending = [f for f in files if not f.problem and not f.trusted]
@@ -315,7 +331,8 @@ class App:
                 try:
                     command = parse(line)
                     if command is None:
-                        await self._turn(self.session.send(line))
+                        pinned, self._pinned = self._pinned, []
+                        await self._turn(self.session.send(line, skills=pinned))
                     elif await self._command(*command):
                         return 0
                 except Exception:      # noqa: BLE001 - one failed turn must not end the working session

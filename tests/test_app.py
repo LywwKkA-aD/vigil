@@ -244,3 +244,48 @@ async def test_the_engineers_own_file_is_named_at_the_start(mock_server, tmp_pat
     await term.wait_for("this workspace has no AGENTS.md or .vigil/instructions.md")
     term.send("/quit\r")
     assert await term.wait_exit() == 0
+
+
+async def test_skills_in_the_terminal_list_pin_and_trust(mock_server, tmp_path, launch):
+    srv = await mock_server([{"content": "answer-one"}, {"content": "answer-two"}, {"content": "answer-three"}])
+    own = tmp_path / "cfg" / "vigil" / "skills" / "my-runbook"
+    own.mkdir(parents=True)
+    (own / "SKILL.md").write_text("---\nname: my-runbook\ndescription: Restart a stuck deployment.\n---\n1. Look first.\n")
+    team = tmp_path / "ws" / ".vigil" / "skills" / "team-deploy"
+    team.mkdir(parents=True)
+    (team / "SKILL.md").write_text("---\nname: team-deploy\ndescription: Deploy our way.\n---\n1. Tag the release.\n")
+    term = launch(srv.url)
+    screen = await term.wait_for("0K/131K")
+    assert "my-runbook (own)" in screen and "this workspace has skills in .vigil/skills/ (team-deploy)" in screen
+
+    term.send("/skills\r")
+    screen = await term.wait_for("Restart a stuck deployment.")
+    assert "not trusted: /trust" in screen
+
+    term.send("/skill nope\r")
+    await term.wait_for("no skill named nope")
+    term.send("/skill my-runbook\r")
+    await term.wait_for("attached to your next request")
+    term.send("restart it\r")
+    await term.wait_for("answer-one")
+    assert "skill attached: my-runbook" in term.text()
+    assert [m["role"] for m in srv.requests[0]["messages"]] == ["system", "user", "user"]
+    assert "1. Look first." in srv.requests[0]["messages"][2]["content"]
+    term.send("and again\r")
+    await term.wait_for("answer-two")
+    assert [m["role"] for m in srv.requests[1]["messages"]][-1] == "user" and len(srv.requests[1]["messages"]) == 5
+
+    term.send("/trust\r")
+    screen = await term.wait_for("= trust as instructions for this workspace")
+    assert ".vigil/skills/team-deploy (0.1 KB" in screen and "Tag the release." in screen
+    term.send("y\r")
+    await term.wait_for("loaded from the next session")
+    term.send("/new\r")
+    await term.wait_for("team-deploy (workspace)")
+    term.send("hello\r")
+    await term.wait_for("answer-three")
+    assert "- team-deploy: Deploy our way." in srv.requests[2]["messages"][0]["content"]
+    term.send("/untrust\r")
+    await term.wait_for("no longer trusted")
+    term.send("/quit\r")
+    assert await term.wait_exit() == 0

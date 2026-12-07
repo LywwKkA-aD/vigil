@@ -11,6 +11,8 @@ THEMES = ("ember", "ember-light", "terminal")
 INSTRUCTIONS = ("all", "user", "off")
 PROMPTS = ("v2", "v1")
 HINTS = ("on", "off")
+SKILLS = ("builtin", "all", "off")
+SKILL_HINTS = ("off", "on")
 _TRUE, _FALSE = {"true", "yes", "on", "1"}, {"false", "no", "off", "0"}
 
 
@@ -63,6 +65,10 @@ class Config:
                                      # byte so that the two can be measured against each other)
     hints: str = "on"                # on: vigil appends short facts to tool results (syntax errors, known failures,
                                      # repeated calls, failing streaks, tested copies); off: results stay as they are
+    skills: str = "all"              # skills offered to the model: all (built-in, the engineer's ~/.config/vigil/skills,
+                                     # trusted workspace .vigil/skills), builtin (measurements use this) or off (none)
+    skill_hints: str = "off"         # on: a request whose words match a skill's description strongly gets one line
+                                     # naming at most two skills (names only); off until it has been measured
 
     @classmethod
     def load(cls, path: Path | None = None, **overrides) -> "Config":
@@ -100,6 +106,10 @@ class Config:
             raise ValueError(f"prompt must be one of {', '.join(PROMPTS)}, got {cfg.prompt!r}")
         if cfg.hints not in HINTS:
             raise ValueError(f"hints must be one of {', '.join(HINTS)}, got {cfg.hints!r}")
+        if cfg.skills not in SKILLS:
+            raise ValueError(f"skills must be one of {', '.join(SKILLS)}, got {cfg.skills!r}")
+        if cfg.skill_hints not in SKILL_HINTS:
+            raise ValueError(f"skill_hints must be one of {', '.join(SKILL_HINTS)}, got {cfg.skill_hints!r}")
         return cfg
 
 

@@ -137,6 +137,15 @@ def _instructions_check(cfg: Config) -> Check:
     return Check("instruction files", all(f.fine() for f in files), detail, required=False)
 
 
+def _skills_check(cfg: Config) -> Check:
+    from vigil.skills import find
+    found = find(cfg)
+    if not found.files:
+        return Check("skills", True, "none", required=False)
+    detail = "; ".join(f"{f.name or f.shown} ({f.source}, {f.kb}, {found.state(f)})" for f in found.files)
+    return Check("skills", all(f.fine() for f in found.files), detail, required=False)
+
+
 def _tracing_check() -> Check:
     on = [k for k in ("LANGSMITH_TRACING", "LANGCHAIN_TRACING_V2", "LANGSMITH_TRACING_V2")
           if os.environ.get(k, "").lower() in ("true", "1", "yes")]
@@ -178,6 +187,7 @@ async def _checks(cfg: Config, remote: list[Check]) -> list[Check]:
         await asyncio.to_thread(_embedding_check, cfg),
         await asyncio.to_thread(_index_check, cfg),
         _instructions_check(cfg),
+        _skills_check(cfg),
     ]
 
 
