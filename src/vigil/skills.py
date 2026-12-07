@@ -20,7 +20,7 @@ from vigil.frame import Frame
 from vigil.instructions import BOUNDARY, COMMENT, read_plain
 from vigil.skilltool import Reattach
 from vigil.trust import is_trusted
-from vigil.ui.sanitize import sanitize
+from vigil.ui.sanitize import reveal, sanitize
 
 BODY_CAP = 12_000                # characters of a body; less than the size at which a tool result is set aside
 DESCRIPTION_CAP = 200            # characters of a description in the catalogue
@@ -151,11 +151,15 @@ class Found:
 
 
 def _shown(path: Path, cfg: Config) -> str:
+    """The folder for the engineer's eyes. A repository names its folders: anything in the name that would act on the
+    terminal or start a new line is written as an escape."""
     home, ws = str(Path.home()), str(cfg.workspace)
     text = str(path)
     if text.startswith(ws + "/"):
-        return text[len(ws) + 1:]
-    return "~" + text[len(home):] if text.startswith(home + "/") else text
+        text = text[len(ws) + 1:]
+    elif text.startswith(home + "/"):
+        text = "~" + text[len(home):]
+    return reveal(text).replace("\n", "\\n").replace("\t", "\\t")
 
 
 def _front_matter(text: str) -> tuple[dict, str] | None:

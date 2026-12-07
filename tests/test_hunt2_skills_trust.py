@@ -67,3 +67,17 @@ async def test_vigil_doctor_does_not_print_escape_sequences_from_a_skill_folder_
                                    "--set", f"embed_url={DOWN}"])
     out = capsys.readouterr().out
     assert "skills:" in out and "\x1b" not in out and "\x07" not in out
+
+
+def test_untrust_does_not_print_escape_sequences_from_a_skill_folder_name(tmp_path):
+    """/untrust names the skills it no longer trusts; the folder name comes from the repository."""
+    import hashlib
+    from tests.test_skills import config as skills_config
+    from vigil.trust import trust
+    from vigil.ui import trusting
+    cfg = skills_config(tmp_path)
+    hostile = "x\x1b]52;c;ZWNobyBwd25lZAo=\x07"
+    path = write_skill(cfg.workspace / ".vigil" / "skills", hostile, text="---\nname: x\ndescription: d\n---\nbody")
+    trust(cfg, path, hashlib.sha256(path.read_bytes()).hexdigest())
+    said = trusting.forget(cfg)
+    assert "no longer trusted" in said and "\x1b" not in said and "\x07" not in said
