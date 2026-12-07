@@ -12,6 +12,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langchain.agents.middleware import (AgentMiddleware, HumanInTheLoopMiddleware, ModelCallLimitMiddleware,
                                          ModelRetryMiddleware, ToolErrorMiddleware)
 
+from vigil.again import AskedAgain
 from vigil.annotate import Annotations
 from vigil.artifacts import session_dir
 from vigil.budget import StepBudget
@@ -166,6 +167,7 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
         # likely still working on it, and a second copy would only wait behind the first.
         ModelRetryMiddleware(max_retries=2, on_failure="error",
                              retry_on=lambda exc: isinstance(exc, openai.APIConnectionError) and not silent(exc)),
+        AskedAgain(),                    # inside the retry and the step budget: the screen ends a reply they drop
         *([ThinkingSent()] if cfg.send_thinking == "all" else []),     # inside the retry: one report per request sent
         # FormatGuard before the checks: after_model hooks run in reverse order, so it sees only the accepted answer
         *([FormatGuard()] if cfg.answer_checks else []),

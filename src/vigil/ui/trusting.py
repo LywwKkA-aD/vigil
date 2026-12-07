@@ -8,10 +8,11 @@ from vigil.config import Config
 from vigil import skills
 from vigil.instructions import WORKSPACE_FILES, find
 from vigil.trust import revoke, trust
-from vigil.ui.sanitize import sanitize
+from vigil.ui.sanitize import sanitize, shorten_blanks
 from vigil.ui.theme import Look
 
 PREVIEW = 12            # lines of each file shown before the question
+WIDE = 480              # characters of a line shown; a longer line is cut with a mark
 QUESTION = [("class:sign", "  y"), ("class:dim", " = trust as instructions for this workspace, "),
             ("class:sign", "n"), ("class:dim", " = no: ")]
 
@@ -27,15 +28,22 @@ def _setting(f, cfg: Config) -> str:
 
 
 def show(console: Console, files: list, cfg: Config, look: Look) -> None:
-    """Path, size and the first lines of what each file would add to the prompt."""
+    """Path, size and the first lines of what each file would add to the prompt. Nothing is left out without a mark:
+    a long line wraps, a very long one is cut with a mark, a run of blanks is shown by its length."""
     for f in files:
         lines = f.text.splitlines()
         console.print(Text(f"{sanitize(f.shown)} ({f.kb}, {len(lines)} lines, {f.state(_setting(f, cfg))})",
                            style=look.warn if not f.fine() else look.dim))
+        cut = False
         for line in lines[:PREVIEW]:
-            console.print(Text("    " + sanitize(line)[:160], style=look.strong), no_wrap=True, overflow="ellipsis")
+            line = shorten_blanks(sanitize(line))
+            if len(line) > WIDE:
+                line, cut = f"{line[:WIDE]} … {len(line) - WIDE} more characters", True
+            console.print(Text("    " + line, style=look.strong))
         if len(lines) > PREVIEW:
             console.print(Text(f"    … {len(lines) - PREVIEW} more lines: read the whole file before you trust it", style=look.dim))
+        elif cut:
+            console.print(Text("    … lines are cut short: read the whole file before you trust it", style=look.dim))
 
 
 def record(cfg: Config, files: list) -> str:

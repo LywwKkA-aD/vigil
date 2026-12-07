@@ -6,7 +6,7 @@ from rich.console import Console
 from rich.text import Text
 
 from vigil.ui.render import REJECTED  # noqa: F401 - the answer the model gets for a plain no
-from vigil.ui.sanitize import sanitize
+from vigil.ui.sanitize import reveal, sanitize, shorten_blanks
 from vigil.ui.theme import Look
 from vigil.ui.theme import look as _look
 
@@ -22,12 +22,19 @@ def question() -> list[tuple[str, str]]:
     return pieces
 
 
+HIDDEN = "  ! it contains control characters that could hide what it does; shown escaped:"
+
+
 def _exact(console: Console, text: str, look: Look) -> None:
-    """Show text the user is about to approve. If it holds characters a terminal would act on, show it escaped."""
+    """Show text the user is about to approve. If it holds characters a terminal would act on, show it escaped; a long
+    run of blanks, which would push the rest of a line out of sight, is shown by its length."""
     if sanitize(text) != text:
-        console.print(Text("  ! it contains control characters that could hide what it does; shown escaped:", style=look.err + look.strong))
-        console.print(Text("    " + text.encode("unicode_escape").decode("ascii"), style=look.strong), soft_wrap=True)
-        return
+        console.print(Text(HIDDEN, style=look.err + look.strong))
+        text = text.encode("unicode_escape").decode("ascii")
+    if shorten_blanks(text) != text:
+        console.print(Text("  ! it contains long runs of blanks that could push part of it out of sight; shown shortened:",
+                           style=look.err + look.strong))
+        text = shorten_blanks(text)
     for line in text.splitlines() or [""]:
         console.print(Text("    " + line, style=look.strong), soft_wrap=True)
 
@@ -42,12 +49,15 @@ def show(console: Console, request: dict, workspace, look: Look | None = None) -
     elif name in ("write_file", "edit_file"):
         console.print(Text(f"⚠ {name} asks to change a file in {sanitize(str(workspace))}:", style=look.warn))
         _exact(console, str(args.get("file_path", "")), look)
+        texts = [str(args.get(key, "")) for key in (("old_string", "new_string") if name == "edit_file" else ("content",))]
+        shown = [reveal(text) for text in texts]          # what will be written, hidden characters included
+        if shown != [text.replace("\r\n", "\n") for text in texts]:
+            console.print(Text(HIDDEN, style=look.err + look.strong))
         if name == "edit_file":
-            old, new = sanitize(str(args.get("old_string", ""))), sanitize(str(args.get("new_string", "")))
-            rows = [r for r in difflib.unified_diff(old.splitlines(), new.splitlines(), lineterm="", n=2)
+            rows = [r for r in difflib.unified_diff(shown[0].split("\n"), shown[1].split("\n"), lineterm="", n=2)
                     if not r.startswith(("---", "+++", "@@"))]
         else:
-            rows = ["+" + line for line in sanitize(str(args.get("content", ""))).splitlines()]
+            rows = ["+" + line for line in shown[0].splitlines()]
         for row in rows[:40]:
             console.print(Text(f"  {row[:1]} {row[1:]}", style={"-": look.rem, "+": look.add}.get(row[:1], look.dim)), soft_wrap=True)
         if len(rows) > 40:

@@ -130,8 +130,11 @@ def test_control_sequences_from_the_model_or_from_tools_never_reach_the_terminal
     for event in hostile_events():
         renderer.feed(event)
     raw = stream.getvalue()
-    for forbidden in ("\x1b[2J", "\x1b[5;35m", "\x1b]0;", "\x1b]52;", "\x07", "pwned title", "ZXZpbA"):
+    for forbidden in ("\x1b[2J", "\x1b[5;35m", "\x1b]0;", "\x1b]52;", "\x07"):
         assert forbidden not in raw
+    # a payload shows only where the diff of an edit writes its sequence out as text, so that the change shown is the change made
+    assert raw.count("pwned title") == raw.count("\\x1b]0;pwned title") == 1
+    assert raw.count("ZXZpbA") == raw.count("\\x1b]52;c;ZXZpbA") == 1
     assert "[bold red]markup[/bold red]" in raw                     # shown as text, not interpreted as styling
 
 

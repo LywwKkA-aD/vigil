@@ -11,12 +11,13 @@ from dataclasses import dataclass
 from rich.cells import cell_len, set_cell_size
 from rich.console import Console, Group
 from rich.live import Live
-from rich.markdown import Heading, Markdown
+from rich.markdown import Heading, ListElement, Markdown
 from rich.segment import Segment, Segments
 from rich.style import Style
 from rich.text import Text
 
-from vigil.ui.sanitize import sanitize
+from vigil.ui import blocks
+from vigil.ui.sanitize import reveal, sanitize
 from vigil.ui.theme import Look
 from vigil.ui.theme import look as _look
 
@@ -26,6 +27,10 @@ _GAUGE = 8
 _DECLINED = re.compile(r"User rejected the tool call for `[^`]*` with reason: (.*)", re.S)
 REJECTED = "The engineer did not approve this. Do not try it again unless asked; say what you would need instead."
 _EXIT = re.compile(r"\n?\[exit code (\d+)\]\s*$")
+# A long tool result is set aside by deepagents and replaced by a note for the model with a numbered preview.
+_SET_ASIDE = re.compile(r"Tool result too large, the result of this tool call \S+ was saved in the filesystem at this path: "
+                        r"(\S+)\n.*?\nHere is a preview[^\n]*:\n\n(.*)", re.S)
+_NUMBERED = re.compile(r"^\d+(?:\.\d+)?  |^\.\.\. \[(\d+) lines truncated\] \.\.\.$", re.M)
 _SUMMARY_KEY = {"run": "command", "run_host": "command", "read_file": "file_path", "write_file": "file_path",
                 "edit_file": "file_path", "ls": "path", "glob": "pattern", "grep": "pattern", "lookup": "query"}
 
@@ -48,11 +53,16 @@ def status_line(s: Status) -> str:
 
 
 def _short(path, room: int = 60) -> str:
-    """A folder as people write it: the home folder is ~, and a path that is too long keeps its end."""
+    """A folder as people write it: the home folder is ~, and a path wider than `room` cells keeps its end."""
     text, home = sanitize(str(path)), os.path.expanduser("~")
     if text == home or text.startswith(home + "/"):
         text = "~" + text[len(home):]
-    return text if len(text) <= room else "…" + text[len(text) - room + 1:]
+    if cell_len(text) <= room:
+        return text
+    end, width = len(text), 0
+    while end > 0 and width + cell_len(text[end - 1]) <= room - 1:
+        end, width = end - 1, width + cell_len(text[end - 1])
+    return "…" + text[end:]
 
 
 def toolbar(s: Status, look: Look, width: int, workspace) -> list[tuple[str, str]]:
@@ -65,14 +75,14 @@ def toolbar(s: Status, look: Look, width: int, workspace) -> list[tuple[str, str
              ("class:dim", f" {s.context_used // 1000}K/{s.context_max // 1000}K")]
     extras = ([f" · {s.tok_per_s:.0f} tok/s"] if s.tok_per_s else []) + \
              ([f" · first token {s.first_token_s:.1f} s"] if s.first_token_s is not None else [])
-    taken = sum(len(text) for _, text in right)
+    taken = sum(cell_len(text) for _, text in right)
     for extra in extras:
-        if taken + len(extra) <= width:
+        if taken + cell_len(extra) <= width:
             right.append(("class:dim", extra))
-            taken += len(extra)
+            taken += cell_len(extra)
     room = width - taken - 2
     left = _short(workspace, room) if room >= 8 else ""
-    return [("class:dim", left), ("", " " * max(0, width - taken - len(left))), *right][:None if taken <= width else 0]
+    return [("class:dim", left), ("", " " * max(0, width - taken - cell_len(left))), *right][:None if taken <= width else 0]
 
 
 def banner(look: Look, s: Status, workspace, version: str) -> Group:
@@ -106,8 +116,28 @@ class _Heading(Heading):
         yield self.text
 
 
+class _List(ListElement):
+    """Numbers take two columns up to 99 items: the items of a streamed list are printed a few at a time, and each
+    part must line up with the others."""
+
+    def __rich_console__(self, console, options):
+        if self.list_type == "bullet_list_open":
+            yield from super().__rich_console__(console, options)
+            return
+        last = max(self.list_start + len(self.items), 10)
+        for index, item in enumerate(self.items):
+            yield from item.render_number(console, options, self.list_start + index, last)
+
+
 class _Markdown(Markdown):
-    elements = {**Markdown.elements, "heading_open": _Heading}
+    """Rich's Markdown, parsed as vigil.ui.blocks parses it: HTML as plain text, the link definitions printed earlier,
+    the numbering of a list that was cut."""
+    elements = {**Markdown.elements, "heading_open": _Heading, "bullet_list_open": _List, "ordered_list_open": _List}
+
+    def __init__(self, markup: str, refs: dict | None = None, number: int | None = None, **options) -> None:
+        super().__init__("", **options)
+        self.markup = markup
+        self.parsed = blocks.parse(markup, refs or {}, number)[0]
 
 
 def summary(name: str, args) -> str:
@@ -121,7 +151,7 @@ def summary(name: str, args) -> str:
     else:
         text = json.dumps(args, ensure_ascii=False)
     first, _, rest = sanitize(text).strip().partition("\n")
-    return first + (" …" if rest.strip() else "")
+    return first.expandtabs(4) + (" …" if rest.strip() else "")      # as wide as it is drawn, for _fit
 
 
 class Renderer:
@@ -136,11 +166,13 @@ class Renderer:
         self._live: Live | None = None
         self._text = ""                 # the answer text that is streaming now
         self._shown = ""                # the last text block printed in full
-        self._printed = 0               # how many of its rendered lines are already printed for good
+        self._done = 0                  # characters of it (sanitized) printed for good, a whole number of blocks
+        self._cut = blocks.Cut(0, False, None, False, {})     # where the printed part ends
         self._drawn_at = 0.0
         self._thinking = ""
         self._thinking_since = 0.0
         self._calls: dict[str, tuple[dict, float]] = {}
+        self._finished: dict[str, None] = {}     # ids of the last steps shown with their result, oldest first
         self._after_step = False        # the last thing printed was a step (thinking, a tool), not answer text
 
     def set_look(self, look: Look) -> None:
@@ -168,7 +200,11 @@ class Renderer:
             self._live = None
 
     def _print(self, renderable) -> None:
-        self.console.print(renderable, markup=False, highlight=False, soft_wrap=False)
+        """Print for good. A Text meant to stay on one line is cut at the terminal's edge: Console.print does not
+        keep the no_wrap of a Text it is given, so it is passed on here."""
+        one_line = isinstance(renderable, Text) and bool(renderable.no_wrap)
+        self.console.print(renderable, markup=False, highlight=False, soft_wrap=False, no_wrap=one_line or None,
+                           overflow=renderable.overflow if one_line else None, crop=True)
 
     # ---- events
 
@@ -185,6 +221,10 @@ class Renderer:
             self._end_thinking()
             self._text += event["text"]
             self._draw_text(final=False)
+        elif kind == "asked_again":                         # the reply streamed so far is not used
+            if self._text:
+                self._end_text()
+                self._print(Text("◇ that reply was not used; the model is asked again", style=self.look.dim))
         elif kind == "usage":
             self._settle()
             used = (event.get("prompt_tokens") or 0) + (event.get("completion_tokens") or 0)
@@ -196,11 +236,16 @@ class Renderer:
         elif kind == "tool_call":
             self._settle()
             self._calls[event["id"]] = (event, time.monotonic())
+            if "error" in event:          # it does not run: shown at once, its result (if any comes) is not waited for
+                self._finish_call({"id": event["id"], "name": event["name"], "text": "", "ok": False})
+                return
             name = sanitize(event["name"])
             body = Text.assemble((name, self.look.strong), " ", self._fit(summary(event["name"], event["args"]), len(name) + 12),
                                  (" …", self.look.dim))
             self._activity(_Busy(self.look, "●", body, time.monotonic(), self._animate))
         elif kind == "tool_result":
+            if event["id"] not in self._calls and event["id"] in self._finished:
+                return                    # sent again when a run goes on after an approval: shown already
             self._settle()
             self._finish_call(event)
             self._activity(None)
@@ -269,27 +314,54 @@ class Renderer:
     def _end_text(self) -> None:
         if self._text:
             self._draw_text(final=True)
-            self._shown, self._text, self._printed = self._text, "", 0
+            self._shown, self._text, self._done, self._cut = self._text, "", 0, blocks.Cut(0, False, None, False, {})
 
     def _draw_text(self, final: bool) -> None:
-        """Print the rendered lines that will not change any more; keep the last few in the live area."""
-        now = time.monotonic()
-        if not final and (not self.console.is_terminal or now - self._drawn_at < self._refresh_s):
+        """Print the blocks that will not change any more; keep the rest in the live area, of which the last few lines
+        show. A redraw takes longer as the answer grows, so the next one waits refresh_s after it ended."""
+        if not final and (not self.console.is_terminal or time.monotonic() - self._drawn_at < self._refresh_s):
             return
-        self._drawn_at = now
-        lines = self.console.render_lines(_Markdown(sanitize(self._text), hyperlinks=False, code_theme="ansi_dark"), pad=False)
-        stable = len(lines) if final else max(self._printed, len(lines) - self._tail)
-        if stable > self._printed:
-            if self._printed == 0 and self._after_step:
-                self._print(Text(""))                     # air between the steps and the answer
+        rest = sanitize(self._text)[self._done:]
+        settled = blocks.Cut(len(rest), False, None, True, self._cut.refs) if final else \
+            blocks.cut(rest, self._cut.refs, self._cut.number)
+        if settled.chars:
+            self._print_part(rest[:settled.chars], settled)
+            rest = rest[settled.chars:]
+        if final:
+            self._activity(None)
+        else:
+            source = blocks.preview(rest)
+            lines = self._render(source, self._cut.number if source == rest else None, settled.refs)
+            self._activity(_block([_trimmed(line) for line in lines[-self._tail:]]))
+        self._drawn_at = time.monotonic()
+
+    def _render(self, text: str, number: int | None, refs: dict) -> list[list[Segment]]:
+        markdown = _Markdown(text, refs, number, hyperlinks=False, code_theme="ansi_dark")
+        lines = self.console.render_lines(markdown, pad=False)
+        while lines and not "".join(segment.text for segment in lines[0]):
+            lines.pop(0)                                  # Rich starts a list with an empty line; the gap decides
+        return lines
+
+    def _print_part(self, part: str, settled: blocks.Cut) -> None:
+        """Print settled blocks for good, with the blank line between blocks that the whole answer would have."""
+        lines = self._render(part, self._cut.number, settled.refs)
+        if lines:
+            if self._after_step or self._cut.gap:          # air between the steps and the answer, or between blocks
+                self._print(Text(""))
             self._after_step = False
-            self._print(_block(lines[self._printed:stable]))
-            self._printed = stable
-        self._activity(None if final else _block(lines[stable:]))
+            self._print(_block(lines))
+        self._done += settled.chars
+        self._cut = settled if lines else settled._replace(gap=self._cut.gap)
 
     def _finish_call(self, result: dict) -> None:
         call, started = self._calls.pop(result["id"], ({"name": result.get("name") or "tool", "args": {}}, time.monotonic()))
+        self._finished[result["id"]] = None
+        while len(self._finished) > 256:
+            del self._finished[next(iter(self._finished))]
         name, text = sanitize(call["name"]), sanitize(result["text"])
+        set_aside = _SET_ASIDE.match(text)
+        if set_aside:                     # the output as the preview shows it, and where the whole of it is
+            text = _NUMBERED.sub(lambda m: f"… {m[1]} lines …" if m[1] else "", set_aside[2])
         code = _EXIT.search(text)
         ok = bool(result["ok"]) and "error" not in call and not (code and code[1] != "0")
         took = f" {time.monotonic() - started:.1f} s"
@@ -299,26 +371,34 @@ class Renderer:
                              "  ", ("✔" if ok else "✘", colour), (took, self.look.dim), no_wrap=True, overflow="ellipsis")
         self._print(line)
         self._after_step = True
+        if set_aside:
+            self._print(self._under(f"the whole output is in {set_aside[1]}", self.look.dim))
         args = call["args"] if isinstance(call["args"], dict) else {}
         if "error" in call:
-            self._print(self._under(sanitize(str(call["error"])), self.look.dim, wrap=True))
+            for line in sanitize(str(call["error"])).splitlines():
+                self._print(self._under(line, self.look.dim, wrap=True))
         elif ok and name == "edit_file":
             self._diff(str(args.get("old_string", "")), str(args.get("new_string", "")))
         elif ok and name == "write_file":
             self._print(self._under(f"{len(str(args.get('content', '')).splitlines())} lines", self.look.dim))
         elif _DECLINED.match(text):
             reason = _DECLINED.match(text)[1].strip()
-            self._print(self._under("not approved" if reason == REJECTED else "not approved: " + reason, self.look.warn))
+            for line in ("not approved" if reason == REJECTED else "not approved: " + reason).splitlines():
+                self._print(self._under(line, self.look.warn))
         elif name in ("run", "run_host") or not ok:
             body = _EXIT.sub("", text) if code else text
             shown = [] if body.strip() == "(no output)" else body.strip("\n").splitlines()
-            self._snippet(shown, "exit code " + code[1] if code and code[1] != "0" else "")
+            self._snippet(shown, "exit code " + code[1] if code and code[1] != "0" else "", end=not ok)
 
     def _under(self, text: str, style, wrap: bool = False) -> Text:
         """A line that belongs to the step above it."""
         return Text.assemble(("  │ ", self.look.border), (text, style), no_wrap=not wrap, overflow="fold" if wrap else "ellipsis")
 
-    def _snippet(self, lines: list[str], last: str, limit: int = 6) -> None:
+    def _snippet(self, lines: list[str], last: str, limit: int = 6, end: bool = False) -> None:
+        """The first lines of the output; the last ones when the step failed, where the error is."""
+        if end and len(lines) > limit:
+            self._print(self._under(f"… {len(lines) - limit} lines above", self.look.dim))
+            lines = lines[-limit:]
         for line in lines[:limit]:
             self._print(self._under(line, self.look.dim))
         if len(lines) > limit:
@@ -327,7 +407,7 @@ class Renderer:
             self._print(self._under(last, self.look.err))
 
     def _diff(self, old: str, new: str, limit: int = 40) -> None:
-        rows = [r for r in difflib.unified_diff(sanitize(old).splitlines(), sanitize(new).splitlines(), lineterm="", n=2)
+        rows = [r for r in difflib.unified_diff(reveal(old).split("\n"), reveal(new).split("\n"), lineterm="", n=2)
                 if not r.startswith(("---", "+++", "@@"))]
         for row in rows[:limit]:
             style = {"-": self.look.rem, "+": self.look.add}.get(row[:1], self.look.dim)
@@ -367,3 +447,16 @@ class Renderer:
 
 def _block(lines: list[list[Segment]]) -> Segments:
     return Segments([segment for line in lines for segment in (*line, Segment.line())])
+
+
+def _trimmed(line: list[Segment]) -> list[Segment]:
+    """A line of the live area without the blanks that pad it to the terminal's width: when the terminal is made
+    narrower, a padded line wraps, and the live area then takes more rows than it can clear."""
+    line = list(line)
+    while line and not line[-1].control and not (line[-1].style and line[-1].style.bgcolor):
+        text = line[-1].text.rstrip(" ")
+        if text:
+            line[-1] = Segment(text, line[-1].style)
+            break
+        line.pop()
+    return line
