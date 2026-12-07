@@ -6,6 +6,7 @@ from pathlib import Path
 
 
 EFFORTS = ("off", "high", "xhigh")
+SEND_THINKING = ("all", "off")
 THEMES = ("ember", "ember-light", "terminal")
 _TRUE, _FALSE = {"true", "yes", "on", "1"}, {"false", "no", "off", "0"}
 
@@ -27,6 +28,7 @@ class Config:
     model: str = "qwen4"
     engine: str = "strata"                 # "strata" or "llamacpp": how the thinking level is sent
     reasoning_effort: str = "high"         # off | high | xhigh
+    send_thinking: str = "all"             # all: earlier replies are sent back with their thinking; off: without it
     temperature: float = 0.6
     top_p: float = 0.95
     top_k: int = 20
@@ -74,6 +76,8 @@ class Config:
             raise ValueError(f"compact_at must be between 0.3 and 0.95, got {cfg.compact_at!r}")
         if cfg.theme not in THEMES:
             raise ValueError(f"theme must be one of {', '.join(THEMES)}, got {cfg.theme!r}")
+        if cfg.send_thinking not in SEND_THINKING:
+            raise ValueError(f"send_thinking must be one of {', '.join(SEND_THINKING)}, got {cfg.send_thinking!r}")
         if cfg.reasoning_effort not in EFFORTS:
             raise ValueError(f"reasoning_effort must be one of {', '.join(EFFORTS)}, got {cfg.reasoning_effort!r}")
         return cfg

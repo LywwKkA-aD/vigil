@@ -1,6 +1,7 @@
 """The model client: ChatOpenAI for a local OpenAI-compatible server, with three corrections.
 
-1. `reasoning_content` (the model's thinking) is kept in `additional_kwargs`; the stock client drops it.
+1. `reasoning_content` (the model's thinking) is kept in `additional_kwargs`; the stock client drops it. With
+   `send_thinking` it is also sent back on later requests (see thinking.py).
 2. Every tool call gets a fresh id of our own, so results and approvals pair up whatever ids the server sends.
 3. A tool call that was cut off (finish_reason "length") or whose arguments are not a JSON object is never
    returned as a valid call. The stock client's streaming path completes a cut-off JSON string and would run it.
@@ -16,6 +17,7 @@ from langchain_core.outputs import ChatGenerationChunk
 from langchain_openai import ChatOpenAI
 
 from vigil.config import Config
+from vigil.thinking import KEY, sent_thinking
 
 _RAW = "vigil_raw_tool_calls"     # stream path: the calls exactly as the server sent them, as a JSON string
 TRUNCATED = "truncated by max_tokens: the tool call was cut off before it was complete"
@@ -63,6 +65,19 @@ def finalize(msg: AIMessage) -> AIMessage:
 
 
 class LocalChat(ChatOpenAI):
+    send_thinking: bool = False        # earlier replies go back to the server with their thinking
+
+    def _get_request_payload(self, input_: Any, *, stop: list[str] | None = None, **kwargs: Any) -> dict:
+        payload = super()._get_request_payload(input_, stop=stop, **kwargs)
+        sent = payload.get("messages")
+        if self.send_thinking and isinstance(sent, list):
+            messages = self._convert_input(input_).to_messages()
+            if len(messages) == len(sent):             # the stock client converts them one to one
+                for message, out in zip(messages, sent):
+                    if (thinking := sent_thinking(message)) is not None:
+                        out[KEY] = thinking
+        return payload
+
     def _create_chat_result(self, response: Any, generation_info: dict | None = None):
         # Tool calls are taken out before the stock parser sees them and rebuilt strictly in finalize().
         data = response if isinstance(response, dict) else response.model_dump()
@@ -128,6 +143,7 @@ def make_model(cfg: Config) -> LocalChat:
         effort = None
     return LocalChat(model=cfg.model, base_url=cfg.base_url, api_key="local", temperature=cfg.temperature, top_p=cfg.top_p,
                      reasoning_effort=effort, extra_body=extra, use_responses_api=False,
+                     send_thinking=cfg.send_thinking == "all",
                      stream_usage=True, max_retries=0,
                      # The limit must be given here: a limit set only on the HTTP client below is replaced by "none".
                      timeout=openai.Timeout(cfg.request_timeout, connect=10),

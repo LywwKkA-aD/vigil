@@ -80,3 +80,10 @@ def test_index_settings_have_defaults_and_the_data_dir_comes_from_the_environmen
 def test_tests_never_use_the_real_data_dir():
     import os
     assert "VIGIL_DATA_DIR" in os.environ and "state-default" not in os.environ["VIGIL_DATA_DIR"]
+
+
+def test_thinking_is_sent_back_by_default_and_can_be_switched_off(tmp_path):
+    assert Config.load(None, workspace=tmp_path).send_thinking == "all"
+    assert Config.load(None, workspace=tmp_path, send_thinking="off").send_thinking == "off"
+    with pytest.raises(ValueError, match="send_thinking"):
+        Config.load(None, workspace=tmp_path, send_thinking="tail")
