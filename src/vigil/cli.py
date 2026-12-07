@@ -32,6 +32,8 @@ def _parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", parents=[_common(True)], help="run one request to its end without a terminal")
     run.add_argument("--task", required=True, metavar="FILE", help="file with the request, or - for standard input")
     run.add_argument("--json", metavar="OUT", help="write the full result (answer, events, counts) to this file")
+    run.add_argument("--skill", action="append", default=[], metavar="NAME",
+                     help="attach this skill's text to the request (repeatable; `vigil skills` lists them)")
     model = sub.add_parser("model", parents=[_common(True)], help="start or stop the model servers, or ask their status")
     model.add_argument("action", choices=["start", "stop", "status"])
     sub.add_parser("doctor", parents=[_common(True)], help="check that this machine is ready")
@@ -100,7 +102,7 @@ def _run(cfg: Config, args, stdin: str | None) -> int:
     except OSError as problem:
         print(f"vigil: cannot read the task: {problem}", file=sys.stderr)
         return 2
-    result = asyncio.run(run_task(cfg, text))
+    result = asyncio.run(run_task(cfg, text, skills=args.skill))
     if args.json:
         out = Path(args.json)
         out.unlink(missing_ok=True)                          # a new file, so the mode below holds

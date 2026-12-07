@@ -1,4 +1,5 @@
 """Run one request to its end without a terminal: for scripts, measurements and CI."""
+import re
 import time
 
 from vigil.config import Config
@@ -6,6 +7,7 @@ from vigil.events import UNREACHABLE
 from vigil.remote import RemoteError
 from vigil.session import Session
 
+_LOADED = re.compile(r"Skill (\S+) loaded\.")       # the first words of a skill tool result that carries a body
 NO_TERMINAL = "Not approved: this run has no terminal, so nobody can approve commands outside the sandbox."
 
 
@@ -24,14 +26,23 @@ def coalesce(events: list[dict]) -> list[dict]:
     return out
 
 
-async def run_task(cfg: Config, text: str) -> dict:
-    """Returns {answer, error, events, model_calls, tool_calls, wall_s, usage, session, unreachable}.
-    `error` is set when the run failed or stopped short of an answer (cut off, step limit, broken tool calls)."""
+async def run_task(cfg: Config, text: str, skills=()) -> dict:
+    """Returns {answer, error, events, model_calls, tool_calls, wall_s, usage, session, unreachable, skills}.
+    `error` is set when the run failed or stopped short of an answer (cut off, step limit, broken tool calls).
+    `skills`: names of skills to pin to the request (vigil run --skill)."""
     started = time.monotonic()
     events: list[dict] = []
+    catalogue: list[str] = []
     try:
         async with Session.open(cfg, interactive=False) as session:
-            stream = session.send(text)
+            catalogue = [f.name for f in session.frame.skills]
+            unknown = session.unknown_skills([n.strip().lower() for n in skills])
+            if unknown:
+                return {"answer": "", "error": f"no skill named {', '.join(unknown)} (skills: {', '.join(catalogue) or 'none'})",
+                        "unreachable": False, "session": session.id, "model_calls": 0, "tool_calls": 0,
+                        "wall_s": round(time.monotonic() - started, 2), "usage": {"prompt_tokens": 0, "completion_tokens": 0},
+                        "events": [], "skills": {"catalogue": catalogue, "pinned": [], "hinted": [], "loaded": []}}
+            stream = session.send(text, skills=skills)
             while True:
                 round_events = [event async for event in stream]
                 events += round_events
@@ -61,4 +72,14 @@ async def run_task(cfg: Config, text: str) -> dict:
         "usage": {"prompt_tokens": max((u["prompt_tokens"] or 0 for u in usage), default=0),
                   "completion_tokens": sum(u["completion_tokens"] or 0 for u in usage)},
         "events": joined,
+        "skills": _skills(catalogue, events),
     }
+
+
+def _skills(catalogue: list[str], events: list[dict]) -> dict:
+    """For measurements: the catalogue, what was pinned or hinted, and what the model loaded with the skill tool."""
+    told = next((e for e in events if e["type"] == "skills"), {})
+    loaded = [found[1] for e in events if e["type"] == "tool_result" and e.get("name") == "skill"
+              and (found := _LOADED.match(e["text"]))]
+    return {"catalogue": catalogue, "pinned": told.get("pinned", []), "hinted": told.get("hinted", []),
+            "loaded": list(dict.fromkeys(loaded))}
