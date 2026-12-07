@@ -46,3 +46,28 @@ async def test_file_tools_and_commands_see_the_same_tmp(mock_server, tmp_path):
 def test_the_last_step_message_puts_the_requested_format_above_its_own_note():
     from vigil.budget import LAST
     assert "output only that and nothing else" in LAST and "Only when the request set no format" in LAST
+
+
+async def test_a_check_after_the_last_step_answer_cannot_end_the_run_without_an_answer(mock_server, tmp_path):
+    # the code was never run, so the check would send the answer back; on the last step there is no call left for that
+    from vigil.config import Config
+    from vigil.headless import run_task
+    srv = await mock_server([call("write_file", file_path="/a.py", content="print(1)\n"),
+                             call("write_file", file_path="/b.py", content="print(2)\n"),
+                             {"content": "Here it is."}, {"content": "should not be asked"}])
+    result = await run_task(Config.load(None, workspace=tmp_path, base_url=srv.url, run_limit=3), "write them")
+    assert result["answer"] == "Here it is." and result["error"] is None and len(srv.requests) == 3
+
+
+@pytest.mark.parametrize("limit, sent_back", [(5, True), (4, False)])
+async def test_a_check_sends_an_answer_back_only_while_two_model_calls_are_left(mock_server, tmp_path, limit, sent_back):
+    script = [call("write_file", file_path="/a.py", content="print(1)\n"), call("write_file", file_path="/b.py", content="2"),
+              {"content": "First."}, call("run", command="python3 a.py"), {"content": "Second."}]
+    _, _, out, srv = await start(mock_server, tmp_path, script, run_limit=limit)
+    assert out["messages"][-1].content == ("Second." if sent_back else "First.")
+    assert len(srv.requests) == (5 if sent_back else 3)
+
+
+def test_steps_left_counts_the_reply_being_checked_as_used():
+    from vigil.checks import steps_left
+    assert steps_left({"run_model_call_count": 2}, 5) == 2 and steps_left({}, 3) == 2 and steps_left({"run_model_call_count": 2}, 3) == 0

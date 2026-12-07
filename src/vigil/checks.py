@@ -3,6 +3,9 @@
 RanCodeCheck      mechanical, no model: code was written or changed but nothing was run afterwards -> ask to run it.
 RequirementCheck  the explicit requirements of the request are listed at the start; a grader with a fresh context
                   (request + list + answer only) marks each one; unmet ones go back to the model, at most twice.
+
+A check that sends an answer back stays silent when fewer than two model calls are left (see steps_left): the run
+would end at its call limit with no answer at all.
 """
 import json
 import re
@@ -30,6 +33,13 @@ def _run_messages(messages: list) -> list:
     return messages
 
 
+def steps_left(state, limit: int) -> int:
+    """Model calls the run may still make after the reply being checked. Sending an answer back needs at least two:
+    one to act on the note, and the last step, which the step budget keeps for the answer. The checks come after
+    ModelCallLimitMiddleware in the middleware list, so their after_model runs before it counts the reply."""
+    return limit - state.get("run_model_call_count", 0) - 1
+
+
 def _notes(run: list, kind: str) -> int:
     return sum(1 for m in run if isinstance(m, HumanMessage) and m.additional_kwargs.get(NOTE) == kind)
 
@@ -44,11 +54,15 @@ def _text(msg: Any) -> str:
 
 
 class RanCodeCheck(AgentMiddleware):
+    def __init__(self, limit: int) -> None:
+        super().__init__()
+        self.limit = limit                         # model calls per run
+
     @hook_config(can_jump_to=["model"])
     async def aafter_model(self, state, runtime):
         run = _run_messages(state["messages"])
         last = run[-1]
-        if not _is_final(last) or _notes(run, "ran_code"):
+        if not _is_final(last) or _notes(run, "ran_code") or steps_left(state, self.limit) < 2:
             return None
         calls = [c["name"] for m in run if isinstance(m, AIMessage) for c in m.tool_calls]
         edits = [i for i, name in enumerate(calls) if name in ("write_file", "edit_file")]
@@ -89,9 +103,9 @@ class RequirementCheck(AgentMiddleware):
     state_schema = RequirementState
     max_rounds = 2
 
-    def __init__(self, model) -> None:
+    def __init__(self, model, limit: int) -> None:
         super().__init__()
-        self.model = model
+        self.model, self.limit = model, limit
 
     async def abefore_agent(self, state, runtime):
         request = _text(_run_messages(state["messages"])[0])
@@ -105,7 +119,8 @@ class RequirementCheck(AgentMiddleware):
         items = state.get("requirements") or []
         run = _run_messages(state["messages"])
         last = run[-1]
-        if not items or not _is_final(last) or _notes(run, "requirements") >= self.max_rounds:
+        if (not items or not _is_final(last) or _notes(run, "requirements") >= self.max_rounds
+                or steps_left(state, self.limit) < 2):
             return None
         listing = "\n".join(f"{i}. {item}" for i, item in enumerate(items, 1))
         prompt = f"REQUEST:\n{_text(run[0])}\n\nREQUIREMENTS:\n{listing}\n\nANSWER:\n{_text(last)}"
