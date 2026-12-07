@@ -443,3 +443,12 @@ async def test_ctrl_c_while_connecting_to_the_remote_machine_ends_the_program(tm
         for pid in running(marker):                       # started by this test: do not leave it behind
             os.kill(pid, signal.SIGKILL)
 
+
+async def test_ctrl_c_while_the_program_loads_leaves_without_a_traceback(mock_server, launch):
+    srv = await mock_server([])
+    term = launch(srv.url)
+    await asyncio.sleep(0.15)                   # while Python still imports the program
+    term.send("\x03")
+    await term.wait_exit(30)
+    await asyncio.sleep(0.2)
+    assert "Traceback" not in term.raw and "KeyboardInterrupt" not in term.raw
