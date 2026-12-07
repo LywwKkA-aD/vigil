@@ -88,7 +88,7 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
             tool_token_limit_before_evict=4000),
         HumanInTheLoopMiddleware(gated, interrupt_mode="per_call"),
         ModelCallLimitMiddleware(run_limit=cfg.run_limit, exit_behavior="end"),
-        Compaction(cfg, model),
+        Compaction(cfg, model, frame.reattach),
         ToolErrorMiddleware(_tool_error),
         RealPaths(workspace),
         # A connection that fails is tried again; a server that took the request and stayed silent is not: it is most

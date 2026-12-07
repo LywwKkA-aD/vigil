@@ -14,6 +14,7 @@ from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
 from vigil.checks import NOTE
 from vigil.config import Config
+from vigil.reattach import NAMES, is_reattached, reattachment
 from vigil.written import FILES, listing, written
 
 SUMMARY = "vigil_summary"
@@ -94,7 +95,7 @@ def split(messages: list[AnyMessage], keep_tokens: int) -> int | None:
             fitting = i
     start = fitting if fitting is not None else starts[-1]
     replaced = messages[:start]
-    if sum(_size(m) for m in replaced) < WORTH or all(m.additional_kwargs.get(SUMMARY) for m in replaced):
+    if sum(_size(m) for m in replaced) < WORTH or all(m.additional_kwargs.get(SUMMARY) or is_reattached(m) for m in replaced):
         return None
     return start
 
@@ -103,7 +104,10 @@ def _record(messages: list[AnyMessage], result_chars: int | None) -> str:
     parts = []
     for m in messages:
         text = _text(m.content)
-        if isinstance(m, HumanMessage):
+        if is_reattached(m) and result_chars is not None:
+            names = ", ".join(m.additional_kwargs.get(NAMES) or [])
+            parts.append(f"VIGIL NOTE:\n[text attached again after an earlier summary ({names}); left out here]")
+        elif isinstance(m, HumanMessage):
             label = ("EARLIER SUMMARY" if m.additional_kwargs.get(SUMMARY)
                      else "VIGIL NOTE" if m.additional_kwargs.get(NOTE) else "ENGINEER")
             parts.append(f"{label}:\n{text}")
@@ -131,9 +135,11 @@ def _save(cfg: Config, session_id: str, text: str) -> str:
     return f"/.vigil/history/{name}"
 
 
-async def compact(messages: list[AnyMessage], model, cfg: Config, session_id: str) -> tuple[list, dict] | None:
+async def compact(messages: list[AnyMessage], model, cfg: Config, session_id: str,
+                  reattach: tuple = ()) -> tuple[list, dict] | None:
     """Returns the state update that replaces the older part, and what happened; None when there is nothing to
-    replace. Raises RuntimeError when the summary could not be made; nothing has been changed then."""
+    replace. Raises RuntimeError when the summary could not be made; nothing has been changed then.
+    `reattach`: the frame's providers of text to attach again after the summary (see vigil.reattach)."""
     start = split(messages, int(cfg.context_tokens * KEEP))
     if start is None:
         return None
@@ -160,19 +166,21 @@ async def compact(messages: list[AnyMessage], model, cfg: Config, session_id: st
         if asked:
             text += "\n\nThe engineer's latest request, word for word:\n" + _text(asked[-1].content)[:REQUEST_CHARS]
     head = HumanMessage(text, additional_kwargs={SUMMARY: True, **({FILES: files} if files else {})})
+    attached = reattachment(reattach, replaced, kept)
+    new = [head, *([attached] if attached else [])]
     # The token counts stored on the kept replies describe requests that no longer exist.
     kept = [m.model_copy(update={"usage_metadata": None}) if isinstance(m, AIMessage) else m for m in kept]
-    info = {"type": "compaction", "before": estimate(messages), "after": estimate([head, *kept]), "file": path,
+    info = {"type": "compaction", "before": estimate(messages), "after": estimate([*new, *kept]), "file": path,
             "replaced": len(replaced)}
-    return [RemoveMessage(id=REMOVE_ALL_MESSAGES), head, *kept], info
+    return [RemoveMessage(id=REMOVE_ALL_MESSAGES), *new, *kept], info
 
 
 class Compaction(AgentMiddleware):
     """Before a model call that would get too close to the context size, compact first."""
 
-    def __init__(self, cfg: Config, model) -> None:
+    def __init__(self, cfg: Config, model, reattach: tuple = ()) -> None:
         super().__init__()
-        self.cfg, self.model = cfg, model
+        self.cfg, self.model, self.reattach = cfg, model, reattach
 
     async def abefore_model(self, state, runtime):
         messages = state["messages"]
@@ -181,7 +189,8 @@ class Compaction(AgentMiddleware):
             return None
         write = get_stream_writer()
         try:
-            done = await compact(messages, self.model, self.cfg, str(get_config()["configurable"].get("thread_id", "session")))
+            done = await compact(messages, self.model, self.cfg, str(get_config()["configurable"].get("thread_id", "session")),
+                                 self.reattach)
         except RuntimeError as problem:
             write({"type": "compaction", "error": str(problem)})
             return None

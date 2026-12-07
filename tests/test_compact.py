@@ -214,3 +214,109 @@ async def test_files_written_by_the_real_tools_are_listed_and_a_denied_write_is_
     head = srv.requests[5]["messages"][1]
     assert head["role"] == "user" and set(head) == {"role", "content"}
     assert head["content"].endswith("(listed by vigil, most recent last): /notes.md")
+
+
+class FakeSkills:
+    """Stands in for a package that wants its text back after a compaction (e.g. loaded skills)."""
+
+    def __init__(self, *items):
+        self.items, self.seen = list(items), []
+
+    def __call__(self, replaced, kept):
+        self.seen.append((len(replaced), len(kept)))
+        return self.items
+
+
+async def test_text_from_a_registered_provider_is_attached_once_after_the_summary(mock_server, tmp_path):
+    srv = await mock_server([{"content": SUMMARY}])
+    skills = FakeSkills(("deploy-checklist", "1. Build. 2. Scan the image. 3. Push."))
+    history = [HumanMessage("deploy it"), AIMessage("a" * 6000), HumanMessage("next"), AIMessage("ok")]
+    cfg = config(tmp_path, srv.url, context_tokens=4000, max_tokens=400)
+    update, info = await compact(history, make_model(cfg), cfg, "t", reattach=(skills,))
+    assert skills.seen == [(2, 2)]
+    attached = update[2]
+    assert isinstance(attached, HumanMessage) and attached.additional_kwargs[NOTE] == "reattached"
+    assert "deploy-checklist" in attached.content and "1. Build. 2. Scan the image. 3. Push." in attached.content
+    assert [m.content for m in update[3:]] == ["next", "ok"]
+    assert sum("Scan the image" in m.content for m in update[1:]) == 1
+    assert info["after"] > 0
+
+
+async def test_nothing_is_attached_when_no_provider_has_text(mock_server, tmp_path):
+    srv = await mock_server([{"content": SUMMARY}])
+    history = [HumanMessage("deploy it"), AIMessage("a" * 6000), HumanMessage("next"), AIMessage("ok")]
+    cfg = config(tmp_path, srv.url, context_tokens=4000, max_tokens=400)
+    update, _ = await compact(history, make_model(cfg), cfg, "t", reattach=(FakeSkills(),))
+    assert [m.content for m in update[2:]] == ["next", "ok"]
+
+
+async def test_attached_text_is_capped_at_8000_characters_and_the_rest_is_named(mock_server, tmp_path):
+    srv = await mock_server([{"content": SUMMARY}])
+    skills = FakeSkills(("one", "1" * 3500), ("two", "2" * 3500), ("three", "3" * 3500), ("four", "4" * 500))
+    history = [HumanMessage("deploy it"), AIMessage("a" * 6000), HumanMessage("next"), AIMessage("ok")]
+    cfg = config(tmp_path, srv.url, context_tokens=4000, max_tokens=400)
+    update, _ = await compact(history, make_model(cfg), cfg, "t", reattach=(skills,))
+    text = update[2].content
+    assert "1" * 3500 in text and "2" * 3500 in text and "4" * 500 in text and "3" * 100 not in text
+    assert "three" in text.rsplit("\n", 1)[1] and len(text) < 8000 + 600
+    assert update[2].additional_kwargs["vigil_reattached"] == ["one", "two", "four"]
+
+
+def test_a_summary_with_its_attached_text_is_not_compacted_again_on_its_own():
+    from vigil.compact import SUMMARY as MARK
+    head = HumanMessage("s" * 6000, additional_kwargs={MARK: True})
+    attached = HumanMessage("k" * 6000, additional_kwargs={NOTE: "reattached", "vigil_reattached": ["k"]})
+    assert split([head, attached, HumanMessage("next"), AIMessage("ok")], keep_tokens=100) is None
+
+
+async def test_attached_text_is_left_out_of_the_next_summary_request_but_kept_in_the_history_file(mock_server, tmp_path):
+    from vigil.compact import SUMMARY as MARK
+    srv = await mock_server([{"content": SUMMARY}])
+    history = [HumanMessage("old summary", additional_kwargs={MARK: True}),
+               HumanMessage("--- deploy ---\nSTEP ONE", additional_kwargs={NOTE: "reattached", "vigil_reattached": ["deploy"]}),
+               AIMessage("a" * 6000), HumanMessage("next"), AIMessage("ok")]
+    cfg, (_, info) = await compact_directly(srv, tmp_path, history)
+    record = srv.requests[0]["messages"][1]["content"]
+    assert "STEP ONE" not in record and "VIGIL NOTE:\n[text attached again after an earlier summary (deploy); left out here]" in record
+    saved = cfg.state_dir / "artifacts" / "history" / info["file"].rsplit("/", 1)[1]
+    assert "STEP ONE" in saved.read_text()
+
+
+async def test_a_provider_in_the_sessions_frame_has_its_text_attached_once_by_both_kinds_of_compaction(mock_server, tmp_path, monkeypatch):
+    import vigil.session
+    from vigil.frame import Frame
+    skills = FakeSkills(("deploy-checklist", "CHECKLIST: build, scan, push"))
+    monkeypatch.setattr(vigil.session, "make_frame", lambda cfg, interactive=True: Frame(reattach=(skills,)))
+    big = {"prompt_tokens": 3100, "completion_tokens": 50}
+    loud = "python3 -c \"print('x' * 4000)\""
+    srv = await mock_server([call("run", command=loud), {**call("run", command=loud), "usage": big},
+                             {"content": SUMMARY}, {"content": "all done"}, {"content": "second"},
+                             {"content": "third " + "t" * 6000}, {"content": SUMMARY}, {"content": "fourth"}])
+    async with Session.open(config(tmp_path, srv.url, context_tokens=4000, max_tokens=400, check_ran_code=False)) as s:
+        await collect(s.send("deploy it"))                       # compacted by itself in the run
+        await collect(s.send("go on"))
+        await collect(s.send("and more"))
+        assert await s.compact()                                  # compacted on request
+        await collect(s.send("last"))
+    for after in (srv.requests[3], srv.requests[4], srv.requests[7]):
+        contents = [m.get("content") or "" for m in after["messages"]]
+        assert sum("CHECKLIST: build, scan, push" in c for c in contents) == 1
+    assert len(skills.seen) == 2
+
+
+def test_text_still_attached_in_the_kept_part_is_not_attached_twice():
+    from vigil.reattach import reattachment
+    kept = [HumanMessage("--- deploy ---\nSTEP", additional_kwargs={NOTE: "reattached", "vigil_reattached": ["deploy"]}),
+            AIMessage("ok")]
+    assert reattachment((FakeSkills(("deploy", "STEP")),), [HumanMessage("q")], kept) is None
+    other = reattachment((FakeSkills(("deploy", "STEP"), ("scan", "SCAN")),), [HumanMessage("q")], kept)
+    assert other.additional_kwargs["vigil_reattached"] == ["scan"] and "STEP" not in other.content
+
+
+def test_a_provider_that_fails_is_skipped_and_the_others_still_attach():
+    from vigil.reattach import reattachment
+
+    def broken(replaced, kept):
+        raise ValueError("bug")
+    attached = reattachment((broken, FakeSkills(("scan", "SCAN"))), [HumanMessage("q")], [])
+    assert attached.additional_kwargs["vigil_reattached"] == ["scan"]
