@@ -9,6 +9,8 @@ EFFORTS = ("off", "high", "xhigh")
 SEND_THINKING = ("all", "off")
 THEMES = ("ember", "ember-light", "terminal")
 INSTRUCTIONS = ("all", "user", "off")
+SKILLS = ("builtin", "all", "off")
+SKILL_HINTS = ("off", "on")
 _TRUE, _FALSE = {"true", "yes", "on", "1"}, {"false", "no", "off", "0"}
 
 
@@ -54,6 +56,10 @@ class Config:
     embed_model: str = "Qwen3-Embedding-0.6B"      # sent as the model name; vectors of another model are not mixed
     instructions: str = "all"        # instruction files: all (the engineer's own and trusted workspace files),
                                      # user (only ~/.config/vigil/instructions.md) or off (none; measurements use this)
+    skills: str = "all"              # skills offered to the model: all (built-in, the engineer's ~/.config/vigil/skills,
+                                     # trusted workspace .vigil/skills), builtin (measurements use this) or off (none)
+    skill_hints: str = "off"         # on: a request whose words match a skill's description strongly gets one line
+                                     # naming at most two skills (names only); off until it has been measured
 
     @classmethod
     def load(cls, path: Path | None = None, **overrides) -> "Config":
@@ -85,6 +91,10 @@ class Config:
             raise ValueError(f"reasoning_effort must be one of {', '.join(EFFORTS)}, got {cfg.reasoning_effort!r}")
         if cfg.instructions not in INSTRUCTIONS:
             raise ValueError(f"instructions must be one of {', '.join(INSTRUCTIONS)}, got {cfg.instructions!r}")
+        if cfg.skills not in SKILLS:
+            raise ValueError(f"skills must be one of {', '.join(SKILLS)}, got {cfg.skills!r}")
+        if cfg.skill_hints not in SKILL_HINTS:
+            raise ValueError(f"skill_hints must be one of {', '.join(SKILL_HINTS)}, got {cfg.skill_hints!r}")
         return cfg
 
 

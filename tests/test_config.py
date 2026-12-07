@@ -94,3 +94,18 @@ def test_instruction_files_are_all_used_by_default_and_the_setting_takes_only_kn
     assert Config.load(None, workspace=tmp_path, instructions="off").instructions == "off"
     with pytest.raises(ValueError, match="instructions must be one of all, user, off"):
         Config.load(None, workspace=tmp_path, instructions="none")
+
+
+def test_skills_are_all_used_by_default_and_the_setting_takes_only_known_values(tmp_path):
+    assert Config.load(None, workspace=tmp_path).skills == "all"
+    assert Config.load(None, workspace=tmp_path, skills="builtin").skills == "builtin"
+    assert Config.load(None, workspace=tmp_path, skills="off").skills == "off"
+    with pytest.raises(ValueError, match="skills must be one of builtin, all, off"):
+        Config.load(None, workspace=tmp_path, skills="none")
+
+
+def test_skill_hints_are_off_by_default_and_the_setting_takes_only_on_or_off(tmp_path):
+    assert Config.load(None, workspace=tmp_path).skill_hints == "off"
+    assert Config.load(None, workspace=tmp_path, skill_hints="on").skill_hints == "on"
+    with pytest.raises(ValueError, match="skill_hints must be one of off, on"):
+        Config.load(None, workspace=tmp_path, skill_hints="yes")
