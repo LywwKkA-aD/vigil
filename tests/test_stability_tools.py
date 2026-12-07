@@ -424,3 +424,10 @@ async def test_a_runaway_writer_in_the_sandbox_stops_at_the_file_size_limit(tmp_
 async def run_sandboxed_here(workspace, command):
     from vigil.sandbox import run_sandboxed
     return await run_sandboxed(workspace, command, timeout=60)
+
+
+async def test_doctor_does_not_say_the_sandbox_reached_the_network_when_bwrap_cannot_start(tmp_path):
+    fake = _fake(tmp_path / "bin", "bwrap", "echo 'bwrap: setting up uid map: Permission denied' >&2\nexit 1\n")
+    _, out, _ = await vigil(tmp_path, "doctor", env=_env(tmp_path, PATH=f"{fake}:{os.environ['PATH']}"))
+    line = next(line for line in out.splitlines() if "sandbox has no network" in line)
+    assert "reached the network" not in line and "does not start" in line and "uid map" in line, line

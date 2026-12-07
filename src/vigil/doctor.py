@@ -46,7 +46,10 @@ async def _sandbox_checks() -> list[Check]:
     leaked = outside.exists()
     if leaked:
         outside.unlink()
-    no_net = "rc=0" not in net.output and "rc=" in net.output
+    if "rc=" not in net.output:                    # the shell inside never ran: bwrap itself failed
+        why = f"the sandbox does not start here: {net.output.strip()[:200] or f'exit code {net.exit_code}'}"
+        return [*(Check(name, False, why) for name in names), limits]
+    no_net = "rc=0" not in net.output
     return [Check(names[0], no_net, "a connection to this machine's own loopback was refused" if no_net
                   else f"a command inside the sandbox reached the network: {net.output.strip()[:200]}"),
             Check(names[1], wrote_inside and not leaked, "the home directory is not writable from inside" if wrote_inside and not leaked
