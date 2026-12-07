@@ -6,7 +6,7 @@ from rich.text import Text
 
 from vigil.config import Config
 from vigil import skills
-from vigil.instructions import WORKSPACE_FILES, InstructionFile, find
+from vigil.instructions import WORKSPACE_FILES, find
 from vigil.trust import revoke, trust
 from vigil.ui.sanitize import sanitize
 from vigil.ui.theme import Look

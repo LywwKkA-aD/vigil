@@ -171,7 +171,7 @@ async def test_the_summariser_sees_a_placeholder_for_a_loaded_skill_and_the_hist
     srv = await mock_server([{"content": "SUMMARY"}])
     cfg = config(tmp_path, srv.url, context_tokens=4000, max_tokens=400)
     history = loaded_history()
-    history.insert(1, HumanMessage(f"pinned\n<skill name=\"config-audit\">\nAUDIT STEPS\n</skill>",
+    history.insert(1, HumanMessage("pinned\n<skill name=\"config-audit\">\nAUDIT STEPS\n</skill>",
                                    additional_kwargs={NOTE: PINNED, SKILLS: ["config-audit"]}))
     _, info = await compact(history, make_model(cfg), cfg, "t")
     record = srv.requests[0]["messages"][1]["content"]

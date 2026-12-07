@@ -2,7 +2,6 @@
 sandbox, the way the model would run it, and every test recipe exits non-zero when a check fails."""
 import re
 from importlib.resources import files
-from pathlib import Path
 
 import pytest
 

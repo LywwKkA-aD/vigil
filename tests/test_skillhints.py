@@ -10,7 +10,6 @@ from tests.test_skilltool import load
 from vigil.sandbox import sandbox_available
 from vigil.session import Session
 from vigil.skillhints import hints
-from vigil.skills import own_dir
 
 
 @dataclass(frozen=True)
