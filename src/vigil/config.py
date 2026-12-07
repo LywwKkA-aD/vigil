@@ -81,9 +81,9 @@ class Config:
         if unknown:
             raise ValueError(f"unknown setting(s): {', '.join(unknown)}")
         cfg = cls(**{key: _typed(key, value) for key, value in values.items()})
-        cfg.workspace = Path(cfg.workspace).resolve()
-        cfg.state_dir = Path(cfg.state_dir)
-        cfg.data_dir = Path(cfg.data_dir)
+        cfg.workspace = Path(cfg.workspace).expanduser().resolve()
+        cfg.state_dir = Path(cfg.state_dir).expanduser()
+        cfg.data_dir = Path(cfg.data_dir).expanduser()
         if cfg.engine not in ("strata", "llamacpp"):
             raise ValueError(f"engine must be 'strata' or 'llamacpp', got {cfg.engine!r}")
         if not 0 < cfg.max_tokens < cfg.context_tokens:

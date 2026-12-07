@@ -130,3 +130,13 @@ def test_a_whole_number_is_a_valid_value_for_a_setting_that_takes_a_fraction(tmp
     settings.write_text("temperature = 1\n")
     cfg = Config.load(settings, workspace=tmp_path)
     assert cfg.temperature == 1.0 and isinstance(cfg.temperature, float)
+
+
+def test_a_tilde_in_a_path_setting_means_the_home_folder(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "home" / "project").mkdir(parents=True)
+    settings = tmp_path / "config.toml"
+    settings.write_text('state_dir = "~/vigil-state"\ndata_dir = "~/vigil-data"\nworkspace = "~/project"\n')
+    cfg = Config.load(settings)
+    assert cfg.state_dir == tmp_path / "home" / "vigil-state" and cfg.data_dir == tmp_path / "home" / "vigil-data"
+    assert cfg.workspace == tmp_path / "home" / "project"
