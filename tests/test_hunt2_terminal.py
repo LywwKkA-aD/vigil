@@ -1,6 +1,8 @@
 """Stability of the terminal program's life cycle, second hunt: job control, signals and hand-over moments. Each
 test failed before its fix. Tests wait for a condition with a generous bound, never on time."""
 import asyncio
+import contextlib
+import io
 import json
 import os
 import signal
@@ -11,10 +13,15 @@ from pathlib import Path
 import pytest
 
 from tests.badserver import DONE, chunk, usage
+from rich.console import Console
+
 from tests.conftest import DOWN
 from tests.test_stability_ui_input import (ControllingTerminal, bad_server, call, environment, input_line,  # noqa: F401
                                            launch, requests_reach, shown_again)
+from vigil.config import Config
 from vigil.sandbox import sandbox_available
+from vigil.ui.app import App
+from vigil.ui.render import Renderer
 
 pytestmark = pytest.mark.skipif(not sandbox_available(), reason="bwrap is not installed")
 
@@ -146,3 +153,35 @@ async def test_ctrl_z_at_an_approval_question_and_fg_asks_it_once_more(mock_serv
         assert (tmp_path / "ws" / "host.txt").exists()
     finally:
         term.close()
+
+
+def quiet_app(tmp_path):
+    """The terminal program without a terminal: what it prints goes to a buffer."""
+    app = App(Config.load(None, workspace=tmp_path, state_dir=tmp_path / "state", base_url=DOWN, embed_url=DOWN))
+    out = io.StringIO()
+    app.console = Console(file=out, width=100, force_terminal=False)
+    app.renderer = Renderer(app.console)
+    app._stop_keys = lambda stop=None: contextlib.nullcontext()
+    return app, out
+
+
+async def test_an_answer_cut_by_a_failure_is_shown_and_not_glued_to_the_next_answer(tmp_path):
+    """A run that fails in the middle of an answer (the session log on a full disk) must not leave its text in the
+    renderer: it was shown nowhere, and the next answer printed it again as its own beginning."""
+    app, out = quiet_app(tmp_path)
+
+    async def failing():
+        yield {"type": "text_delta", "text": "the first reply, cut off"}
+        raise OSError(27, "File too large")
+
+    async def next_one():
+        yield {"type": "text_delta", "text": "the second reply"}
+        yield {"type": "done", "reason": "answer"}
+
+    with pytest.raises(OSError):
+        await app._turn(failing())
+    assert "the first reply, cut off" in out.getvalue()
+    out.truncate(0)
+    out.seek(0)
+    await app._turn(next_one())
+    assert "the second reply" in out.getvalue() and "first reply" not in out.getvalue(), out.getvalue()

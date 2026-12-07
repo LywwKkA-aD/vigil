@@ -245,6 +245,9 @@ class App:
                             requests.append(event)
                         elif event["type"] == "done":
                             reason = event["reason"]
+            except Exception:
+                self.renderer.feed({"type": "done", "reason": "error"})   # what came so far is shown, then the failure
+                raise
             finally:
                 self.renderer.close()
             stream = await self._resume(requests) if reason == "approval" and requests else None
