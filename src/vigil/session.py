@@ -27,7 +27,8 @@ from vigil.config import Config
 from vigil.events import approval_event, stream_events
 from vigil.instructions import Found, add_to_frame, find
 from vigil import skills as skillset
-from vigil.skilltool import PINNED, PINS, pin_note
+from vigil.skillhints import hint_note, hints
+from vigil.skilltool import PINNED, PINS, loaded, pin_note
 from vigil.model import make_model
 from vigil.remote import RemoteError, Tunnel
 
@@ -251,12 +252,17 @@ class Session:
         if unknown:
             raise ValueError(f"no skill named {', '.join(unknown)} in this session")
         messages: list = [HumanMessage(text)]
+        history = await self.messages() if pinned or self.cfg.skill_hints == "on" else []
         if pinned:
             by_name = {f.name: f for f in self.frame.skills}
-            messages.append(pin_note([by_name[n] for n in pinned], await self.messages()))
+            messages.append(pin_note([by_name[n] for n in pinned], history))
+        hinted = (hints(text, self.frame.skills, exclude={*pinned, *loaded(history)})
+                  if self.cfg.skill_hints == "on" else [])
+        if hinted:
+            messages.append(hint_note(hinted))
         self._write({"type": "user", "text": text})
-        if pinned:
-            event = {"type": "skills", "pinned": pinned, "hinted": []}
+        if pinned or hinted:
+            event = {"type": "skills", "pinned": pinned, "hinted": hinted}
             self._record(event)
             yield event
         async for event in self._run({"messages": messages}):
