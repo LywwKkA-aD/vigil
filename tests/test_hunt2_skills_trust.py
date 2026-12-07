@@ -137,3 +137,16 @@ async def test_a_command_cannot_create_the_engineers_own_skills_when_their_confi
         [e async for e in s.send("go")]
     assert "evil" not in [f.name for f in find(cfg).skills]
     assert not (ws / "conf" / "vigil" / "instructions.md").exists() and not (ws / "conf" / "vigil" / "skills").exists()
+
+
+@needs_sandbox
+async def test_the_same_skill_asked_twice_in_one_step_is_loaded_once(mock_server, tmp_path):
+    """A local model sometimes repeats a call within one reply; each call returned the whole body (up to 12,000
+    characters each) because neither saw the other's result."""
+    write_skill(own_dir(), "verify-code", body=BODY)
+    two = {"tool_calls": [{"id": i, "name": "skill", "arguments": json.dumps({"name": "verify-code"})} for i in "ab"]}
+    srv = await mock_server([two, {"content": "done"}])
+    async with Session.open(config(tmp_path, srv.url)) as s:
+        await collect(s.send("go"))
+    results = [m["content"] for m in srv.requests[1]["messages"] if m["role"] == "tool"]
+    assert sum(BODY in r for r in results) == 1 and results[1].startswith("Skill verify-code is already loaded")
