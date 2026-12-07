@@ -93,3 +93,64 @@ async def test_an_edit_whose_text_is_not_found_gets_the_closest_lines_with_numbe
     results, _ = await go(mock_server, tmp_path, script)
     assert results[1].status == "error"
     assert results[1].content.endswith("\n\nClosest lines in /a.py, as read_file shows them:\n3  def merge(a, b):")
+
+
+REPEAT = ("This is the third identical call, and it gave the same result each time: repeating it will not change the "
+          "result. Use what you have, or change the command or its input.")
+FAILING = ("Three commands in a row failed. Read the first error message in the output, then change the approach rather "
+           "than retrying variations.")
+
+
+async def test_the_third_identical_call_with_the_same_result_is_told_so_once(mock_server, tmp_path):
+    script = [call("ls", path="/"), call("run", command="echo hi"), call("ls", path="/"), call("ls", path="/"),
+              call("ls", path="/")]
+    results, srv = await go(mock_server, tmp_path, script)
+    assert [r.content.endswith(REPEAT) for r in results] == [False, False, False, True, False]
+    assert results[3].content.count(REPEAT) == 1
+    for earlier, later in zip(srv.requests, srv.requests[1:]):             # the note is stored, never rewritten
+        assert later["messages"][:len(earlier["messages"])] == earlier["messages"]
+
+
+async def test_identical_calls_whose_result_changed_are_not_repeats(mock_server, tmp_path):
+    script = [call("run", command="echo x >> log; wc -l < log") for _ in range(4)]
+    results, _ = await go(mock_server, tmp_path, script)
+    assert not any(REPEAT in r.content for r in results)
+
+
+async def test_the_third_failing_command_in_a_row_is_told_to_change_the_approach(mock_server, tmp_path):
+    script = [call("run", command="exit 1"), call("run", command="python3 -c 'raise SystemExit(2)'"),
+              call("write_file", file_path="/a.txt", content="x"), call("run", command="false")]
+    results, _ = await go(mock_server, tmp_path, script)
+    assert results[3].content == "(no output)\n[exit code 1]\n\n" + FAILING
+    assert not any(FAILING in r.content for r in results[:3])
+
+
+async def test_a_traceback_or_a_timeout_counts_as_a_failure_and_a_success_resets_the_streak(mock_server, tmp_path):
+    traceback = "python3 -c 'import sys; print(\"Traceback (most recent call last):\")'"
+    script = [call("run", command="exit 1"), call("run", command="echo ok"), call("run", command="exit 2"),
+              call("run", command=traceback), call("run", command="sleep 5")]
+    results, _ = await go(mock_server, tmp_path, script, run_timeout=1)
+    assert [r.content.endswith(FAILING) for r in results] == [False, False, False, False, True]
+
+
+async def test_no_more_than_three_progress_notes_in_one_run(mock_server, tmp_path):
+    script = [call("run", command=f"exit {i}") for i in range(1, 13)]
+    results, _ = await go(mock_server, tmp_path, script)
+    assert sum(FAILING in r.content for r in results) == 1
+    script = [call("ls", path="/") for _ in range(3)] + [call("ls", path="/tmp") for _ in range(3)] + \
+             [call("run", command=f"exit {i}") for i in range(1, 4)] + [call("run", command="echo ok")] + \
+             [call("run", command=f"exit {i}") for i in range(1, 4)]
+    results, _ = await go(mock_server, tmp_path, script)
+    assert sum(REPEAT in r.content or FAILING in r.content for r in results) == 3
+    assert results[-1].content.endswith("[exit code 3]")
+
+
+async def test_progress_notes_count_only_the_current_request(mock_server, tmp_path):
+    srv = await mock_server([call("ls", path="/"), call("ls", path="/"), {"content": "one"},
+                             call("ls", path="/"), {"content": "two"}])
+    config = Config.load(None, workspace=tmp_path, base_url=srv.url, check_ran_code=False)
+    agent = build_agent(config, InMemorySaver(), session_id="s1")
+    thread = {"configurable": {"thread_id": "t"}}
+    await agent.ainvoke({"messages": [HumanMessage("first")]}, thread)
+    out = await agent.ainvoke({"messages": [HumanMessage("second")]}, thread)
+    assert not any(REPEAT in m.content for m in out["messages"] if isinstance(m, ToolMessage))
