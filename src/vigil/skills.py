@@ -168,11 +168,11 @@ def _front_matter(text: str) -> tuple[dict, str] | None:
         end = next(i for i in range(1, len(lines)) if lines[i].strip() == "---")
     except StopIteration:
         return None
-    values: dict[str, str] = {}
+    parts: dict[str, list[str]] = {}         # the pieces of each value, joined once at the end (not copied per line)
     key = None
     for line in lines[1:end]:
         if key and line[:1] in (" ", "\t") and line.strip():
-            values[key] = (values[key] + " " + line.strip()).strip()
+            parts[key].append(line.strip())
             continue
         name, sep, value = line.partition(":")
         if not sep or not name.strip() or name[:1] in (" ", "\t", "#"):
@@ -183,7 +183,8 @@ def _front_matter(text: str) -> tuple[dict, str] | None:
             value = ""
         elif len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
             value = value[1:-1]
-        values[key] = value
+        parts[key] = [value]
+    values = {key: " ".join(piece for piece in pieces if piece).strip() for key, pieces in parts.items()}
     return values, "\n".join(lines[end + 1:])
 
 
