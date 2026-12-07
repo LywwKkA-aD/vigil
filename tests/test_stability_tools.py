@@ -206,3 +206,24 @@ def test_a_file_operation_that_never_returns_does_not_keep_the_program_from_exit
     done = subprocess.run([sys.executable, "-c", _STUCK_CHILD, str(tmp_path)], capture_output=True, text=True, timeout=120,
                           cwd=os.path.dirname(os.path.dirname(__file__)))
     assert done.returncode == 0 and "cancelled" in done.stdout, done.stderr[-2000:]
+
+
+async def test_reading_an_image_does_not_put_its_bytes_into_every_later_request(mock_server, tmp_path):
+    srv = await mock_server([call("read_file", file_path="/screenshot.png"), call("run", command="echo next"),
+                             {"content": "seen"}])
+    cfg = config(tmp_path, srv.url)
+    (cfg.workspace / "screenshot.png").write_bytes(b"\x89PNG\r\n\x1a\n" + os.urandom(2 * 1024 * 1024))
+    async with Session.open(cfg) as s:
+        [e async for e in s.send("what is in the screenshot?")]
+    sizes = [len(json.dumps(r)) for r in srv.requests]
+    assert max(sizes) < 200_000, sizes                     # a text model; 2 MB of base64 went into every request
+
+
+async def test_reading_an_image_says_what_the_file_is_and_how_to_look_at_it(mock_server, tmp_path):
+    srv = await mock_server([call("read_file", file_path="/advisory.pdf"), {"content": "seen"}])
+    cfg = config(tmp_path, srv.url)
+    (cfg.workspace / "advisory.pdf").write_bytes(b"%PDF-1.7\n" + b"x" * 3000)
+    async with Session.open(cfg) as s:
+        [e async for e in s.send("what does the advisory say?")]
+    said = srv.requests[1]["messages"][-1]["content"]
+    assert "PDF" in said and "2.9 KB" in said and "run" in said, said

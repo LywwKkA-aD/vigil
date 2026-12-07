@@ -1,5 +1,6 @@
 """The file tools' view of a folder: the framework's file system backend with the changes a long, unattended
-session needs. A write never opens a named pipe, socket or device (it would wait for a reader forever), and every
+session needs. Images, audio, video and PDFs are not loaded: the model reads text only, and their bytes would be
+sent again with every later request. A write never opens a named pipe, socket or device (it would wait for a reader forever), and every
 file operation runs in a thread that the program does not wait for when it ends, so one that never returns (a hung
 network mount) cannot keep the program from exiting."""
 import asyncio
@@ -9,7 +10,8 @@ import threading
 from functools import partial
 
 from deepagents.backends import FilesystemBackend
-from deepagents.backends.protocol import ASYNC_GREP_TIMEOUT, GrepResult, WriteResult, _apply_grep_max_count
+from deepagents.backends.protocol import ASYNC_GREP_TIMEOUT, GrepResult, ReadResult, WriteResult, _apply_grep_max_count
+from deepagents.backends.utils import _get_backend_read_file_type
 
 
 def _settle(future: asyncio.Future, result, error: BaseException | None) -> None:
@@ -41,11 +43,33 @@ async def detached(fn, *args, **kwargs):
     return await future
 
 
+def _size(size: int) -> str:
+    if size < 1024:
+        return f"{size} bytes"
+    return f"{size / 1024:.1f} KB" if size < 1024 * 1024 else f"{size / 1024 / 1024:.1f} MB"
+
+
+_KINDS = {"image": "an image", "audio": "audio", "video": "a video", ".pdf": "a PDF"}
+
+
 class WorkspaceFiles(FilesystemBackend):
     """A FilesystemBackend in virtual mode (paths are relative to `root_dir`)."""
 
     def __init__(self, root_dir) -> None:
         super().__init__(root_dir=root_dir, virtual_mode=True)
+
+    def read(self, file_path: str, offset: int = 0, limit: int = 2000) -> ReadResult:
+        kind = _get_backend_read_file_type(file_path)
+        if kind == "text":
+            return super().read(file_path, offset, limit)
+        try:
+            size = os.stat(self._resolve_path(file_path)).st_size
+        except (OSError, RuntimeError, ValueError):
+            return super().read(file_path, offset, limit)          # not there, or not allowed: its own words
+        what = _KINDS.get(kind) or _KINDS.get(os.path.splitext(file_path)[1].lower(), "a slide deck")
+        return ReadResult(error=f"'{file_path}' is {what} ({_size(size)}), not text; it was not loaded, because this model "
+                                "reads text only. Look at it with `run` instead (e.g. `file`, `strings`, or `pdftotext` "
+                                "if installed).")
 
     def write(self, file_path: str, content: str) -> WriteResult:
         try:
