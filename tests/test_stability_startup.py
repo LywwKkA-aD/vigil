@@ -285,3 +285,17 @@ async def test_an_answer_the_locale_cannot_show_is_not_a_traceback(mock_server, 
     srv = await mock_server([{"content": "Готово — правила в порядке"}])
     code, out, err = await vigil(tmp_path, "run", "--task", str(task), url=srv.url, env=_env(tmp_path, **latin1))
     assert "Traceback" not in err and code == 0 and "?" in out
+
+
+# ---- the state of the machine
+
+
+async def test_run_with_an_unwritable_state_directory_is_one_line(tmp_path, task):
+    locked = tmp_path / "locked"
+    locked.mkdir(mode=0o555)
+    try:
+        code, _, err = await vigil(tmp_path, "run", "--task", str(task),
+                                   env=_env(tmp_path, VIGIL_STATE_DIR=str(locked / "state")))
+    finally:
+        locked.chmod(0o755)
+    assert "Traceback" not in err and code == 2 and str(locked / "state") in err

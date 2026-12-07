@@ -136,7 +136,7 @@ def _run(cfg: Config, args, stdin: str | None) -> int:
     code = 0
     if result["error"]:
         print(f"vigil: {result['error']}", file=sys.stderr)
-        code = 2 if result["unreachable"] else 1
+        code = 2 if result["unreachable"] or result["session"] is None else 1     # 2: nothing was done
     if args.json:
         try:
             _write_json(Path(args.json), result)
