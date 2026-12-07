@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import DOWN
+from tests.test_app import input_line
 from tests.ptyterm import PtyTerminal
 from vigil.config import Config
 from vigil.sandbox import sandbox_available
@@ -116,6 +117,7 @@ async def test_a_command_the_engineer_rejected_does_not_run_because_its_twin_was
     term.send("n\r")
     await term.wait_for("finished", timeout=60)
     assert (tmp_path / "ws" / "count.txt").read_text() == "ran\n"         # the second copy was answered "n"
+    await input_line(term)              # keys typed while the answer still ends are dropped
     term.send("/quit\r")
     assert await term.wait_exit(timeout=60) == 0
 
@@ -133,10 +135,12 @@ async def test_no_then_always_to_identical_calls_runs_only_the_second_and_later_
     term.send("a\r")
     await term.wait_for("first", timeout=60)
     assert (tmp_path / "ws" / "count.txt").read_text() == "ran\n"
+    await input_line(term)              # keys typed while the answer still ends are dropped
     term.send("again\r")
     await term.wait_for("second", timeout=60)
     assert (tmp_path / "ws" / "count.txt").read_text() == "ran\nran\n"   # "always" covers the later reply, unasked
     assert term.text().count("y = yes") == 2, term.text()
+    await input_line(term)              # keys typed while the answer still ends are dropped
     term.send("/quit\r")
     assert await term.wait_exit(timeout=60) == 0
 
@@ -415,6 +419,7 @@ async def test_started_in_home_a_command_cannot_move_remove_or_add_dot_files_eit
     await term.wait_for("tried", timeout=60)
     assert (home / ".config" / "vigil" / "trust.json").read_text() == "{}"
     assert not any((home / name).exists() or (home / name).is_symlink() for name in ("moved", ".bash_login", ".local"))
+    await input_line(term)              # keys typed while the answer still ends are dropped
     term.send("/quit\r")
     assert await term.wait_exit(timeout=60) == 0
 

@@ -20,6 +20,7 @@ from rich.console import Console
 from rich.markdown import Markdown
 
 from tests.conftest import DOWN
+from tests.test_app import input_line
 from tests.mockserver import MockServer
 from tests.ptyterm import PtyTerminal
 from tests.test_ui import screen_of
@@ -581,6 +582,7 @@ async def test_a_reply_broken_off_and_asked_again_is_not_glued_to_the_new_one_on
         await wait_any(term, "qwen4 · high")
         assert "halfThe full answer." not in term.text(), term.text()
         assert "The first half" in term.text() and term.text().count("The full answer.") == 1
+        await input_line(term)              # keys typed while the answer still ends are dropped
         term.send("/quit\r")
         assert await term.wait_exit() == 0
     finally:

@@ -9,6 +9,7 @@ import sys
 import pytest
 
 from tests.ptyterm import PtyTerminal
+from tests.test_app import input_line
 from tests.test_session import call, collect, config
 from vigil.compact import SUMMARY as SUMMARY_KEY
 from vigil.sandbox import sandbox_available
@@ -478,6 +479,7 @@ async def test_the_tunnel_of_a_killed_vigil_does_not_outlive_the_next_one(remote
     await term.wait_for("0K/131K")
     term.send("hello\r")
     await term.wait_for("first answer")
+    await input_line(term)              # keys typed while the answer still ends are dropped
     term.send("/quit\r")
     await term.wait_exit()
     assert await wait_until(lambda: not [pid for pid in map(int, pids.read_text().split()) if alive(pid)]), \
