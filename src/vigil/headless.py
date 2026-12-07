@@ -55,6 +55,10 @@ async def run_task(cfg: Config, text: str, skills=()) -> dict:
             session_id = session.id
     except RemoteError as problem:
         return _not_started(str(problem), started, unreachable=True)
+    except ValueError as problem:                     # e.g. a damaged checkpoint database
+        if opened:
+            raise
+        return _not_started(str(problem), started, unreachable=False)
     except OSError as problem:
         if opened:
             raise

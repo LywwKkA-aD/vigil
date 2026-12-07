@@ -3,8 +3,12 @@ no answer. Long tasks need many calls, so the notes stay neutral and rare: every
 request still needs (no hurry: a "finish up" note once made the model rewrite a working solution), 5 calls before the
 end the model is told to settle on a tested version, and the last step is spent on the answer: the model is asked to
 answer from what it has, and if it still asks for a tool, it is asked once more without tools.
-The notes go into the request only, not into the stored conversation."""
-from langchain.agents.middleware import AgentMiddleware
+The notes go into the request only, not into the stored conversation.
+The calls are counted in the stored state (STEPS), from the engineer's request on: an approval or a /retry that
+continues the run goes on with the same budget. The framework's own count starts again at every resume."""
+from typing import NotRequired
+
+from langchain.agents.middleware import AgentMiddleware, AgentState
 from langchain.agents.middleware.types import ModelResponse
 from langchain_core.messages import AIMessage, HumanMessage
 
@@ -21,6 +25,9 @@ LAST = ("[Step budget] This is the last step of this run: you cannot use tools a
         "on what you could not verify.")
 
 NOTHING = "The run reached its step limit and the model gave no answer. Ask it to continue, or to answer from what it has."
+LIMIT = "vigil_step_limit"         # on the NOTHING reply: /retry continues such a run instead of starting it again
+CONTINUE = ("[Step budget] The engineer asks to continue: go on with the request from where the run stopped at its step "
+            "limit. Do not repeat steps that already succeeded.")
 
 
 def _wants_tools(response) -> bool:
@@ -34,19 +41,34 @@ def _without_calls(response):
     for i, m in enumerate(messages):
         if isinstance(m, AIMessage) and (m.tool_calls or m.invalid_tool_calls):
             answered = isinstance(m.content, str) and bool(m.content.strip())
-            extra = m.additional_kwargs if answered else {**m.additional_kwargs, "vigil_notice": True}
+            extra = m.additional_kwargs if answered else {**m.additional_kwargs, "vigil_notice": True, LIMIT: True}
             messages[i] = m.model_copy(update={"tool_calls": [], "invalid_tool_calls": [], "additional_kwargs": extra,
                                                "content": m.content if answered else NOTHING})
     return response
 
 
+class BudgetState(AgentState):
+    vigil_steps: NotRequired[int]
+
+
+STEPS = "vigil_steps"      # model calls of the current run so far, the one about to be made included
+
+
 class StepBudget(AgentMiddleware):
+    state_schema = BudgetState
+
     def __init__(self, limit: int) -> None:
         super().__init__()
         self.limit = limit
 
+    async def abefore_agent(self, state, runtime):
+        return {STEPS: 0}                          # a new request; a resume does not pass here
+
+    async def abefore_model(self, state, runtime):
+        return {STEPS: state.get(STEPS, 0) + 1}    # also before a call that a check asked for
+
     async def awrap_model_call(self, request, handler):
-        used = request.state.get("run_model_call_count", 0)
+        used = request.state.get(STEPS, 1) - 1     # calls before this one
         if used >= self.limit - 1:
             final = request.override(messages=[*request.messages, HumanMessage(LAST)])
             response = await handler(final)

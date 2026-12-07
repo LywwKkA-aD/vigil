@@ -176,7 +176,7 @@ class App:
         elif name == "undo":
             done = await self.session.undo()
             self._say("removed the last request and its answer; files in the workspace are not restored" if done
-                      else "there is nothing to undo")
+                      else "there is nothing to undo (a request already replaced by a summary cannot be undone)")
         elif name == "model":
             if arg not in ACTIONS:
                 self._say(f"usage: /model {'|'.join(ACTIONS)}")

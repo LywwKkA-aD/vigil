@@ -14,6 +14,8 @@ from typing import Any, NotRequired
 from langchain.agents.middleware import AgentMiddleware, AgentState, hook_config
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
+from vigil.budget import STEPS
+
 NOTE = "vigil_note"                                # marks our own notes in the history
 SIDE = {"tags": ["nostream"]}                      # side requests are not part of the answer stream
 _RUNNABLE = {"python", "py", "python3", "bash", "sh", "shell", "zsh", "sql", "jq", "awk", "sed", "go", "js",
@@ -35,9 +37,9 @@ def _run_messages(messages: list) -> list:
 
 def steps_left(state, limit: int) -> int:
     """Model calls the run may still make after the reply being checked. Sending an answer back needs at least two:
-    one to act on the note, and the last step, which the step budget keeps for the answer. The checks come after
-    ModelCallLimitMiddleware in the middleware list, so their after_model runs before it counts the reply."""
-    return limit - state.get("run_model_call_count", 0) - 1
+    one to act on the note, and the last step, which the step budget keeps for the answer. The step budget's count
+    (budget.STEPS) includes the reply being checked."""
+    return limit - state.get(STEPS, 1)
 
 
 def _notes(run: list, kind: str) -> int:
@@ -84,6 +86,18 @@ it, judging only from the answer text. Reply with a JSON array and nothing else,
 {"item": <number>, "met": true or false, "evidence": "<a short quotation from the answer, or what is missing>"}"""
 
 
+REQUEST_CHARS = 8000           # of the request, for the side requests: a large paste is not sent whole
+
+
+def _request(msg: Any) -> str:
+    """The request as the side requests see it: its start and end, where the asks are, without a long paste between."""
+    text = _text(msg)
+    if len(text) <= REQUEST_CHARS:
+        return text
+    head, tail = REQUEST_CHARS * 3 // 4, REQUEST_CHARS // 4
+    return f"{text[:head]}\n[… {len(text) - head - tail} characters left out here …]\n{text[-tail:]}"
+
+
 def _json_array(text: str) -> list | None:
     start, end = text.find("["), text.rfind("]")
     if start < 0 or end <= start:
@@ -107,9 +121,19 @@ class RequirementCheck(AgentMiddleware):
         super().__init__()
         self.model, self.limit = model, limit
 
+    async def _ask(self, instructions: str, text: str, runtime) -> Any:
+        """A side request; None when it failed. The check is then skipped: it must never cost the engineer the answer."""
+        try:
+            return await self.model.ainvoke([SystemMessage(instructions), HumanMessage(text)], SIDE)
+        except Exception:       # noqa: BLE001 - e.g. a server error; the run itself goes on
+            runtime.stream_writer({"type": "check", "kind": "requirements", "total": 0, "unmet": None})
+            return None
+
     async def abefore_agent(self, state, runtime):
-        request = _text(_run_messages(state["messages"])[0])
-        reply = await self.model.ainvoke([SystemMessage(EXTRACT), HumanMessage(request)], SIDE)
+        request = _request(_run_messages(state["messages"])[0])
+        reply = await self._ask(EXTRACT, request, runtime)
+        if reply is None:
+            return {"requirements": []}
         items = [str(x).strip() for x in (_json_array(_text(reply)) or []) if str(x).strip()][:12]
         runtime.stream_writer({"type": "requirements", "items": items})
         return {"requirements": items}
@@ -123,8 +147,10 @@ class RequirementCheck(AgentMiddleware):
                 or steps_left(state, self.limit) < 2):
             return None
         listing = "\n".join(f"{i}. {item}" for i, item in enumerate(items, 1))
-        prompt = f"REQUEST:\n{_text(run[0])}\n\nREQUIREMENTS:\n{listing}\n\nANSWER:\n{_text(last)}"
-        reply = await self.model.ainvoke([SystemMessage(GRADE), HumanMessage(prompt)], SIDE)
+        prompt = f"REQUEST:\n{_request(run[0])}\n\nREQUIREMENTS:\n{listing}\n\nANSWER:\n{_text(last)}"
+        reply = await self._ask(GRADE, prompt, runtime)
+        if reply is None:
+            return None
         verdicts = _json_array(_text(reply))
         unmet = None
         if verdicts is not None and all(isinstance(v, dict) for v in verdicts):

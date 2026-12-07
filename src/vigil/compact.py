@@ -23,7 +23,8 @@ from vigil.thinking import sent_thinking
 from vigil.written import FILES, listing, written
 
 SUMMARY = "vigil_summary"
-SENT = "vigil_thinking_sent"           # on a reply: tokens of earlier thinking its request carried
+REQUEST = "vigil_request"              # on a summary that replaced the latest request: its text, for /retry
+SENT ="vigil_thinking_sent"           # on a reply: tokens of earlier thinking its request carried
 SIDE = {"tags": ["nostream"]}          # the summary request is not part of the answer stream
 KEEP = 0.2                             # share of the context that the recent messages may keep
 RESULT_CHARS = 2000                    # how much of one tool result the summariser sees
@@ -31,6 +32,7 @@ REQUEST_CHARS = 8000
 WORTH = 1000                           # tokens: a smaller part is not replaced, its summary would not be shorter
 TRIM_TO = 0.5                          # share of the context that dropping old thinking must reach, or summarise
 KEEP_THINKING = 2                      # the latest replies always keep their thinking
+RETRY_AFTER = 10                       # messages (about five steps) before a failed automatic compaction is tried again
 
 INSTRUCTIONS = """\
 You are compacting the working record of a terminal assistant that helps a DevSecOps engineer. The record below is
@@ -69,6 +71,21 @@ def _text(content) -> str:
     return str(content)
 
 
+def is_request(m: AnyMessage) -> bool:
+    """A request the engineer typed: not one of vigil's notes and not a summary."""
+    return isinstance(m, HumanMessage) and not m.additional_kwargs.get(NOTE) and not m.additional_kwargs.get(SUMMARY)
+
+
+def latest_request(messages: list[AnyMessage]) -> str | None:
+    """The text of the engineer's latest request in these messages, also when an earlier summary keeps it."""
+    for m in reversed(messages):
+        if is_request(m):
+            return _text(m.content)
+        if isinstance(m, HumanMessage) and m.additional_kwargs.get(SUMMARY):
+            return m.additional_kwargs.get(REQUEST)
+    return None
+
+
 def tokens(text: str) -> int:
     """A cautious estimate of the tokens in a text. Prose is about 3.5 characters per token. Digits and line breaks
     are close to one token each: `seq 1 2500` (11 K characters) was 10 K tokens on the real model, and a count by
@@ -85,11 +102,16 @@ def _size(message: AnyMessage, thinking: bool = True) -> int:
 
 
 def estimate(messages: list[AnyMessage], thinking: bool = True) -> int:
-    """Tokens the next request will hold: the server's own count at the last reply, plus what was added since."""
+    """Tokens the next request will hold: the server's own count at the last reply, plus what was added since. A count
+    made while thinking was not sent back (no SENT mark: send_thinking was off) misses the earlier thinking that the
+    next request carries, so that is added."""
     for i in range(len(messages) - 1, -1, -1):
         used = getattr(messages[i], "usage_metadata", None)
         if isinstance(messages[i], AIMessage) and used and used.get("input_tokens"):
-            return used["input_tokens"] + (used.get("output_tokens") or 0) + sum(_size(m, thinking) for m in messages[i + 1:])
+            unsent = (sum(tokens(t) for t in map(sent_thinking, messages[:i]) if t)
+                      if thinking and SENT not in messages[i].response_metadata else 0)
+            return (used["input_tokens"] + (used.get("output_tokens") or 0) + unsent
+                    + sum(_size(m, thinking) for m in messages[i + 1:]))
     return sum(_size(m, thinking) for m in messages)
 
 
@@ -206,7 +228,10 @@ async def compact(messages: list[AnyMessage], model, cfg: Config, session_id: st
         asked = [m for m in replaced if isinstance(m, HumanMessage) and not m.additional_kwargs]
         if asked:
             text += "\n\nThe engineer's latest request, word for word:\n" + _text(asked[-1].content)[:REQUEST_CHARS]
-    head = HumanMessage(text, additional_kwargs={SUMMARY: True, **({FILES: files} if files else {})})
+    # The summary replaces the latest request: keep its text, so that /retry can ask it again.
+    replaced_request = None if any(is_request(m) for m in kept) else latest_request(replaced)
+    head = HumanMessage(text, additional_kwargs={SUMMARY: True, **({FILES: files} if files else {}),
+                                                 **({REQUEST: replaced_request} if replaced_request else {})})
     attached = reattachment(reattach, replaced, kept)
     new = [head, *([attached] if attached else [])]
     # The token counts stored on the kept replies describe requests that no longer exist.
@@ -217,17 +242,27 @@ async def compact(messages: list[AnyMessage], model, cfg: Config, session_id: st
 
 
 class Compaction(AgentMiddleware):
-    """Before a model call that would get too close to the context size, compact first."""
+    """Before a model call that would get too close to the context size, compact first. When that fails, it is not
+    tried again before every step: only after RETRY_AFTER more messages, in the next run, or when the next request
+    would not fit at all."""
 
     def __init__(self, cfg: Config, model, session_id: str, reattach: tuple = ()) -> None:
         super().__init__()
         self.cfg, self.model, self.session_id, self.reattach = cfg, model, session_id, reattach
+        self._failed_at: int | None = None         # how many messages there were when the last attempt failed
+
+    async def abefore_agent(self, state, runtime):
+        self._failed_at = None                     # a new run tries again
+        return None
 
     async def abefore_model(self, state, runtime):
         messages = state["messages"]
         thinking = self.cfg.send_thinking == "all"
         size, most = estimate(messages, thinking), self.cfg.context_tokens
-        if size < most * self.cfg.compact_at and size + self.cfg.max_tokens < most:
+        fits = size + self.cfg.max_tokens < most
+        if size < most * self.cfg.compact_at and fits:
+            return None
+        if fits and self._failed_at is not None and len(messages) < self._failed_at + RETRY_AFTER:
             return None
         write = get_stream_writer()
         trimmed = trim_thinking(messages, int(most * TRIM_TO)) if thinking else None
@@ -240,6 +275,7 @@ class Compaction(AgentMiddleware):
         try:
             done = await compact(messages, self.model, self.cfg, self.session_id, self.reattach)
         except RuntimeError as problem:
+            self._failed_at = len(messages)
             write({"type": "compaction", "error": str(problem)})
             return None
         if done is None:

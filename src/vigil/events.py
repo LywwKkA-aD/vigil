@@ -103,14 +103,15 @@ async def _compactable(agent, config: dict, context_tokens: int | None) -> bool 
 
 
 async def stream_events(agent, input: Any, config: dict, *, base_url: str = "", timeout: float = 1800,
-                        context_tokens: int | None = None) -> AsyncIterator[dict]:
-    """`context_tokens`: the configured context, to tell whether /compact can help when a request does not fit."""
+                        context_tokens: int | None = None, earlier: tuple[str, ...] = ()) -> AsyncIterator[dict]:
+    """`context_tokens`: the configured context, to tell whether /compact can help when a request does not fit.
+    `earlier`: ids of the replies the model wrote in this run before it was stopped, when it now continues."""
     reason = "answer"
     call_started = time.monotonic()        # when the current model call was sent
     first_token: float | None = None       # when its first piece arrived
     text_streamed = False
     stopped = False                        # the run ended on a notice (cut off, step limit, broken calls), not an answer
-    replies: set[str] = set()              # ids of the replies the model wrote in this run
+    replies: set[str] = set(earlier)       # ids of the replies the model wrote in this run
     try:
         async for mode, payload in agent.astream(input, config, stream_mode=["messages", "updates", "custom"]):
             if mode == "messages":
