@@ -48,3 +48,17 @@ async def test_a_call_written_inside_the_thinking_is_not_shown_back_inside_the_t
     _, _, out, srv = await start(mock_server, tmp_path, script, check_ran_code=False)
     sent = assistants(srv.requests[1])[0]
     assert sent["reasoning_content"] == "I will list the files." and sent["tool_calls"][0]["function"]["name"] == "ls"
+
+
+async def test_each_request_reports_how_much_thinking_it_carried(mock_server, tmp_path):
+    from tests.test_session import collect, config
+    from vigil.session import Session
+    script = [thinking(call("ls", path="/"), "a" * 300), thinking(call("ls", path="/"), "b" * 600), {"content": "done"}]
+    srv = await mock_server(script)
+    async with Session.open(config(tmp_path, srv.url, check_ran_code=False)) as s:
+        events = await collect(s.send("go"))
+    sent = [e["thinking_sent"] for e in events if e["type"] == "usage"]
+    assert sent == [0, 100, 300]                                    # an estimate: about three characters a token
+    srv = await mock_server(list(script))
+    async with Session.open(config(tmp_path, srv.url, check_ran_code=False, send_thinking="off")) as s:
+        assert [e["thinking_sent"] for e in await collect(s.send("go")) if e["type"] == "usage"] == [None] * 3

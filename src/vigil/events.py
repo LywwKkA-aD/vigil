@@ -2,7 +2,9 @@
 
 Event types: thinking_delta, text_delta {text}; tool_call {id, name, args[, error]}; tool_result {id, name, text, ok};
 approval_request {id, name, args}; requirements {items}; check {kind, unmet}; usage {prompt_tokens,
-completion_tokens, tok_per_s, first_token_s}; notice {text} (the run stopped short of an answer); error {text};
+completion_tokens, cached_tokens, thinking_sent, tok_per_s, first_token_s} (thinking_sent: estimated tokens of earlier
+thinking the request carried; None when thinking is not sent back); notice {text} (the run stopped short of an
+answer); error {text};
 thinking_trim {before, after, replies} (old thinking dropped near the context limit);
 answer {text} (the final reply as it stands at the end of the run; streamed text is only a preview of it);
 done {reason: answer | stopped | approval | error | cancelled}.
@@ -13,6 +15,7 @@ from typing import Any, AsyncIterator
 import openai
 
 from vigil.answer import final_answer
+from vigil.compact import SENT
 from vigil.model import silent
 from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 
@@ -104,6 +107,7 @@ async def stream_events(agent, input: Any, config: dict, *, base_url: str = "", 
                                 seconds = now - first_token if first_token is not None else 0.0
                                 yield {"type": "usage", "prompt_tokens": used.get("input_tokens"), "completion_tokens": out,
                                        "cached_tokens": (used.get("input_token_details") or {}).get("cache_read"),
+                                       "thinking_sent": msg.response_metadata.get(SENT),
                                        "tok_per_s": round(out / seconds, 1) if out and seconds > 0 else None,
                                        "first_token_s": round(first_token - call_started, 2) if first_token is not None else None}
                             for c in msg.tool_calls:

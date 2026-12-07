@@ -11,7 +11,7 @@ import os
 import re
 from pathlib import Path
 
-from langchain.agents.middleware import AgentMiddleware
+from langchain.agents.middleware import AgentMiddleware, ModelResponse
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, RemoveMessage, SystemMessage, ToolMessage
 from langgraph.config import get_config, get_stream_writer
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
@@ -20,6 +20,7 @@ from vigil.config import Config
 from vigil.thinking import sent_thinking
 
 SUMMARY = "vigil_summary"
+SENT = "vigil_thinking_sent"           # on a reply: tokens of earlier thinking its request carried
 SIDE = {"tags": ["nostream"]}          # the summary request is not part of the answer stream
 KEEP = 0.2                             # share of the context that the recent messages may keep
 RESULT_CHARS = 2000                    # how much of one tool result the summariser sees
@@ -49,15 +50,19 @@ def _text(content) -> str:
     return str(content)
 
 
+def tokens(text: str) -> int:
+    """A cautious estimate of the tokens in a text. Prose is about 3.5 characters per token. Digits and line breaks
+    are close to one token each: `seq 1 2500` (11 K characters) was 10 K tokens on the real model, and a count by
+    length alone made compaction miss it."""
+    dense = sum(1 for c in text if c.isdigit() or c == "\n")
+    return (len(text) - dense) // 3 + (dense * 9) // 10
+
+
 def _size(message: AnyMessage, thinking: bool = True) -> int:
     """A cautious estimate of a message's size in tokens (the real count is only known for whole requests).
     `thinking`: the thinking of earlier replies is sent back with them (send_thinking = all), so it counts."""
     calls = json.dumps(getattr(message, "tool_calls", None) or "", ensure_ascii=False) if isinstance(message, AIMessage) else ""
-    text = _text(message.content) + calls + ((sent_thinking(message) or "") if thinking else "")
-    # Prose is about 3.5 characters per token. Digits and line breaks are close to one token each: `seq 1 2500`
-    # (11 K characters) was 10 K tokens on the real model, and a count by length alone made compaction miss it.
-    dense = sum(1 for c in text if c.isdigit() or c == "\n")
-    return (len(text) - dense) // 3 + (dense * 9) // 10 + 4
+    return tokens(_text(message.content) + calls + ((sent_thinking(message) or "") if thinking else "")) + 4
 
 
 def estimate(messages: list[AnyMessage], thinking: bool = True) -> int:
@@ -208,3 +213,16 @@ class Compaction(AgentMiddleware):
         update, info = done
         write(info)
         return {"messages": update}
+
+
+class ThinkingSent(AgentMiddleware):
+    """Notes on each reply how much earlier thinking its request carried (an estimate, in tokens), so that the cost of
+    sending thinking back can be measured; the usage event reports it."""
+
+    async def awrap_model_call(self, request, handler):
+        carried = sum(tokens(t) for t in map(sent_thinking, request.messages) if t)
+        response = await handler(request)
+        for m in response.result if isinstance(response, ModelResponse) else [response]:
+            if isinstance(m, AIMessage):
+                m.response_metadata[SENT] = carried
+        return response
