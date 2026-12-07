@@ -609,3 +609,33 @@ def test_a_note_of_several_lines_given_with_a_refusal_stays_under_its_step():
                    "text": "User rejected the tool call for `run_host` with reason: not this one\nuse the dev cluster"})
     lines = out.getvalue().splitlines()
     assert lines[1:] == ["  │ not approved: not this one", "  │ use the dev cluster"], lines
+
+
+# ---- the event stream: each message of the conversation shown once
+
+
+async def run_events(agent, text, thread):
+    from langchain_core.messages import HumanMessage
+    from vigil.events import stream_events
+    return [e async for e in stream_events(agent, {"messages": [HumanMessage(text)]}, thread)]
+
+
+@pty_only
+async def test_a_reply_with_one_broken_call_beside_a_good_one_does_not_show_the_session_again(mock_server, tmp_path):
+    """LangChain answers the broken call by rewriting the whole history in the next model step; the screen must not
+    show the earlier messages of the session a second time."""
+    from langgraph.checkpoint.memory import InMemorySaver
+    from vigil.agent import build_agent
+    mixed = {"content": "Checking both.", "tool_calls": [
+        {"id": "good", "name": "run", "arguments": json.dumps({"command": "echo fine"})},
+        {"id": "bad", "name": "run", "arguments": '{"command": "echo broken'}]}
+    srv = await mock_server([{"content": "Earlier answer about the cluster."}, mixed, {"content": "All done."}])
+    agent = build_agent(Config.load(None, workspace=tmp_path, base_url=srv.url), InMemorySaver())
+    thread = {"configurable": {"thread_id": "t"}}
+    await run_events(agent, "first", thread)
+    events = await run_events(agent, "second", thread)
+    shown = "".join(e.get("text", "") for e in events if e["type"] == "text_delta")
+    assert shown == "Checking both.All done.", events
+    assert [e["type"] for e in events].count("usage") == 2, events
+    calls = [e["id"] for e in events if e["type"] == "tool_call"]
+    assert len(calls) == 2 and sorted(e["id"] for e in events if e["type"] == "tool_result") == sorted(calls), events

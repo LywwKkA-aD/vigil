@@ -20,7 +20,8 @@ import openai
 from vigil.answer import final_answer
 from vigil.compact import SENT
 from vigil.model import silent
-from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, RemoveMessage, ToolMessage
+from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
 UNREACHABLE = "model server is not reachable at {url}; check that it is running"
 
@@ -31,6 +32,16 @@ def _text(content: Any) -> str:
     if isinstance(content, list):
         return "".join(b if isinstance(b, str) else str(b.get("text", "")) for b in content if isinstance(b, (str, dict)))
     return str(content)
+
+
+def _new_after_repair(messages: list, node: str, waiting: set) -> list:
+    """The new messages of an update that replaces the whole history: LangChain does so in the model step when an
+    earlier reply had a broken call, to answer it. New are the answers to calls shown in this run and, from the model,
+    the reply at the end; the rest was shown before."""
+    tail = len(messages)
+    while node == "model" and tail > 1 and isinstance(messages[tail - 1], AIMessage):
+        tail -= 1
+    return [m for m in messages[1:tail] if isinstance(m, ToolMessage) and m.tool_call_id in waiting] + messages[tail:]
 
 
 def error_text(exc: BaseException, base_url: str, timeout: float = 1800) -> str:
@@ -59,6 +70,7 @@ async def stream_events(agent, input: Any, config: dict, *, base_url: str = "", 
     text_streamed = False
     stopped = False                        # the run ended on a notice (cut off, step limit, broken calls), not an answer
     replies: set[str] = set()              # ids of the replies the model wrote in this run
+    waiting: set[str] = set()              # ids of the calls shown in this run that have no result yet
     try:
         async for mode, payload in agent.astream(input, config, stream_mode=["messages", "updates", "custom"]):
             if mode == "messages":
@@ -92,6 +104,9 @@ async def stream_events(agent, input: Any, config: dict, *, base_url: str = "", 
                     if node.endswith(".before_agent") or node.startswith("Compaction."):   # these only rewrite the stored history
                         continue
                     messages = update.get("messages") if isinstance(update, dict) else None
+                    repaired = bool(messages) and isinstance(messages[0], RemoveMessage) and messages[0].id == REMOVE_ALL_MESSAGES
+                    if repaired:
+                        messages = _new_after_repair(messages, node, waiting)
                     for msg in messages if isinstance(messages, list) else []:
                         if isinstance(msg, AIMessage):
                             now = time.monotonic()
@@ -117,15 +132,18 @@ async def stream_events(agent, input: Any, config: dict, *, base_url: str = "", 
                                        "thinking_sent": msg.response_metadata.get(SENT),
                                        "tok_per_s": round(out / seconds, 1) if out and seconds > 0 else None,
                                        "first_token_s": round(first_token - call_started, 2) if first_token is not None else None}
+                            waiting.update(c["id"] for c in [*msg.tool_calls, *msg.invalid_tool_calls])
                             for c in msg.tool_calls:
                                 yield {"type": "tool_call", "id": c["id"], "name": c["name"], "args": c["args"]}
                             for c in msg.invalid_tool_calls:
                                 yield {"type": "tool_call", "id": c["id"], "name": c["name"] or "unknown", "args": c["args"], "error": c["error"]}
                             call_started, first_token, text_streamed = now, None, False
                         elif isinstance(msg, ToolMessage):
+                            waiting.discard(msg.tool_call_id)
                             yield {"type": "tool_result", "id": msg.tool_call_id, "name": msg.name or "", "text": _text(msg.content),
                                    "ok": msg.status != "error"}
-                            call_started, first_token, text_streamed = time.monotonic(), None, False
+                            if not repaired:          # an answer to a broken call comes with the reply it preceded
+                                call_started, first_token, text_streamed = time.monotonic(), None, False
         if reason == "answer":
             answer = final_answer((await agent.aget_state(config)).values.get("messages", []), replies)
             if answer is not None and _text(answer.content):
