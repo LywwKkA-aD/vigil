@@ -599,3 +599,13 @@ def test_the_status_bar_is_never_wider_than_the_terminal(workspace):
     for width in (40, 80, 120):
         shown = "".join(text for _, text in toolbar(status, look(), width, workspace))
         assert cell_len(shown) <= width and "131K" in shown
+
+
+def test_a_note_of_several_lines_given_with_a_refusal_stays_under_its_step():
+    out = io.StringIO()
+    renderer = Renderer(Console(file=out, width=100), refresh_s=0)
+    renderer.feed({"type": "tool_call", "id": "1", "name": "run_host", "args": {"command": "kubectl delete ns staging"}})
+    renderer.feed({"type": "tool_result", "id": "1", "name": "run_host", "ok": False,
+                   "text": "User rejected the tool call for `run_host` with reason: not this one\nuse the dev cluster"})
+    lines = out.getvalue().splitlines()
+    assert lines[1:] == ["  │ not approved: not this one", "  │ use the dev cluster"], lines

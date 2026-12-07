@@ -373,7 +373,8 @@ class Renderer:
             self._print(self._under(f"{len(str(args.get('content', '')).splitlines())} lines", self.look.dim))
         elif _DECLINED.match(text):
             reason = _DECLINED.match(text)[1].strip()
-            self._print(self._under("not approved" if reason == REJECTED else "not approved: " + reason, self.look.warn))
+            for line in ("not approved" if reason == REJECTED else "not approved: " + reason).splitlines():
+                self._print(self._under(line, self.look.warn))
         elif name in ("run", "run_host") or not ok:
             body = _EXIT.sub("", text) if code else text
             shown = [] if body.strip() == "(no output)" else body.strip("\n").splitlines()
