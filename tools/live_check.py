@@ -1,0 +1,143 @@
+"""A walk through the terminal program against the REAL model server (not part of the test suite: it needs the model).
+
+    uv run python tools/live_check.py [--base-url URL] [--pictures DIR]
+
+It plays a short working session in a pseudo-terminal the way a person would: a request that needs tools, a cancel in
+the middle of an answer, an approval, /compact, leaving and continuing. Every step prints PASS or FAIL with the time it
+took; with --pictures the screen at each step is saved as SVG."""
+import argparse
+import asyncio
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tools"))
+from tests.ptyterm import PtyTerminal            # noqa: E402
+from screenshots import picture                  # noqa: E402
+
+RESULTS: list[tuple[str, bool, float, str]] = []
+
+
+async def step(name: str, action, pictures: Path | None, term: PtyTerminal) -> bool:
+    started = time.monotonic()
+    try:
+        note = await action() or ""
+        ok = True
+    except AssertionError as problem:
+        ok, note = False, str(problem).splitlines()[0][:200]
+    took = time.monotonic() - started
+    RESULTS.append((name, ok, took, note))
+    print(f"{'PASS' if ok else 'FAIL'}  {took:6.1f} s  {name}  {note}", flush=True)
+    if pictures:
+        picture(term, "ember", f"vigil · live · {name}", pictures / f"live-{len(RESULTS):02d}-{name.replace(' ', '-')}.svg")
+    return ok
+
+
+async def main(base_url: str, pictures: Path | None) -> int:
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp) / "work"
+        ws.mkdir()
+        subprocess.run(["git", "init", "-q", str(ws)], check=True)
+        env = {**os.environ, "VIGIL_STATE_DIR": str(Path(tmp) / "state"), "XDG_CONFIG_HOME": str(Path(tmp) / "config"),
+               "TERM": "xterm-256color", "COLORTERM": "truecolor"}
+        env.pop("NO_COLOR", None)
+        argv = [sys.executable, "-m", "vigil", "--workspace", str(ws), "--set", f"base_url={base_url}"]
+        term = PtyTerminal(argv, env, str(ws), columns=110, rows=45)
+
+        async def start():
+            await term.wait_for("/help for commands", 30)
+            await term.wait_for("0K/131K", 30)
+
+        async def tools():
+            term.send("Create hello.py that prints the SHA-256 hex digest of its first argument, run it on abc, "
+                      "and tell me the digest.\r")
+            await term.wait_for("ba7816bf8f01cfea", 300)
+            await term.wait_for("tok/s", 60)
+            assert (ws / "hello.py").exists(), "hello.py was not created in the workspace"
+
+        async def cancel():
+            term.send("Write a detailed 3000-word essay about the history of TCP congestion control.\r")
+            await term.wait_for("thinking", 60)
+            await asyncio.sleep(4)
+            term.send("\x1b")
+            await term.wait_for("cancelled", 10)
+
+        async def after_cancel():
+            term.send("Reply with exactly one word: pong\r")
+            started = time.monotonic()
+            deadline = started + 180
+            while time.monotonic() < deadline:
+                tail = term.text().split("Reply with exactly one word: pong")[-1]
+                if "pong" in tail.lower() and "tok/s" in term.text():
+                    return f"answer {time.monotonic() - started:.1f} s after the cancel"
+                await asyncio.sleep(0.2)
+            raise AssertionError("no answer within 180 s after a cancel: the server probably kept generating")
+
+        async def approval():
+            term.send("Use the run_host tool to run exactly this command: echo approved-$((40+2))   Then tell me its output.\r")
+            await term.wait_for("y = yes", 180)
+            assert "OUTSIDE the sandbox" in term.text()
+            term.send("y\r")
+            await term.wait_for("approved-42", 120)
+
+        async def compact():
+            term.send("/compact\r")
+            deadline = time.monotonic() + 300
+            while time.monotonic() < deadline:
+                text = term.text()
+                for sign in ("context compacted", "nothing to compact", "not compacted"):
+                    if sign in text:
+                        assert sign != "not compacted", "the summary failed"
+                        return sign
+                await asyncio.sleep(0.3)
+            raise AssertionError("/compact did not finish in 300 s")
+
+        async def leave():
+            term.send("\x04")
+            assert await term.wait_exit(30) == 0
+
+        try:
+            for name, action in (("start", start), ("request with tools", tools), ("cancel", cancel),
+                                 ("answer after cancel", after_cancel), ("approval", approval), ("compact", compact),
+                                 ("leave", leave)):
+                if not await step(name, action, pictures, term) and name in ("start", "leave"):
+                    break
+        finally:
+            term.close()
+
+        term = PtyTerminal([*argv, "-c"], env, str(ws), columns=110, rows=45)
+
+        async def resume():
+            await term.wait_for("continuing session", 30)
+            term.send("What was the digest you computed earlier? Answer with the first 8 hex characters only.\r")
+            deadline = time.monotonic() + 180
+            while time.monotonic() < deadline:
+                if "ba7816bf" in term.text().split("first 8 hex characters only.")[-1]:
+                    return
+                await asyncio.sleep(0.3)
+            raise AssertionError("the continued session did not know the earlier result")
+
+        try:
+            await step("continue the session", resume, pictures, term)
+            term.send("\x04")
+            await term.wait_exit(30)
+        finally:
+            term.close()
+    failed = [name for name, ok, _, _ in RESULTS if not ok]
+    print("\n" + ("ALL PASSED" if not failed else "FAILED: " + ", ".join(failed)))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--base-url", default="http://127.0.0.1:8091/v1")
+    parser.add_argument("--pictures", type=Path)
+    args = parser.parse_args()
+    if args.pictures:
+        args.pictures.mkdir(parents=True, exist_ok=True)
+    sys.exit(asyncio.run(main(args.base_url, args.pictures)))
