@@ -18,6 +18,7 @@ from pathlib import Path
 from vigil.config import Config
 from vigil.frame import Frame
 from vigil.instructions import BOUNDARY, COMMENT, read_plain
+from vigil.skilltool import Reattach
 from vigil.trust import is_trusted
 from vigil.ui.sanitize import sanitize
 
@@ -255,8 +256,10 @@ def find(cfg: Config) -> Found:
 
 
 def add_to_frame(frame: Frame, found: Found) -> Frame:
-    """The frame with the catalogue as its next section and the skills it offers."""
+    """The frame with the catalogue as its next section, the skills it offers, and their bodies attached again after
+    a compaction."""
     section = found.section()
     if section is None:
         return frame
-    return replace(frame, sections=(*frame.sections, section), skills=found.skills)
+    return replace(frame, sections=(*frame.sections, section), skills=found.skills,
+                   reattach=(*frame.reattach, Reattach(found.skills)))

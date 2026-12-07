@@ -2,6 +2,7 @@
 result of the skill tool, in a note the engineer pinned to a request (/skill, --skill), or attached again after a
 compaction. All three are found from the messages themselves, so undo, retry, resume and compaction need no
 bookkeeping of their own: a body that is no longer in the conversation is not loaded."""
+from dataclasses import dataclass
 from typing import Annotated
 
 from langchain.tools import ToolRuntime
@@ -42,6 +43,27 @@ def loaded(messages: list[AnyMessage]) -> list[str]:
                 if str(name).startswith(PREFIX):
                     names.setdefault(str(name)[len(PREFIX):], None)
     return list(names)
+
+
+def placeholder(m: AnyMessage) -> str | None:
+    """What the summariser sees instead of a skill body (the saved full history keeps the body); None: not a body."""
+    if isinstance(m, ToolMessage) and m.name == TOOL and isinstance(m.artifact, dict) and m.artifact.get(TOOL):
+        return f"[skill {m.artifact[TOOL]} was loaded here; its text is left out]"
+    if isinstance(m, HumanMessage) and m.additional_kwargs.get(NOTE) == PINNED:
+        return f"[skill {', '.join(m.additional_kwargs.get(SKILLS) or [])} was attached here by the engineer; its text is left out]"
+    return None
+
+
+@dataclass(frozen=True)
+class Reattach:
+    """The frame's provider for compaction (see vigil.reattach): the bodies of skills loaded in the replaced part
+    and not present in the kept part, from the session's frozen catalogue."""
+    skills: tuple
+
+    def __call__(self, replaced: list[AnyMessage], kept: list[AnyMessage]) -> list[tuple[str, str]]:
+        by_name = {s.name: s for s in self.skills}
+        present = set(loaded(kept))
+        return [(PREFIX + name, by_name[name].body) for name in loaded(replaced) if name in by_name and name not in present]
 
 
 def make_skill_tool(skills: tuple) -> BaseTool:

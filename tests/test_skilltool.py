@@ -126,3 +126,80 @@ async def test_the_session_log_names_the_skills_of_the_catalogue(mock_server, tm
         assert [f.name for f in s.skills.skills] == ["verify-code"]
     [skill] = log_records(cfg, sid)[0]["skills"]
     assert skill["name"] == "verify-code" and skill["source"] == "own" and len(skill["sha256"]) == 64
+
+
+# ---- compaction
+
+def loaded_history(body_name="verify-code"):
+    """A conversation whose older part loaded a skill: request, the call, its result, a long reply, then a new request."""
+    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+    from vigil.skilltool import LOADED
+    return [HumanMessage("write a slug function"),
+            AIMessage("", tool_calls=[{"id": "s1", "name": "skill", "args": {"name": body_name}}]),
+            ToolMessage(f"{LOADED.format(name=body_name)}\n<skill name=\"{body_name}\">\n{BODY}\n</skill>",
+                        tool_call_id="s1", name="skill", artifact={"skill": body_name}),
+            AIMessage("a" * 6000), HumanMessage("next"), AIMessage("ok")]
+
+
+def frame_with(tmp_path, *names, body=BODY):
+    from vigil.frame import Frame
+    from vigil.skills import add_to_frame, find
+    for name in names:
+        write_skill(own_dir(), name, body=body)
+    return add_to_frame(Frame(), find(config(tmp_path, "http://127.0.0.1:9/v1")))
+
+
+async def test_a_skill_loaded_in_the_replaced_part_is_attached_again_once_after_the_summary(mock_server, tmp_path):
+    from vigil.compact import compact
+    from vigil.model import make_model
+    srv = await mock_server([{"content": "SUMMARY"}])
+    frame = frame_with(tmp_path, "verify-code")
+    cfg = config(tmp_path, srv.url, context_tokens=4000, max_tokens=400)
+    update, _ = await compact(loaded_history(), make_model(cfg), cfg, "t", reattach=frame.reattach)
+    attached = update[2]
+    assert attached.additional_kwargs["vigil_reattached"] == ["skill verify-code"]
+    assert "--- skill verify-code ---\n" + BODY in attached.content
+    assert [m.content for m in update[3:]] == ["next", "ok"]
+
+
+async def test_the_summariser_sees_a_placeholder_for_a_loaded_skill_and_the_history_file_keeps_the_body(mock_server, tmp_path):
+    from langchain_core.messages import HumanMessage
+    from vigil.checks import NOTE
+    from vigil.compact import compact
+    from vigil.model import make_model
+    from vigil.skilltool import PINNED, SKILLS
+    srv = await mock_server([{"content": "SUMMARY"}])
+    cfg = config(tmp_path, srv.url, context_tokens=4000, max_tokens=400)
+    history = loaded_history()
+    history.insert(1, HumanMessage(f"pinned\n<skill name=\"config-audit\">\nAUDIT STEPS\n</skill>",
+                                   additional_kwargs={NOTE: PINNED, SKILLS: ["config-audit"]}))
+    _, info = await compact(history, make_model(cfg), cfg, "t")
+    record = srv.requests[0]["messages"][1]["content"]
+    assert BODY not in record and "AUDIT STEPS" not in record
+    assert "TOOL RESULT (skill):\n[skill verify-code was loaded here; its text is left out]" in record
+    assert "VIGIL NOTE:\n[skill config-audit was attached here by the engineer; its text is left out]" in record
+    saved = cfg.state_dir / "artifacts" / "t" / "history" / info["file"].rsplit("/", 1)[1]
+    assert BODY in saved.read_text() and "AUDIT STEPS" in saved.read_text()
+
+
+async def test_after_a_compaction_a_reattached_skill_is_already_loaded_and_a_skill_too_long_to_reattach_is_not(mock_server, tmp_path):
+    big = "step\n" * 2000                       # 10,000 characters: more than a compaction attaches again
+    write_skill(own_dir(), "huge", body=big)
+    write_skill(own_dir(), "verify-code", body=BODY)
+    loud = "python3 -c \"print('x' * 4000)\""
+    srv = await mock_server([load("verify-code"), load("huge", id="s2"), call("run", command=loud),
+                             {**call("run", command=loud), "usage": {"prompt_tokens": 6500, "completion_tokens": 50}},
+                             {"content": "SUMMARY"},
+                             {"tool_calls": [{"id": "s3", "name": "skill", "arguments": json.dumps({"name": "verify-code"})},
+                                             {"id": "s4", "name": "skill", "arguments": json.dumps({"name": "huge"})}]},
+                             {"content": "done"}])
+    cfg = config(tmp_path, srv.url, context_tokens=8000, max_tokens=400, check_ran_code=False)
+    async with Session.open(cfg) as s:
+        events = await collect(s.send("go"))
+    assert [e["type"] for e in events].count("compaction") == 1 and len(srv.requests) == 7
+    last = tool_results(srv.requests[-1])
+    assert last[-2].startswith("Skill verify-code is already loaded")
+    assert last[-1].startswith("Skill huge loaded.") and big.strip() in last[-1]
+    contents = [m.get("content") or "" for m in srv.requests[-1]["messages"]]
+    attached = [c for c in contents if "--- skill verify-code ---" in c]
+    assert len(attached) == 1 and "huge" in attached[0].rsplit("\n", 1)[1]
