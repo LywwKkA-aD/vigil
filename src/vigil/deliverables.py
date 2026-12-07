@@ -12,7 +12,7 @@ import shlex
 from pathlib import Path
 
 from langchain.agents.middleware import AgentMiddleware, hook_config
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import HumanMessage, ToolMessage
 
 from vigil.checks import NOTE, _is_final, _notes, _run_messages, _text, steps_left
 from vigil.config import Config
@@ -146,6 +146,12 @@ async def broken(cfg: Config, paths: list[str]) -> dict[str, str]:
     return found
 
 
+def _rejected(run: list) -> bool:
+    """Whether the engineer rejected a call of this run at its approval."""
+    return any(isinstance(m, ToolMessage) and m.additional_kwargs.get("lc_source") == "hitl_interrupt_decision"
+               and (m.additional_kwargs.get("lc_data") or {}).get("decision") == "reject" for m in run)
+
+
 class DeliverableCheck(AgentMiddleware):
     def __init__(self, cfg: Config, limit: int) -> None:
         super().__init__()
@@ -160,7 +166,10 @@ class DeliverableCheck(AgentMiddleware):
             return None
         workspace = Path(self.cfg.workspace).resolve()
         requested = named(_text(run[0]))
-        missing = [p for p in requested if (real := _real(workspace, p)) is not None and not real.exists()]
+        # the engineer turned a call down in this run: a file that is missing may be their decision, and the run
+        # tool, which asks no one, must not be pointed at it
+        missing = [] if _rejected(run) else [
+            p for p in requested if (real := _real(workspace, p)) is not None and not real.exists()]
         bad = await broken(self.cfg, [*written(run, str(workspace)), *requested])
         if not missing and not bad:
             return None

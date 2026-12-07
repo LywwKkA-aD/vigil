@@ -138,3 +138,23 @@ async def test_looking_at_a_file_is_not_a_test_run_that_it_passed(mock_server, t
     results = [m for m in messages if isinstance(m, ToolMessage)]
     assert not any("passed your last test run" in m.content for m in results)
     assert not (tmp_path / "state" / "artifacts" / "s1" / "tested").exists()
+
+
+@needs_sandbox
+async def test_a_requested_file_whose_write_the_engineer_rejected_is_not_sent_back_as_missing(mock_server, tmp_path):
+    """The engineer said no to writing report.json; the check then told the model to create it, which the run tool
+    can do without asking anyone."""
+    from vigil.session import Session
+    srv = await mock_server([call("write_file", file_path="/report.json", content='{"hosts": []}'),
+                             {"content": "You declined the write; the result is: no hosts."},
+                             call("run", command="echo '{}' > report.json"), {"content": "Created report.json."}])
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    cfg = Config.load(None, workspace=ws, base_url=srv.url, state_dir=tmp_path / "state", ask_writes=True,
+                      check_ran_code=False)
+    async with Session.open(cfg) as session:
+        events = [e async for e in session.send("Audit the hosts and write the result to `report.json`.")]
+        waiting = [e["id"] for e in events if e["type"] == "approval_request"]
+        assert waiting
+        events = [e async for e in session.resume({i: {"type": "reject", "message": "no"} for i in waiting})]
+    assert sent_back(srv) == [] and not (ws / "report.json").exists()
