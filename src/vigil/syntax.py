@@ -36,7 +36,8 @@ try:
         import tomllib
         tomllib.loads(data.decode('utf-8'))
     elif yaml is not None and b'{{' not in data:
-        for _ in yaml.safe_load_all(data.decode('utf-8')):
+        # composed, not constructed: custom tags (CloudFormation's !Ref, GitLab's !reference) are valid YAML
+        for _ in yaml.compose_all(data.decode('utf-8'), Loader=yaml.SafeLoader):
             pass
 except errors as e:
     mark = getattr(e, 'problem_mark', None)

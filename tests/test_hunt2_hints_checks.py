@@ -94,3 +94,20 @@ async def test_a_request_about_what_a_program_outputs_keeps_the_whole_answer(moc
 def test_a_demand_on_another_program_or_a_question_is_not_a_demand_on_the_answer(request_text):
     from vigil.formatguard import demands
     assert demands(request_text) is None
+
+
+@needs_sandbox
+async def test_a_cloudformation_template_with_its_own_tags_is_not_reported_as_broken(tmp_path):
+    """safe_load does not know !Ref or !Sub and failed on every CloudFormation, SAM or GitLab CI file, telling the model
+    that a valid template does not parse."""
+    from vigil.syntax import syntax_note
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    template = ws / "stack.yaml"
+    template.write_text("Resources:\n  Bucket:\n    Type: AWS::S3::Bucket\n    Properties:\n"
+                        "      BucketName: !Sub '${AWS::StackName}-logs'\n  Policy:\n    Bucket: !Ref Bucket\n"
+                        "job:\n  script: !reference [.setup, script]\n")
+    cfg = Config.load(None, workspace=ws, state_dir=tmp_path / "state")
+    assert await syntax_note(cfg, template, str(template)) is None
+    template.write_text("a: [1, 2\nb: 3\n")
+    assert (await syntax_note(cfg, template, str(template))).startswith("Syntax check:")
