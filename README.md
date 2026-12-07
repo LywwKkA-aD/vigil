@@ -83,5 +83,5 @@ program in a pseudo-terminal.
 
 ## Licence and credits
 
-MIT, see `LICENSE`. Written by LywwKkA-aD together with Claude (Anthropic), which is named as co-author in the commits.
+MIT, see `LICENSE`. Contributors: see `CONTRIBUTORS.md`.
 The project is young: expect changes, and no CI runs here, so run the tests yourself before relying on a commit.
