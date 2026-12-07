@@ -1,0 +1,116 @@
+"""`vigil doctor`: is this machine ready? Every check reports, also after an earlier one failed."""
+import asyncio
+import os
+import shutil
+import socket
+import sys
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+import httpx
+
+from vigil.config import Config
+from vigil.events import UNREACHABLE
+from vigil.sandbox import SandboxShellBackend, sandbox_available
+
+
+@dataclass
+class Check:
+    name: str
+    ok: bool
+    detail: str
+    required: bool = True
+
+
+def _sandbox_checks() -> list[Check]:
+    names = ("sandbox has no network", "sandbox cannot write outside the workspace")
+    if not sandbox_available():
+        return [Check(name, False, "not checked: bwrap is missing") for name in names]
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    port = listener.getsockname()[1]
+    outside = Path.home() / f".vigil-doctor-{os.getpid()}"
+    try:
+        with tempfile.TemporaryDirectory(prefix="vigil-doctor-") as box:
+            backend = SandboxShellBackend(Path(box), timeout=20)
+            net = backend.execute(f"python3 -c \"import socket; socket.create_connection(('127.0.0.1', {port}), 2)\" 2>/dev/null; echo rc=$?")
+            backend.execute(f"touch {outside} 2>/dev/null; echo data > inside.txt")
+            wrote_inside = (Path(box) / "inside.txt").exists()
+    finally:
+        listener.close()
+    leaked = outside.exists()
+    if leaked:
+        outside.unlink()
+    no_net = "rc=0" not in net.output and "rc=" in net.output
+    return [Check(names[0], no_net, "a connection to this machine's own loopback was refused" if no_net
+                  else f"a command inside the sandbox reached the network: {net.output.strip()[:200]}"),
+            Check(names[1], wrote_inside and not leaked, "the home directory is not writable from inside" if wrote_inside and not leaked
+                  else "a command inside the sandbox wrote to the home directory" if leaked else "the sandbox could not write to its workspace")]
+
+
+def _state_check(cfg: Config) -> Check:
+    state = Path(cfg.state_dir)
+    try:
+        state.mkdir(parents=True, exist_ok=True)
+        os.chmod(state, 0o700)
+        with tempfile.NamedTemporaryFile(dir=state):
+            pass
+    except OSError as problem:
+        return Check("state directory", False, f"{state}: {problem}")
+    return Check("state directory", True, f"{state} (private)")
+
+
+def _workspace_check(cfg: Config) -> Check:
+    ws = Path(cfg.workspace)
+    if not ws.is_dir():
+        return Check("workspace", False, f"{ws} is not a directory")
+    if not os.access(ws, os.W_OK | os.X_OK):
+        return Check("workspace", False, f"{ws} is not writable")
+    return Check("workspace", True, str(ws))
+
+
+async def _endpoint_check(cfg: Config) -> Check:
+    try:
+        async with httpx.AsyncClient(timeout=5, trust_env=False) as client:
+            reply = await client.get(cfg.base_url.rstrip("/") + "/models")
+    except httpx.TransportError:
+        return Check("model endpoint", False, UNREACHABLE.format(url=cfg.base_url))
+    if reply.status_code != 200:
+        return Check("model endpoint", False, f"{cfg.base_url} answered HTTP {reply.status_code}")
+    try:
+        names = [str(m.get("id")) for m in reply.json().get("data", [])]
+    except (ValueError, AttributeError):
+        names = []
+    return Check("model endpoint", True, f"{cfg.base_url} serves: {', '.join(names) or 'no model list'}")
+
+
+def _tracing_check() -> Check:
+    on = [k for k in ("LANGSMITH_TRACING", "LANGCHAIN_TRACING_V2", "LANGSMITH_TRACING_V2")
+          if os.environ.get(k, "").lower() in ("true", "1", "yes")]
+    return Check("tracing off", not on, "nothing is sent to LangSmith" if not on else f"{', '.join(on)} is switched on in the environment")
+
+
+async def run_checks(cfg: Config) -> list[Check]:
+    version = ".".join(map(str, sys.version_info[:3]))
+    bwrap = shutil.which("bwrap")
+    rg = shutil.which("rg")
+    return [
+        Check("python", sys.version_info >= (3, 11), version),
+        Check("bwrap", bwrap is not None, bwrap or "not installed: install the bubblewrap package"),
+        *await asyncio.to_thread(_sandbox_checks),
+        Check("rg", rg is not None, rg or "not installed: file search uses a slower built-in; install the ripgrep package", required=False),
+        _state_check(cfg),
+        _workspace_check(cfg),
+        await _endpoint_check(cfg),
+        _tracing_check(),
+    ]
+
+
+def main(cfg: Config) -> int:
+    checks = asyncio.run(run_checks(cfg))
+    for check in checks:
+        mark = "ok  " if check.ok else "FAIL" if check.required else "warn"
+        print(f"{mark}  {check.name}: {check.detail}")
+    return 1 if any(not c.ok and c.required for c in checks) else 0
