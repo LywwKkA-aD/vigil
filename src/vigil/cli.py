@@ -37,6 +37,9 @@ def _parser() -> argparse.ArgumentParser:
     model = sub.add_parser("model", parents=[_common(True)], help="start or stop the model servers, or ask their status")
     model.add_argument("action", choices=["start", "stop", "status"])
     sub.add_parser("doctor", parents=[_common(True)], help="check that this machine is ready")
+    tools = sub.add_parser("tools", parents=[_common(True)], help="which command-line tools the sandbox has, and install the missing ones")
+    tools.add_argument("action", nargs="?", choices=["list", "install"], default="list")
+    tools.add_argument("--yes", action="store_true", help="install without asking")
     sub.add_parser("skills", parents=[_common(True)], help="list the skills a session here would offer, and why others not")
     docs = sub.add_parser("docs", help="the document index the lookup tool searches")
     docs_sub = docs.add_subparsers(dest="docs_command")
@@ -86,6 +89,8 @@ def main(argv: list[str] | None = None, stdin: str | None = None) -> int:
         return doctor_main(cfg)
     if args.command == "skills":
         return _skills(cfg)
+    if args.command == "tools":
+        return _tools(cfg, args.action, args.yes)
     if args.command == "docs":
         from vigil.index.commands import main as docs_main
         return docs_main(cfg, args)
@@ -96,6 +101,32 @@ def main(argv: list[str] | None = None, stdin: str | None = None) -> int:
             return 2
     from vigil.ui.app import main as terminal_main
     return terminal_main(cfg, session_id=args.resume, continue_last=args.continue_last)
+
+
+def _tools(cfg: Config, action: str, yes: bool) -> int:
+    from vigil import toolbox
+    try:
+        there, missing = asyncio.run(toolbox.survey(cfg, toolbox.TOOLS))
+    except (OSError, RuntimeError) as problem:
+        print(f"vigil: the sandbox could not be asked: {problem}", file=sys.stderr)
+        return 2
+    if action == "list":
+        gone = {tool.name for tool in missing}
+        for tool in toolbox.TOOLS:
+            print(f"{'missing' if tool.name in gone else 'there  '}  {tool.name:<13} {tool.use}")
+        if missing:
+            print(f"\n{len(missing)} missing. To install them: vigil tools install (runs: {toolbox.install_line(missing)})")
+        return 0
+    if not missing:
+        print("nothing to install: every tool is there")
+        return 0
+    if toolbox.brew() is None:
+        print(f"vigil: Homebrew is not installed. {toolbox.install_line(missing)[0].upper()}{toolbox.install_line(missing)[1:]}", file=sys.stderr)
+        return 2
+    print(f"This runs: {toolbox.install_line(missing)}")
+    if not yes and input("Install now? [y/N] ").strip().lower() not in ("y", "yes"):
+        return 1
+    return toolbox.install(missing)
 
 
 def _skills(cfg: Config) -> int:

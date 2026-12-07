@@ -11,16 +11,16 @@ from pathlib import Path
 
 from vigil.config import Config
 from vigil.sandbox import run_sandboxed, tool_dirs
+from vigil.toolbox import TOOLS
 
 HEADING = "Environment (checked in the sandbox when this session started)"
 PROBE_TIMEOUT = 5                     # seconds; the probe takes well under one
 MODULES = {"yaml": "PyYAML", "cryptography": "cryptography", "jinja2": "jinja2", "pytest": "pytest"}
 VERSIONED = ("awk", "sort", "grep", "jq", "git", "openssl")
 OPTIONAL = ("gawk", "sqlite3", "rg", "yq", "shellcheck", "kubectl", "docker", "terraform", "go", "node", "sshd")
-# named when they are there (for example from a tool directory, see Config.tool_dirs), never listed as missing
-EXTRA = ("helm", "kustomize", "kubeconform", "kube-linter", "actionlint", "hadolint", "yamllint", "shfmt", "gitleaks",
-         "trivy", "grype", "syft", "cosign", "semgrep", "bandit", "checkov", "opa", "conftest", "tofu", "ansible",
-         "ansible-lint", "cfssl", "step", "age", "xmllint", "mlr", "gron", "fd", "7z", "psql", "redis-cli", "aws")
+# named when they are there (for example from a tool directory, see Config.tool_dirs), never listed as missing:
+# the rest of the catalogue of vigil.toolbox
+EXTRA = tuple(tool.name for tool in TOOLS if tool.name not in OPTIONAL)
 
 PROBE = r"""
 first() { "$@" 2>&1 </dev/null | head -n 1; }
