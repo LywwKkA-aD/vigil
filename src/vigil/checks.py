@@ -1,0 +1,122 @@
+"""Checks that run before a final answer is accepted. Each is a separate middleware and can be switched off.
+
+RanCodeCheck      mechanical, no model: code was written or changed but nothing was run afterwards -> ask to run it.
+RequirementCheck  the explicit requirements of the request are listed at the start; a grader with a fresh context
+                  (request + list + answer only) marks each one; unmet ones go back to the model, at most twice.
+"""
+import json
+import re
+from typing import Any, NotRequired
+
+from langchain.agents.middleware import AgentMiddleware, AgentState, hook_config
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+
+NOTE = "vigil_note"                                # marks our own notes in the history
+SIDE = {"tags": ["nostream"]}                      # side requests are not part of the answer stream
+_RUNNABLE = {"python", "py", "python3", "bash", "sh", "shell", "zsh", "sql", "jq", "awk", "sed", "go", "js",
+             "javascript", "ts", "typescript", "ruby", "perl", "powershell", "ps1"}
+_FENCE = re.compile(r"^```([A-Za-z0-9_+-]*)", re.M)
+
+RUN_IT = ("Before this answer is accepted: code was written or changed and has not been run since. Run it now with "
+          "the run tool on your own test cases, including edge cases, fix what fails, then give the final answer again.")
+
+
+def _run_messages(messages: list) -> list:
+    """The messages of the current run: everything after the last real user message."""
+    for i in range(len(messages) - 1, -1, -1):
+        m = messages[i]
+        if isinstance(m, HumanMessage) and not m.additional_kwargs.get(NOTE):
+            return messages[i:]
+    return messages
+
+
+def _notes(run: list, kind: str) -> int:
+    return sum(1 for m in run if isinstance(m, HumanMessage) and m.additional_kwargs.get(NOTE) == kind)
+
+
+def _is_final(msg: Any) -> bool:
+    return isinstance(msg, AIMessage) and not msg.tool_calls and not msg.invalid_tool_calls and not msg.additional_kwargs.get("vigil_notice")
+
+
+def _text(msg: Any) -> str:
+    return msg.content if isinstance(msg.content, str) else json.dumps(msg.content)
+
+
+class RanCodeCheck(AgentMiddleware):
+    @hook_config(can_jump_to=["model"])
+    async def aafter_model(self, state, runtime):
+        run = _run_messages(state["messages"])
+        last = run[-1]
+        if not _is_final(last) or _notes(run, "ran_code"):
+            return None
+        calls = [c["name"] for m in run if isinstance(m, AIMessage) for c in m.tool_calls]
+        edits = [i for i, name in enumerate(calls) if name in ("write_file", "edit_file")]
+        runs = [i for i, name in enumerate(calls) if name in ("run", "run_host")]
+        code_in_answer = any(lang.lower() in _RUNNABLE for lang in _FENCE.findall(_text(last)))
+        stale_edit = bool(edits) and (not runs or runs[-1] < edits[-1])
+        if not stale_edit and not (code_in_answer and not runs):
+            return None
+        return {"messages": [HumanMessage(RUN_IT, additional_kwargs={NOTE: "ran_code"})], "jump_to": "model"}
+
+
+EXTRACT = """List the explicit requirements and prohibitions stated in the user's request: things the answer must do,
+must not do, formats it must follow, names it must use. Only what the request states; no general good practice.
+Reply with a JSON array of short strings and nothing else. If there are none, reply []."""
+
+GRADE = """You check an answer against a list of requirements. For each requirement decide whether the answer meets
+it, judging only from the answer text. Reply with a JSON array and nothing else, one object per requirement:
+{"item": <number>, "met": true or false, "evidence": "<a short quotation from the answer, or what is missing>"}"""
+
+
+def _json_array(text: str) -> list | None:
+    start, end = text.find("["), text.rfind("]")
+    if start < 0 or end <= start:
+        return None
+    try:
+        value = json.loads(text[start:end + 1])
+    except json.JSONDecodeError:
+        return None
+    return value if isinstance(value, list) else None
+
+
+class RequirementState(AgentState):
+    requirements: NotRequired[list[str]]
+
+
+class RequirementCheck(AgentMiddleware):
+    state_schema = RequirementState
+    max_rounds = 2
+
+    def __init__(self, model) -> None:
+        super().__init__()
+        self.model = model
+
+    async def abefore_agent(self, state, runtime):
+        request = _text(_run_messages(state["messages"])[0])
+        reply = await self.model.ainvoke([SystemMessage(EXTRACT), HumanMessage(request)], SIDE)
+        items = [str(x).strip() for x in (_json_array(_text(reply)) or []) if str(x).strip()][:12]
+        runtime.stream_writer({"type": "requirements", "items": items})
+        return {"requirements": items}
+
+    @hook_config(can_jump_to=["model"])
+    async def aafter_model(self, state, runtime):
+        items = state.get("requirements") or []
+        run = _run_messages(state["messages"])
+        last = run[-1]
+        if not items or not _is_final(last) or _notes(run, "requirements") >= self.max_rounds:
+            return None
+        listing = "\n".join(f"{i}. {item}" for i, item in enumerate(items, 1))
+        prompt = f"REQUEST:\n{_text(run[0])}\n\nREQUIREMENTS:\n{listing}\n\nANSWER:\n{_text(last)}"
+        reply = await self.model.ainvoke([SystemMessage(GRADE), HumanMessage(prompt)], SIDE)
+        verdicts = _json_array(_text(reply))
+        unmet = None
+        if verdicts is not None and all(isinstance(v, dict) for v in verdicts):
+            unmet = [(v.get("item"), v.get("evidence") or "") for v in verdicts
+                     if v.get("met") is False and isinstance(v.get("item"), int) and 1 <= v["item"] <= len(items)]
+        runtime.stream_writer({"type": "check", "total": len(items),
+                               "unmet": None if unmet is None else [items[i - 1] for i, _ in unmet]})
+        if not unmet:
+            return None
+        lines = "\n".join(f"- {items[i - 1]} (checker: {evidence})" for i, evidence in unmet)
+        note = f"Before this answer is accepted: it does not meet these requirements of the request.\n{lines}\nFix them and give the final answer again."
+        return {"messages": [HumanMessage(note, additional_kwargs={NOTE: "requirements"})], "jump_to": "model"}
