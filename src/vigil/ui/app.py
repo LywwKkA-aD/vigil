@@ -327,7 +327,7 @@ class App:
                 if not line:
                     continue
                 self.console.print()
-                self.console.print(Text.assemble(("› ", self.look.mark), (line.replace("\n", "\n  "), self.look.strong)))
+                self.console.print(Text.assemble(("› ", self.look.mark), (sanitize(line).replace("\n", "\n  "), self.look.strong)))
                 try:
                     command = parse(line)
                     if command is None:
