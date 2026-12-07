@@ -27,7 +27,7 @@ _DECLINED = re.compile(r"User rejected the tool call for `[^`]*` with reason: (.
 REJECTED = "The engineer did not approve this. Do not try it again unless asked; say what you would need instead."
 _EXIT = re.compile(r"\n?\[exit code (\d+)\]\s*$")
 _SUMMARY_KEY = {"run": "command", "run_host": "command", "read_file": "file_path", "write_file": "file_path",
-                "edit_file": "file_path", "ls": "path", "glob": "pattern", "grep": "pattern"}
+                "edit_file": "file_path", "ls": "path", "glob": "pattern", "grep": "pattern", "lookup": "query"}
 
 
 @dataclass

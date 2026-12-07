@@ -89,6 +89,44 @@ async def _endpoint_check(cfg: Config) -> Check:
     return Check("model endpoint", True, f"{cfg.base_url} serves: {', '.join(names) or 'no model list'}")
 
 
+def _embedding_check(cfg: Config) -> Check:
+    from vigil.index.embed import EmbedError, Embedder
+    try:
+        with Embedder(cfg.embed_url, cfg.embed_model, timeout=15) as embedder:
+            vector = embedder.embed_query("doctor")
+    except EmbedError as problem:
+        return Check("embedding endpoint", False, f"{problem}; lookup uses keyword search only", required=False)
+    return Check("embedding endpoint", True, f"{cfg.embed_url} answers ({len(vector)} numbers per vector)", required=False)
+
+
+def _index_check(cfg: Config) -> Check:
+    from vigil.index.lookup import index_path
+    from vigil.index.store import Index, IndexProblem
+    try:
+        index = Index.open_existing(index_path(cfg))
+    except IndexProblem as problem:
+        return Check("document index", False, str(problem), required=False)
+    if index is None:
+        return Check("document index", False, "no documents indexed yet: `vigil docs add <path>`", required=False)
+    try:
+        sources = index.sources()
+        documents, chunks, pending = (sum(getattr(s, f) for s in sources) for f in ("documents", "chunks", "pending"))
+        model = index.model
+    except Exception as problem:  # noqa: BLE001 - a damaged file is reported, not raised
+        return Check("document index", False, f"{index.path} cannot be read: {problem}", required=False)
+    finally:
+        index.close()
+    detail = f"{len(sources)} document sets, {documents:,} documents, {chunks:,} chunks"
+    if not chunks:
+        return Check("document index", False, f"{detail}: `vigil docs add <path>`", required=False)
+    if pending:
+        return Check("document index", False, f"{detail}; {pending:,} chunks without vectors: `vigil docs reindex`", required=False)
+    if model != cfg.embed_model:
+        return Check("document index", False, f"{detail}; vectors from {model}, embed_model is {cfg.embed_model}: "
+                     "`vigil docs reindex`", required=False)
+    return Check("document index", True, detail, required=False)
+
+
 def _tracing_check() -> Check:
     on = [k for k in ("LANGSMITH_TRACING", "LANGCHAIN_TRACING_V2", "LANGSMITH_TRACING_V2")
           if os.environ.get(k, "").lower() in ("true", "1", "yes")]
@@ -108,6 +146,8 @@ async def run_checks(cfg: Config) -> list[Check]:
         _workspace_check(cfg),
         await _endpoint_check(cfg),
         _tracing_check(),
+        await asyncio.to_thread(_embedding_check, cfg),
+        await asyncio.to_thread(_index_check, cfg),
     ]
 
 
