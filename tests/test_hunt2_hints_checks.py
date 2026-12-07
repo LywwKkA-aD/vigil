@@ -170,3 +170,16 @@ async def test_writing_a_report_is_not_code_that_must_be_run(mock_server, tmp_pa
     messages, srv = await ask(mock_server, tmp_path, script, "Summarise the scan into findings.md and hosts.csv.",
                               answer_checks=False)
     assert sent_back(srv) == [] and messages[-1].content == "The findings are in findings.md and hosts.csv."
+
+
+@needs_sandbox
+async def test_json_with_comments_by_convention_is_not_reported_as_broken(tmp_path):
+    """tsconfig.json and .vscode/settings.json allow comments (the deliverable check knows it); the syntax check
+    told the model they do not parse."""
+    from vigil.syntax import syntax_note
+    ws = tmp_path / "ws"
+    (ws / ".vscode").mkdir(parents=True)
+    cfg = Config.load(None, workspace=ws, state_dir=tmp_path / "state")
+    for name in ("tsconfig.json", ".vscode/settings.json"):
+        (ws / name).write_text('{\n  // strict mode\n  "strict": true\n}\n')
+        assert await syntax_note(cfg, ws / name, str(ws / name)) is None, name
