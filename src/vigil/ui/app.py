@@ -110,7 +110,7 @@ class App:
             decided = None
             while decided is None:
                 try:
-                    decided = approval.decide(await self._question.prompt_async(approval.QUESTION), request)
+                    decided = approval.decide(await self._question.prompt_async(approval.question()), request)
                 except (KeyboardInterrupt, EOFError):
                     decided = approval.decide("n", request)
             decision, allow = decided

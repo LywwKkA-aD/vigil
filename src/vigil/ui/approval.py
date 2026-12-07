@@ -13,6 +13,15 @@ from vigil.ui.theme import look as _look
 QUESTION = "  y = yes, n = no, a = always allow this exact command in this session, or type a note for the model: "
 
 
+def question() -> list[tuple[str, str]]:
+    """The same question with the keys picked out in the accent colour."""
+    pieces: list[tuple[str, str]] = []
+    for part in QUESTION.split(", "):
+        key, sep, rest = part.partition(" = ")
+        pieces += [("class:sign", key), ("class:dim", sep + rest + ", ")] if sep else [("class:dim", part)]
+    return pieces
+
+
 def _exact(console: Console, text: str, look: Look) -> None:
     """Show text the user is about to approve. If it holds characters a terminal would act on, show it escaped."""
     if sanitize(text) != text:
