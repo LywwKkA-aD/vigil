@@ -224,9 +224,9 @@ class App:
             self._input.raw_mode().__enter__()      # the mode vigil started with is put back when it ends
         except termios.error:
             pass
-        for prompt in prompts:
+        for prompt in prompts:          # erased where it is (after a Ctrl-Z it is drawn already), then drawn once
             if prompt.app.is_running:
-                prompt.app.renderer.reset()
+                prompt.app.renderer.erase()
                 prompt.app.invalidate()
 
     def _interrupt(self) -> None:

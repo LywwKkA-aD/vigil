@@ -57,7 +57,8 @@ async def test_ctrl_z_at_the_input_line_stops_vigil_as_a_job_and_fg_brings_it_ba
         term.send("\x1a")
         await term.wait_for("STOPPED-148")
         await term.wait_for("MODE icanon")             # the shell got the terminal in its normal mode
-        await input_line(term)                          # fg: the input line is drawn again
+        await input_line(term)                          # fg: the input line is drawn again, once
+        assert term.text().split("STOPPED-148")[-1].count("qwen4 · high") == 1, term.text()
         term.send("hello\r")
         await term.wait_for("answered", timeout=30)
         assert srv.requests[0]["messages"][-1]["content"] == "hello", srv.requests[0]["messages"][-1]
@@ -121,3 +122,27 @@ async def test_calls_left_at_a_stopped_question_are_not_shown_as_stopped_later(m
     await input_line(term)
     shown = term.text().split("› something else")[-1].split("─" * 20)[0]
     assert "■ cancelled" in shown and "run_host" not in shown and "stopped" not in shown, shown
+
+
+async def test_ctrl_z_at_an_approval_question_and_fg_asks_it_once_more(mock_server, tmp_path):
+    srv = await mock_server([call("run_host", command="echo hi > host.txt"), {"content": "written"}])
+    term = in_a_shell(tmp_path, srv.url)
+    try:
+        await input_line(term)
+        term.send("do it on the host\r")
+        await term.wait_for("y = yes")
+        term.send("\x1a")
+        await term.wait_for("STOPPED-148")
+        for _ in range(400):                            # fg: the question is drawn again
+            if "y = yes" in term.text().split("STOPPED-148")[-1]:
+                break
+            await asyncio.sleep(0.05)
+        term.send("\x1b[A")                            # a key that changes nothing: the screen is drawn after fg
+        await asyncio.sleep(0.5)
+        after_fg = term.text().split("STOPPED-148")[-1]
+        assert after_fg.count("y = yes") == 1, term.text()
+        term.send("y\r")
+        await term.wait_for("written", timeout=30)
+        assert (tmp_path / "ws" / "host.txt").exists()
+    finally:
+        term.close()
