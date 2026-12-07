@@ -237,3 +237,50 @@ async def test_a_failure_in_the_turn_of_an_approval_asked_again_at_start_does_no
     await term.wait_for("internal error", timeout=30)
     await input_line(term)
     assert term.process.poll() is None, term.text()
+
+
+# ---- signals while vigil ends
+
+SLOW_SSH = '''#!/usr/bin/env python3
+import pathlib, signal, socket, sys, time
+told = pathlib.Path(sys.argv[0]).with_name("told")
+signal.signal(signal.SIGTERM, lambda *_: told.write_text("TERM"))     # an ssh that takes its time to end
+args, socks = sys.argv[1:], []
+for i, a in enumerate(args):
+    if a == "-L":
+        s = socket.socket()
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind(("127.0.0.1", int(args[i + 1].split(":")[1])))
+        s.listen()
+        socks.append(s)
+pathlib.Path(sys.argv[0]).with_name("pid").write_text(str(__import__("os").getpid()))
+while True:
+    time.sleep(0.1)
+'''
+
+
+async def test_a_signal_while_vigil_ends_shows_no_traceback(launch, tmp_path):
+    """SIGTERM or SIGHUP while vigil is ending (here: waiting for its ssh tunnel to close) ended it with a Python
+    traceback on the terminal."""
+    from tests.test_remote import free_port
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "ssh").write_text(SLOW_SSH)
+    (fake / "ssh").chmod(0o755)
+    env = environment(tmp_path, PATH=f"{fake}:{os.environ['PATH']}")
+    term = launch(f"http://127.0.0.1:{free_port()}/v1", "--set", "remote=box",
+                  "--set", f"embed_url=http://127.0.0.1:{free_port()}/v1", env=env)
+    try:
+        await input_line(term, timeout=40)
+        term.send("/quit\r")
+        for _ in range(400):
+            if (fake / "told").exists():
+                break
+            await asyncio.sleep(0.05)
+        os.kill(term.process.pid, signal.SIGTERM)
+        await term.wait_exit(30)
+        assert "Traceback" not in term.raw, term.text()
+        assert termios.tcgetattr(term._master)[3] & termios.ICANON, "the program left its terminal in raw mode"
+    finally:
+        with contextlib.suppress(OSError, ValueError):
+            os.kill(int((fake / "pid").read_text()), signal.SIGKILL)

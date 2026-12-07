@@ -560,6 +560,8 @@ def main(cfg: Config, session_id: str | None = None, continue_last: bool = False
         return 2
     try:
         return asyncio.run(App(cfg, session_id, continue_last).run())
+    except asyncio.CancelledError:     # SIGTERM or SIGHUP again while vigil was ending: it ends now, without a word
+        return 0
     except ValueError as problem:
         print(f"vigil: {problem}", file=sys.stderr)
         return 2
