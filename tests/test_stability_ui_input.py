@@ -734,3 +734,36 @@ def test_every_question_goes_through_the_line_that_drops_keys_typed_before_it():
         ("app.py", "return _valid(await self._question.prompt_async(message, handle_sigint=False))"),
         ("app.py", "line = _valid(await prompt.prompt_async(handle_sigint=False)).strip()"),
     ]), calls
+
+
+async def test_a_lookup_runs_in_a_thread_that_does_not_hold_the_program_at_exit(tmp_path, monkeypatch):
+    """A lookup cancelled while the embedding server is silent goes on in its thread until the embed timeout. The
+    program's exit waits for the event loop's own worker threads, so the lookup must run in a daemon thread."""
+    import threading
+
+    import vigil.index.lookup as lookup
+    from vigil.config import Config
+
+    started, gate, seen = threading.Event(), threading.Event(), {}
+
+    def slow(cfg, query, k):
+        seen["daemon"] = threading.current_thread().daemon
+        started.set()
+        gate.wait(30)
+        return "late"
+
+    monkeypatch.setattr(lookup, "lookup_sync", slow)
+    tool = lookup.make_lookup(Config.load(None, workspace=tmp_path, data_dir=tmp_path / "data", embed_url=DOWN))
+    task = asyncio.ensure_future(tool.ainvoke({"query": "hostPath"}))
+    try:
+        for _ in range(400):
+            if started.is_set():
+                break
+            await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert seen == {"daemon": True}
+    finally:
+        gate.set()
+    assert await tool.ainvoke({"query": "hostPath"}) == "late"      # a lookup that finishes still gives its result
