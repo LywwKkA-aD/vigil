@@ -284,3 +284,18 @@ async def test_a_signal_while_vigil_ends_shows_no_traceback(launch, tmp_path):
     finally:
         with contextlib.suppress(OSError, ValueError):
             os.kill(int((fake / "pid").read_text()), signal.SIGKILL)
+
+
+async def test_compact_after_a_stopped_question_says_how_to_get_the_question_back(mock_server, launch):
+    srv = await mock_server([call("run_host", command="echo x > host.txt")])
+    term = launch(srv.url)
+    await input_line(term)
+    term.send("do it on the host\r")
+    await term.wait_for("y = yes")
+    term.send("\x1b")
+    await term.wait_for("/retry asks again")
+    await input_line(term)
+    term.send("/compact\r")
+    await term.wait_for("not compacted")
+    await input_line(term)
+    assert "/retry" in term.text().split("not compacted")[-1], term.text()     # the question is gone from the screen

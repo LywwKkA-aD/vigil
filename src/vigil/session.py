@@ -391,7 +391,7 @@ class Session:
     async def compact(self) -> dict | None:
         """Replace the older part of the conversation by a summary now. None: there is nothing to replace."""
         if await self.pending():
-            raise RuntimeError("an approval is waiting; answer it first")
+            raise RuntimeError("an approval is waiting; /retry asks it again (or send a new request, which drops it)")
         try:
             await self._tunnel.ensure()                 # as before a request: a dropped connection is opened again
         except RemoteError as problem:
