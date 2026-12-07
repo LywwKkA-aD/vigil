@@ -32,7 +32,7 @@ class Config:
     top_k: int = 20
     max_tokens: int = 16000
     context_tokens: int = 131072
-    run_limit: int = 40                    # model calls per user request
+    run_limit: int = 150                   # model calls per user request (long tasks need dozens of steps)
     run_timeout: int = 120                 # seconds per command
     request_timeout: int = 1800            # seconds the model server may stay silent before the request is given up
     sandbox_memory_mb: int = 8192          # memory limit per sandboxed command (0: none); needs a systemd user session

@@ -27,11 +27,32 @@ async def test_a_tool_call_on_the_last_step_is_not_run_and_the_model_is_asked_on
     assert not srv.requests[4].get("tools") and srv.requests[3].get("tools")
 
 
-async def test_the_model_is_told_when_three_quarters_of_the_steps_are_used(mock_server, tmp_path):
-    script = [call("run", command=f"echo {i}") for i in range(7)] + [{"content": "done"}]
-    _, _, out, srv = await start(mock_server, tmp_path, script, run_limit=8, check_ran_code=False)
-    assert "6 of 8" in last_user(srv.requests[6]) and "6 of 8" not in last_user(srv.requests[5])
-    assert out["messages"][-1].content == "done"
+@pytest.mark.parametrize("limit, notes", [
+    (60, {25: "checkpoint", 50: "checkpoint", 55: "near", 59: "last"}),
+    (30, {25: "near", 29: "last"}),                   # no checkpoint once the end is near
+    (20, {15: "near", 19: "last"}),
+])
+async def test_a_neutral_checkpoint_every_25_calls_and_a_note_when_5_are_left(mock_server, tmp_path, limit, notes):
+    script = [call("ls", path="/") for _ in range(limit - 1)] + [{"content": "done"}]
+    _, _, out, srv = await start(mock_server, tmp_path, script, run_limit=limit, check_ran_code=False)
+    assert out["messages"][-1].content == "done" and len(srv.requests) == limit
+    marks = {"checkpoint": "model calls used. Say in one line what the request still needs",
+             "near": "5 model calls are left", "last": "last step"}
+    for used, request in enumerate(srv.requests):
+        note = last_user(request)
+        seen = {kind for kind, mark in marks.items() if mark in note}
+        assert seen == ({notes[used]} if used in notes else set()), (used, note)
+    if limit == 60:
+        assert "[Step budget] 50 of 60 model calls used." in last_user(srv.requests[50])
+    stored = " ".join(str(m.content) for m in out["messages"])
+    assert "[Step budget]" not in stored                                  # the notes are not kept in the history
+
+
+def test_the_budget_notes_do_not_hurry_the_model():
+    from vigil.budget import CHECKPOINT, NEAR
+    for note in (CHECKPOINT, NEAR):
+        assert "hurry" not in note.lower() and "cleaner" not in note.lower() and "rewrite" not in CHECKPOINT.lower()
+    assert "Do not start rewriting anything that already passes" in NEAR
 
 
 async def test_file_tools_and_commands_see_the_same_tmp(mock_server, tmp_path):

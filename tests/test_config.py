@@ -9,7 +9,7 @@ def test_defaults_match_the_design(tmp_path):
     cfg = Config.load(None, workspace=tmp_path)
     assert cfg.base_url == "http://127.0.0.1:8091/v1"
     assert (cfg.reasoning_effort, cfg.temperature, cfg.top_p, cfg.top_k) == ("high", 0.6, 0.95, 20)
-    assert cfg.context_tokens == 131072 and cfg.run_limit == 40 and cfg.run_timeout == 120
+    assert cfg.context_tokens == 131072 and cfg.run_limit == 150 and cfg.run_timeout == 120
     assert cfg.engine == "strata" and cfg.ask_writes is False
     assert cfg.check_ran_code is True and cfg.check_requirements is False
     assert cfg.workspace == tmp_path
