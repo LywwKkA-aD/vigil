@@ -186,3 +186,31 @@ def test_the_list_of_written_files_names_only_the_30_most_recent():
     line = listing(paths)
     assert "(and 5 earlier ones): /f5.txt, " in line and line.endswith(", /f34.txt") and "/f4.txt" not in line
     assert listing([]) == ""
+
+
+async def test_a_second_compaction_still_lists_the_files_of_the_first(mock_server, tmp_path):
+    srv = await mock_server([{"content": SUMMARY}, {"content": "second summary"}])
+    first = [HumanMessage("make files"), *writes(("write_file", "/a.txt", True), ("write_file", "/b.txt", True)),
+             AIMessage("z" * 6000), HumanMessage("next"), AIMessage("ok")]
+    _, (update, _) = await compact_directly(srv, tmp_path, first)
+    later = [*update[1:], *writes(("edit_file", "/a.txt", True), ("write_file", "/c.txt", True)), AIMessage("y" * 6000),
+             HumanMessage("last"), AIMessage("fine")]
+    _, (update, _) = await compact_directly(srv, tmp_path, later)
+    assert "second summary" in update[1].content
+    assert "(listed by vigil, most recent last): /b.txt, /a.txt, /c.txt" in update[1].content
+    assert srv.requests[1]["messages"][1]["content"].count("/b.txt") >= 1        # the summariser saw the old list too
+
+
+async def test_files_written_by_the_real_tools_are_listed_and_a_denied_write_is_not(mock_server, tmp_path):
+    srv = await mock_server([call("write_file", file_path="/notes.md", content="n" * 6000),
+                             call("write_file", file_path="/.env", content="SECRET=1"),
+                             {"content": "written"}, {"content": "second answer"}, {"content": SUMMARY}, {"content": "after"}])
+    cfg = config(tmp_path, srv.url, context_tokens=4000, max_tokens=400, check_ran_code=False)
+    async with Session.open(cfg) as s:
+        await collect(s.send("write the notes"))
+        await collect(s.send("second request"))
+        assert await s.compact()
+        await collect(s.send("go on"))
+    head = srv.requests[5]["messages"][1]
+    assert head["role"] == "user" and set(head) == {"role", "content"}
+    assert head["content"].endswith("(listed by vigil, most recent last): /notes.md")

@@ -1,19 +1,28 @@
 """Which files the model wrote or edited, read from its own tool calls. After a compaction vigil lists them itself:
 a summary written by the model may leave a path out or get it wrong, and these are the files the work is in."""
-from langchain_core.messages import AIMessage, AnyMessage, ToolMessage
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, ToolMessage
 
 WRITERS = ("write_file", "edit_file")
+FILES = "vigil_files"                       # on a summary message: the paths it listed, for the next compaction
 MOST = 30                                   # paths named after a summary; older ones are in the saved full text
 
 
 def written(messages: list[AnyMessage], workspace: str) -> list[str]:
     """Paths of successful write_file and edit_file calls, each once, in the order of their last change. A real
-    workspace path is shown as the file tools show it (from "/")."""
+    workspace path is shown as the file tools show it (from "/"). An earlier summary adds the paths it listed."""
     root = str(workspace).rstrip("/")
     calls: dict[str, str] = {}              # call id -> path, for the calls of the latest assistant step
     paths: dict[str, None] = {}             # insertion order = order of the last change
+
+    def changed(path: str) -> None:
+        paths.pop(path, None)
+        paths[path] = None
+
     for m in messages:
-        if isinstance(m, AIMessage):
+        if isinstance(m, HumanMessage):
+            for path in m.additional_kwargs.get(FILES) or []:
+                changed(path)
+        elif isinstance(m, AIMessage):
             calls = {c["id"]: c["args"]["file_path"] for c in m.tool_calls
                      if c["name"] in WRITERS and isinstance(c.get("args"), dict)
                      and isinstance(c["args"].get("file_path"), str)}
@@ -21,8 +30,7 @@ def written(messages: list[AnyMessage], workspace: str) -> list[str]:
             path = calls[m.tool_call_id]
             if path == root or path.startswith(root + "/"):
                 path = "/" + path[len(root):].lstrip("/")
-            paths.pop(path, None)
-            paths[path] = None
+            changed(path)
     return list(paths)
 
 

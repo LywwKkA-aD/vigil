@@ -14,7 +14,7 @@ from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
 from vigil.checks import NOTE
 from vigil.config import Config
-from vigil.written import listing, written
+from vigil.written import FILES, listing, written
 
 SUMMARY = "vigil_summary"
 SIDE = {"tags": ["nostream"]}          # the summary request is not part of the answer stream
@@ -159,7 +159,7 @@ async def compact(messages: list[AnyMessage], model, cfg: Config, session_id: st
         asked = [m for m in replaced if isinstance(m, HumanMessage) and not m.additional_kwargs]
         if asked:
             text += "\n\nThe engineer's latest request, word for word:\n" + _text(asked[-1].content)[:REQUEST_CHARS]
-    head = HumanMessage(text, additional_kwargs={SUMMARY: True})
+    head = HumanMessage(text, additional_kwargs={SUMMARY: True, **({FILES: files} if files else {})})
     # The token counts stored on the kept replies describe requests that no longer exist.
     kept = [m.model_copy(update={"usage_metadata": None}) if isinstance(m, AIMessage) else m for m in kept]
     info = {"type": "compaction", "before": estimate(messages), "after": estimate([head, *kept]), "file": path,
