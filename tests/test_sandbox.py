@@ -71,3 +71,20 @@ def test_huge_output_is_capped(tmp_path):
 def test_quotes_and_shell_syntax_survive_the_wrapping(box):
     r = box.execute("""for i in 1 2; do echo "it's $i"; done | wc -l""")
     assert r.output.strip().splitlines()[0].strip() == "2"
+
+
+def test_git_directory_is_read_only_inside_the_sandbox(box, tmp_path):
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+    r = box.execute("cat .git/HEAD; rm -rf .git 2>&1; echo x > .git/HEAD 2>&1; echo rc=$?")
+    assert "refs/heads/main" in r.output and "rc=0" not in r.output
+    assert (tmp_path / ".git" / "HEAD").read_text() == "ref: refs/heads/main\n"
+
+
+def test_env_files_read_as_empty_inside_the_sandbox(box, tmp_path):
+    (tmp_path / ".env").write_text("DB_PASSWORD=hunter2\n")
+    (tmp_path / "svc").mkdir()
+    (tmp_path / "svc" / ".env.production").write_text("TOKEN=abc123\n")
+    r = box.execute("cat .env svc/.env.production; grep -r hunter2 . ; echo end")
+    assert "hunter2" not in r.output and "abc123" not in r.output and "end" in r.output
+    assert (tmp_path / ".env").read_text() == "DB_PASSWORD=hunter2\n"

@@ -1,0 +1,103 @@
+import json
+
+import pytest
+from langchain_core.messages import HumanMessage
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
+
+from vigil.agent import build_agent
+from vigil.config import Config
+from vigil.sandbox import sandbox_available
+
+pytestmark = pytest.mark.skipif(not sandbox_available(), reason="bwrap is not installed")
+
+
+def call(name, **args):
+    return {"tool_calls": [{"id": f"id-{name}-{len(json.dumps(args))}", "name": name, "arguments": json.dumps(args)}]}
+
+
+async def start(mock_server, tmp_path, script, session_allow=None, **cfg):
+    srv = await mock_server(script)
+    config = Config.load(None, workspace=tmp_path, base_url=srv.url, **cfg)
+    agent = build_agent(config, InMemorySaver(), session_allow=session_allow)
+    thread = {"configurable": {"thread_id": "t"}}
+    out = await agent.ainvoke({"messages": [HumanMessage("go")]}, thread)
+    return agent, thread, out, srv
+
+
+async def test_write_then_execute_then_answer(mock_server, tmp_path):
+    script = [call("write_file", file_path="/hello.py", content="print('hi from file')\n"),
+              call("run", command="python3 hello.py"), {"content": "done"}]
+    _, _, out, srv = await start(mock_server, tmp_path, script)
+    assert (tmp_path / "hello.py").read_text() == "print('hi from file')\n"
+    assert out["messages"][-1].content == "done"
+    tool_results = [m["content"] for m in srv.requests[2]["messages"] if m["role"] == "tool"]
+    assert "hi from file" in tool_results[-1] and "exit code 0" in tool_results[-1]
+
+
+async def test_history_is_append_only_and_tools_and_system_prompt_never_change(mock_server, tmp_path):
+    script = [call("ls", path="/"), call("run", command="echo one"), call("run", command="echo two"), {"content": "done"}]
+    _, _, _, srv = await start(mock_server, tmp_path, script)
+    reqs = srv.requests
+    assert len(reqs) == 4
+    for earlier, later in zip(reqs, reqs[1:]):
+        assert later["messages"][:len(earlier["messages"])] == earlier["messages"]
+        assert later["tools"] == earlier["tools"]
+    system = reqs[0]["messages"][0]
+    assert system["role"] == "system" and "2026" not in system["content"]
+    names = sorted(t["function"]["name"] for t in reqs[0]["tools"])
+    assert names == ["edit_file", "glob", "grep", "ls", "read_file", "run", "run_host", "write_file"]
+
+
+async def test_run_host_waits_for_approval_and_runs_after_it(mock_server, tmp_path):
+    script = [call("run_host", command="echo from-host > host.txt"), {"content": "done"}]
+    agent, thread, out, srv = await start(mock_server, tmp_path, script)
+    pending = out["__interrupt__"]
+    assert len(pending) == 1 and pending[0].value["name"] == "run_host"
+    assert pending[0].value["args"] == {"command": "echo from-host > host.txt"}
+    assert not (tmp_path / "host.txt").exists()
+    out = await agent.ainvoke(Command(resume={pending[0].id: {"type": "approve"}}), thread)
+    assert (tmp_path / "host.txt").read_text() == "from-host\n" and out["messages"][-1].content == "done"
+
+
+async def test_rejected_run_host_does_not_run_and_the_model_is_told(mock_server, tmp_path):
+    script = [call("run_host", command="echo x > host.txt"), {"content": "understood"}]
+    agent, thread, out, srv = await start(mock_server, tmp_path, script)
+    pending = out["__interrupt__"]
+    out = await agent.ainvoke(Command(resume={pending[0].id: {"type": "reject", "message": "not on this host"}}), thread)
+    assert not (tmp_path / "host.txt").exists() and out["messages"][-1].content == "understood"
+    assert "not on this host" in srv.requests[1]["messages"][-1]["content"]
+
+
+async def test_command_allowed_for_the_session_runs_without_asking(mock_server, tmp_path):
+    allow = {("echo ok > host.txt", str(tmp_path))}
+    script = [call("run_host", command="echo ok > host.txt"), call("run_host", command="echo other > other.txt"), {"content": "done"}]
+    _, _, out, _ = await start(mock_server, tmp_path, script, session_allow=allow)
+    assert (tmp_path / "host.txt").exists()
+    assert out["__interrupt__"][0].value["args"] == {"command": "echo other > other.txt"}
+
+
+async def test_file_writes_ask_when_ask_writes_is_on(mock_server, tmp_path):
+    _, _, out, _ = await start(mock_server, tmp_path, [call("write_file", file_path="/a.txt", content="x")], ask_writes=True)
+    assert out["__interrupt__"][0].value["name"] == "write_file" and not (tmp_path / "a.txt").exists()
+
+
+async def test_run_stops_at_the_model_call_limit(mock_server, tmp_path):
+    script = [call("run", command=f"echo {i}") for i in range(6)]
+    _, _, out, srv = await start(mock_server, tmp_path, script, run_limit=3)
+    assert len(srv.requests) == 3 and "limit" in out["messages"][-1].content.lower()
+
+
+async def test_env_file_cannot_be_read_by_file_tools_or_by_commands(mock_server, tmp_path):
+    (tmp_path / ".env").write_text("DB_PASSWORD=hunter2\n")
+    script = [call("read_file", file_path="/.env"), call("run", command="cat .env; echo end"), {"content": "done"}]
+    _, _, _, srv = await start(mock_server, tmp_path, script)
+    assert "hunter2" not in json.dumps(srv.requests)
+    results = [m["content"] for m in srv.requests[2]["messages"] if m["role"] == "tool"]
+    assert "denied" in results[0].lower() or "permission" in results[0].lower()
+
+
+async def test_tool_exception_goes_back_to_the_model_instead_of_crashing(mock_server, tmp_path):
+    script = [call("read_file", file_path="/no-such-file.txt"), call("run"), {"content": "done"}]
+    _, _, out, srv = await start(mock_server, tmp_path, script)
+    assert out["messages"][-1].content == "done" and len(srv.requests) == 3

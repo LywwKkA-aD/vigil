@@ -1,0 +1,53 @@
+"""Assembly of the agent: the framework's loop and middleware, plus our model client, repair and command tools."""
+from pathlib import Path
+
+import openai
+from deepagents.backends import FilesystemBackend
+from deepagents.middleware import FilesystemMiddleware, FilesystemPermission
+from langchain.agents import create_agent
+from langchain.agents.middleware import (HumanInTheLoopMiddleware, ModelCallLimitMiddleware, ModelRetryMiddleware,
+                                         ToolErrorMiddleware)
+
+from vigil.config import Config
+from vigil.hosttool import make_run, make_run_host
+from vigil.model import LocalChat, make_model
+from vigil.prompts import SYSTEM_PROMPT
+from vigil.repair import ToolCallRepair
+
+FILE_TOOLS = ["ls", "read_file", "write_file", "edit_file", "glob", "grep"]
+PROTECTED = ["/.git/**", "/.env*", "/**/.env*"]
+
+
+def _tool_error(exc: Exception, request) -> str:
+    """Every exception raised by a tool goes back to the model as an error result instead of ending the run."""
+    return f"`{request.tool_call['name']}` failed: {type(exc).__name__}: {exc}"
+
+
+def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
+                session_allow: set[tuple[str, str]] | None = None, extra_middleware: tuple = ()):
+    """`session_allow` holds (command, workspace) pairs the user allowed for this session; it is read at call time."""
+    workspace = Path(cfg.workspace)
+    allow = session_allow if session_allow is not None else set()
+
+    def needs_approval(request) -> bool:
+        return (request.tool_call["args"].get("command"), str(workspace)) not in allow
+
+    gated: dict = {"run_host": {"allowed_decisions": ["approve", "reject"], "when": needs_approval}}
+    if cfg.ask_writes:
+        gated["write_file"] = gated["edit_file"] = {"allowed_decisions": ["approve", "reject"]}
+
+    middleware = [
+        ToolCallRepair(),
+        FilesystemMiddleware(
+            backend=FilesystemBackend(root_dir=workspace, virtual_mode=True), tools=FILE_TOOLS,
+            permissions=[FilesystemPermission(operations=["read", "write"], paths=PROTECTED, mode="deny")],
+            tool_token_limit_before_evict=4000),
+        HumanInTheLoopMiddleware(gated, interrupt_mode="per_call"),
+        ModelCallLimitMiddleware(run_limit=cfg.run_limit, exit_behavior="end"),
+        ToolErrorMiddleware(_tool_error),
+        ModelRetryMiddleware(max_retries=2, retry_on=(openai.APIConnectionError,), on_failure="error"),
+        *extra_middleware,
+    ]
+    tools = [make_run(workspace, cfg.run_timeout), make_run_host(workspace, cfg.run_timeout)]
+    return create_agent(model or make_model(cfg), tools, system_prompt=SYSTEM_PROMPT, middleware=middleware,
+                        checkpointer=checkpointer)
