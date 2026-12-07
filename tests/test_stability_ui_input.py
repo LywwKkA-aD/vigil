@@ -733,7 +733,8 @@ def test_every_question_goes_through_the_line_that_drops_keys_typed_before_it():
     assert sorted(calls) == sorted([
         ("app.py", "return _valid(await self._question.prompt_async(message, handle_sigint=False))"),
         ("app.py", "line = _valid(await prompt.prompt_async(handle_sigint=False)).strip()"),
-    ]), calls
+        ("cli.py", 'return input(question).strip().lower() in ("y", "yes")'),      # `vigil tools install`: cli._confirmed
+    ]), calls                                                                       # drops typed-ahead keys itself
 
 
 async def test_a_lookup_runs_in_a_thread_that_does_not_hold_the_program_at_exit(tmp_path, monkeypatch):

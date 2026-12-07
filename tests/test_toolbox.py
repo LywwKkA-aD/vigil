@@ -73,3 +73,21 @@ async def test_vigil_tools_lists_them_and_install_runs_homebrew_for_the_missing_
     monkeypatch.setattr(toolbox, "brew", lambda: None)
     assert await asyncio.to_thread(main, ["tools", "install", "--yes", *common]) == 2
     assert "Homebrew" in capsys.readouterr().err
+
+
+async def test_keys_typed_before_the_install_question_do_not_answer_it(tmp_path, monkeypatch, capsys):
+    import builtins
+    import sys
+    import termios
+    cfg = setup(tmp_path)
+    monkeypatch.setattr(toolbox, "TOOLS", SMALL)
+    monkeypatch.setattr(toolbox, "brew", lambda: "/opt/brew/bin/brew")
+    monkeypatch.setattr(toolbox, "install", lambda missing: 0)
+    order = []
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(sys.stdin, "fileno", lambda: 0, raising=False)
+    monkeypatch.setattr(termios, "tcflush", lambda fd, queue: order.append(("flush", queue)))
+    monkeypatch.setattr(builtins, "input", lambda prompt="": order.append(("ask", prompt)) or "n")
+    common = ["--workspace", str(cfg.workspace), "--set", f"tool_dirs={cfg.tool_dirs}", "--set", f"state_dir={cfg.state_dir}"]
+    assert await asyncio.to_thread(main, ["tools", "install", *common]) == 1
+    assert order == [("flush", termios.TCIFLUSH), ("ask", "Install now? [y/N] ")]

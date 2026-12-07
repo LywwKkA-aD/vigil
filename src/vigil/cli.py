@@ -117,6 +117,17 @@ def main(argv: list[str] | None = None, stdin: str | None = None) -> int:
     return terminal_main(cfg, session_id=args.resume, continue_last=args.continue_last)
 
 
+def _confirmed(question: str) -> bool:
+    """A yes typed after the question was shown: keys typed ahead of it are dropped first."""
+    if sys.stdin.isatty():
+        import termios
+        termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)
+    try:
+        return input(question).strip().lower() in ("y", "yes")
+    except EOFError:
+        return False
+
+
 def _tools(cfg: Config, action: str, yes: bool) -> int:
     from vigil import toolbox
     try:
@@ -138,7 +149,7 @@ def _tools(cfg: Config, action: str, yes: bool) -> int:
         print(f"vigil: Homebrew is not installed. {toolbox.install_line(missing)[0].upper()}{toolbox.install_line(missing)[1:]}", file=sys.stderr)
         return 2
     print(f"This runs: {toolbox.install_line(missing)}")
-    if not yes and input("Install now? [y/N] ").strip().lower() not in ("y", "yes"):
+    if not yes and not _confirmed("Install now? [y/N] "):
         return 1
     return toolbox.install(missing)
 
