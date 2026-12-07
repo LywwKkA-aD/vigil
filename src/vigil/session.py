@@ -64,17 +64,21 @@ class Session:
 
     @staticmethod
     def latest(cfg: Config) -> str | None:
-        """The most recent session of this workspace."""
+        """The most recent session of this workspace that holds a request: a session that was only opened (vigil
+        started and left) does not hide the last conversation. Without any, the most recent session."""
         logs = sorted((Path(cfg.state_dir) / "sessions").glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
+        empty = None
         for path in logs:
             try:
-                with path.open() as f:
-                    head = json.loads(f.readline())
-            except (OSError, ValueError):
+                with path.open(encoding="utf-8", errors="replace") as f:
+                    if json.loads(f.readline()).get("workspace") != str(cfg.workspace):
+                        continue
+                    if any('"type": "user"' in line for line in f):
+                        return path.stem
+            except (OSError, ValueError, AttributeError):
                 continue
-            if head.get("workspace") == str(cfg.workspace):
-                return path.stem
-        return None
+            empty = empty or path.stem
+        return empty
 
     @classmethod
     @asynccontextmanager

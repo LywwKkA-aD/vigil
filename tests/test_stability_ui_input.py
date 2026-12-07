@@ -647,3 +647,19 @@ async def test_the_input_line_works_again_after_the_shell_stops_and_continues_th
         await asyncio.sleep(0.05)
     term.send("hello\r")
     await term.wait_for("answered", timeout=30)
+
+
+async def test_continue_picks_the_last_conversation_not_a_session_that_was_only_opened(mock_server, tmp_path):
+    from vigil.config import Config
+    from vigil.session import Session
+    srv = await mock_server([{"content": "first answer"}])
+    (tmp_path / "ws").mkdir()
+    cfg = Config.load(None, workspace=tmp_path / "ws", state_dir=tmp_path / "state", base_url=srv.url, embed_url=DOWN)
+    async with Session.open(cfg) as s:
+        [e async for e in s.send("the real work")]
+        worked = s.id
+    await asyncio.sleep(0.01)
+    async with Session.open(cfg):                       # vigil started, nothing asked, closed again
+        pass
+    async with Session.open(cfg, continue_last=True) as s:
+        assert s.id == worked and len(await s.messages()) == 2
