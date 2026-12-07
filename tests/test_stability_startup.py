@@ -299,3 +299,23 @@ async def test_run_with_an_unwritable_state_directory_is_one_line(tmp_path, task
     finally:
         locked.chmod(0o755)
     assert "Traceback" not in err and code == 2 and str(locked / "state") in err
+
+
+async def test_ctrl_c_during_run_is_one_line_and_exit_code_130(mock_server, tmp_path, task):
+    srv = await mock_server([{"content": "late", "delay": 30}])
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, "-m", "vigil", "--set", f"base_url={srv.url}", "--set", f"embed_url={DOWN}", "run", "--task", str(task),
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=_env(tmp_path), cwd=tmp_path)
+    try:
+        for _ in range(1200):                                 # up to a minute for the request to arrive
+            if srv.requests or process.returncode is not None:
+                break
+            await asyncio.sleep(0.05)
+        assert srv.requests
+        process.send_signal(signal.SIGINT)
+        _, err = await asyncio.wait_for(process.communicate(), 60)
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+    assert process.returncode == 130 and "Traceback" not in err.decode() and err.decode().strip() == "vigil: stopped"
