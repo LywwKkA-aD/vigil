@@ -110,3 +110,23 @@ async def test_the_terminal_and_the_skill_list_refuse_a_workspace_that_is_not_a_
 async def test_doctor_still_reports_a_workspace_that_is_not_a_directory_among_its_checks(tmp_path):
     code, out, _ = await vigil(tmp_path, "--workspace", str(tmp_path / "moved"), "doctor")
     assert code == 1 and "FAIL  workspace:" in out and "python" in out
+
+
+# ---- settings
+
+
+@pytest.mark.parametrize("line", ['max_tokens = "abc"', "workspace = 5", '[remote]\nhost = "gpu"', "max_tokens = 1.5",
+                                  'temperature = "hot"', 'ask_writes = "yes"'])
+async def test_a_wrong_type_in_the_settings_file_is_one_line_naming_the_setting(tmp_path, line):
+    settings = tmp_path / "config.toml"
+    settings.write_text(line + "\n")
+    code, _, err = await vigil(tmp_path, "--config", str(settings), "doctor")
+    assert "Traceback" not in err and code == 2
+    assert line.split()[0].strip("[]") in err and len(err.strip().splitlines()) == 1
+
+
+def test_a_whole_number_is_a_valid_value_for_a_setting_that_takes_a_fraction(tmp_path):
+    settings = tmp_path / "config.toml"
+    settings.write_text("temperature = 1\n")
+    cfg = Config.load(settings, workspace=tmp_path)
+    assert cfg.temperature == 1.0 and isinstance(cfg.temperature, float)

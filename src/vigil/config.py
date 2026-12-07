@@ -80,7 +80,7 @@ class Config:
         unknown = sorted(set(values) - known)
         if unknown:
             raise ValueError(f"unknown setting(s): {', '.join(unknown)}")
-        cfg = cls(**values)
+        cfg = cls(**{key: _typed(key, value) for key, value in values.items()})
         cfg.workspace = Path(cfg.workspace).resolve()
         cfg.state_dir = Path(cfg.state_dir)
         cfg.data_dir = Path(cfg.data_dir)
@@ -98,8 +98,6 @@ class Config:
             raise ValueError(f"send_thinking must be one of {', '.join(SEND_THINKING)}, got {cfg.send_thinking!r}")
         if cfg.reasoning_effort not in EFFORTS:
             raise ValueError(f"reasoning_effort must be one of {', '.join(EFFORTS)}, got {cfg.reasoning_effort!r}")
-        if not isinstance(cfg.answer_checks, bool):
-            raise ValueError(f"answer_checks must be true or false, got {cfg.answer_checks!r}")
         if cfg.instructions not in INSTRUCTIONS:
             raise ValueError(f"instructions must be one of {', '.join(INSTRUCTIONS)}, got {cfg.instructions!r}")
         if cfg.prompt not in PROMPTS:
@@ -111,6 +109,30 @@ class Config:
         if cfg.skill_hints not in SKILL_HINTS:
             raise ValueError(f"skill_hints must be one of {', '.join(SKILL_HINTS)}, got {cfg.skill_hints!r}")
         return cfg
+
+
+_KINDS = {bool: "true or false", int: "a whole number", float: "a number", str: "text in quotes", Path: "a path in quotes"}
+
+
+def _typed(key: str, value):
+    """`value` as the type of setting `key`, or a ValueError naming the setting: a TOML file can hold any type."""
+    kind = next(f.type for f in fields(Config) if f.name == key)
+    kind = {"bool": bool, "int": int, "float": float, "str": str, "Path": Path}.get(kind, kind)
+    if kind is bool:
+        ok = isinstance(value, bool)
+    elif kind is int:
+        ok = isinstance(value, int) and not isinstance(value, bool)
+    elif kind is float:
+        ok = isinstance(value, (int, float)) and not isinstance(value, bool)
+        value = float(value) if ok else value
+    elif kind is Path:
+        ok = isinstance(value, (str, os.PathLike))
+    else:
+        ok = isinstance(value, str)
+    if not ok:
+        shown = repr(value)
+        raise ValueError(f"{key} must be {_KINDS[kind]}, got {shown if len(shown) <= 60 else shown[:57] + '...'}")
+    return value
 
 
 def default_config_path() -> Path | None:
