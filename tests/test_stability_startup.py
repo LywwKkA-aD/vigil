@@ -157,3 +157,12 @@ def test_an_empty_path_in_the_settings_file_is_refused(tmp_path):
     settings.write_text('state_dir = ""\n')
     with pytest.raises(ValueError, match="state_dir must be a path in quotes, not empty"):
         Config.load(settings, workspace=tmp_path)
+
+
+@pytest.mark.parametrize("content", [b"this is not toml\n", b"model = \"\xff\"\n"])
+async def test_a_settings_file_that_is_not_toml_is_named_in_the_message(tmp_path, content):
+    settings = tmp_path / "config.toml"
+    settings.write_bytes(content)
+    code, _, err = await vigil(tmp_path, "--config", str(settings), "doctor")
+    assert code == 2 and str(settings) in err and "Traceback" not in err
+

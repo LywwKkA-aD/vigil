@@ -74,7 +74,12 @@ class Config:
     def load(cls, path: Path | None = None, **overrides) -> "Config":
         values = {}
         if path is not None:
-            values.update(tomllib.loads(Path(path).read_text()))
+            try:
+                values.update(tomllib.loads(Path(path).read_text(encoding="utf-8")))
+            except OSError as problem:
+                raise ValueError(f"settings file {path}: {problem.strerror or problem}") from None
+            except ValueError as problem:          # not TOML, or not UTF-8
+                raise ValueError(f"settings file {path}: {problem}") from None
         values.update(overrides)
         known = {f.name for f in fields(cls)}
         unknown = sorted(set(values) - known)
