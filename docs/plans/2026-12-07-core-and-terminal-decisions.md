@@ -1,0 +1,82 @@
+# Decisions, fixes and deferred items — plan 2026-12-07 core and terminal
+
+The execution ledger of the plan, kept as the record of every ruling taken without the owner, every
+finding of the final review and what was done about it, and the minor findings that were deferred.
+
+- Setup: branch core-and-terminal in a fresh repository (Ruling: a branch instead of a worktree — the repository has one commit and no other work in it — nothing lost if wrong).
+- Setup: Ruling: executing inline without waiting for a plan review — the owner said to program while the card is busy with a game — the plan may need changes after their review.
+- Pre-flight: T2 make_model(cfg) consumes T1 Config: fields match. T5 build_agent consumes T2 LocalChat, T3 ToolCallRepair, T4 SandboxShellBackend: names match. T7 Session consumes T5 build_agent(cfg, checkpointer, model=, session_allow=): match. T8/T9 consume T7 Session.send/resume/undo/retry/cancel and event dicts: match. T10 consumes T1 Config, T4 sandbox_available: match. No conflicts.
+- Open owner questions from the design check (not blocking this plan): /undo restores conversation only or files too (this plan: conversation only, said in the UI); retrieval corpus scope vs the 21 tasks; what to do with a gain short of 19.
+- Task 1: complete (commits 0b65299..47e7c34, tests: uv run pytest -q → 7 passed in 0.03s)
+- Task 2: Ruling: tool calls are removed from the response before the stock parser and rebuilt strictly in finalize() for both paths (the stock non-stream parser raises on non-object arguments, the stream parser completes cut-off JSON) — one code path, slightly more of our own parsing to maintain.
+- Task 2: Ruling: max_tokens is sent through extra_body as 'max_tokens' (the stock field goes out as max_completion_tokens, which the local servers may not read) — verify the field name against Strata in stage 0.
+- Task 2: complete (commits 47e7c34..429b573, tests: uv run pytest -q → 23 passed in 0.52s)
+- Task 3: Ruling: a call found in thinking is promoted only when the answer text is empty (a call drafted in thinking and then abandoned must not run) — a dropped call next to a non-empty answer stays dropped; stage 0 will show how often that happens.
+- Task 3: complete (commits 429b573..29d79d7, tests: uv run pytest -q → 30 passed in 0.89s)
+- Task 4: complete (commits 29d79d7..3ec2eea, tests: uv run pytest -q → 38 passed in 3.07s)
+- Task 5: Ruling: deepagents FilesystemMiddleware refuses path permissions together with a shell-capable backend, and hides any tool named `execute` when its backend has no shell — so file tools use FilesystemBackend with deny rules, and the sandboxed command tool is our own `run` (name from the design) on SandboxShellBackend — we own ~15 lines of tool wrapper; their large-output offloading still applies to it.
+- Task 4/5: Ruling: the sandbox binds .git read-only and binds /dev/null over .env* files, so the deny rules of the file tools are not bypassed by `run` — costs a directory walk per command (skips .git, node_modules, .venv); a huge workspace may make each command slower.
+- Task 5: Ruling: ToolErrorMiddleware needs a handler; ours returns every tool exception to the model as an error result.
+- Task 5: note for later: FilesystemMiddleware offloads large tool results under /large_tool_results/ inside the workspace; move its artifacts root out of the workspace when sessions exist (Task 7).
+- Task 5: complete (commits 3ec2eea..b7c76b7, tests: uv run pytest -q → 49 passed in 3.44s)
+- Task 6: Ruling: RequirementCheck is our own middleware (extract at start, fresh-context grader, at most 2 rounds) rather than deepagents RubricMiddleware — the grader must see only request + list + answer and an unreadable verdict must end the run normally — we maintain ~60 lines; revisit if RubricMiddleware proves stable.
+- Task 6: complete (commits b7c76b7..acf2883, tests: uv run pytest -q → 59 passed in 4.52s)
+- Task 7: Ruling: the log stores consecutive text/thinking deltas as one `text`/`thinking` record instead of one line per delta — the log stays readable and small; per-delta timing is not in the log.
+- Task 7: Ruling: undo removes messages with RemoveMessage on the same thread (durable, no pointer to keep) rather than forking from an old checkpoint — relies on update_state behaving as tested (also with a pending approval and down to an empty conversation); a framework upgrade must keep tests/test_session.py green.
+- Task 7: Ruling: retry continues an unfinished run (error, cancel) from its checkpoint and only re-asks a finished one — after the server comes back nothing already done is repeated.
+- Task 7: Ruling: checks are wired inside build_agent from cfg.check_ran_code / cfg.check_requirements (the plan left the place open).
+- Task 7: Ruling: tool output too long for the conversation is set aside under <state>/artifacts and shown to the model as /.vigil/large_tool_results/... (CompositeBackend route) so nothing appears in the user's project — the sandboxed `run` cannot read those files, only the file tools can.
+- Task 7: Ruling: model connection retries stay at the framework default delays (about 3 s before the error is shown).
+- Task 7: complete (commits acf2883..848c017, tests: uv run pytest -q → 76 passed in 8.28s)
+- Task 8: Ruling: exit codes of `vigil run`: 0 answer, 1 run failed, 2 model unreachable or bad command line/settings; settings file is read from $XDG_CONFIG_HOME/vigil/config.toml when present; reasoning_effort is validated (off|high|xhigh) — a typo in a setting stops the program at start instead of at the first request.
+- Task 8: complete (commits 848c017..323f075, tests: uv run pytest -q → 90 passed in 12.74s)
+- Task 9: Ruling: the plan's "manual check in a pty" is automated (tests/ptyterm.py + pyte as a dev dependency, tests/test_app.py runs the real program in a pseudo-terminal against the mock) — the terminal is re-checked on every change; costs ~10 s of test time and one test-only package.
+- Task 9: Ruling: deepagents PatchToolCallsMiddleware added to the agent — tests showed that a cancelled command or an unanswered approval left a tool call without a result, which a model server rejects; theirs is maintained, so no own code.
+- Task 9: Ruling: Ctrl-C or Ctrl-D at the approval question counts as "no" — nothing runs without an explicit yes; costs a retyped request if the key was pressed by mistake.
+- Task 9: Ruling: a line is a command only if it is /letters followed by a space or the end, so "/etc/passwd looks odd" is a normal message; an unknown /word is reported, not sent to the model.
+- Task 9: Ruling: an approval shows the command exactly; if it contains control or text-reordering characters it is shown escaped with a warning — the engineer never approves text that differs from what is displayed.
+- Task 9: Ruling: Markdown links are printed as text with the address, never as clickable terminal links; headings are left-aligned (own 6-line subclass of Rich's heading).
+- Task 9: Ruling: keys typed while an answer runs are dropped (only Esc / Ctrl-C act) — no type-ahead in v1.
+- Task 9: Ruling: Session.reconfigure() and Session.listing() added for /effort and /resume (not in the plan's interface list).
+- Task 5/9: Ruling: the backend's own "Exit code: N" line is removed so the model sees the exit code once, as [exit code N].
+- Task 9: complete (commits 323f075..5b80617, tests: uv run pytest -q → 136 passed in 22.75s)
+- Task 10: Ruling: ripgrep is an optional check (warn, exit code unaffected) — the file tools fall back to a built-in search, and this PC has no rg; two extra checks added (sandbox cannot write outside the workspace, workspace exists).
+- Task 10: complete (commits 5b80617..00771aa, tests: uv run pytest -q → 141 passed in 24.22s)
+- Final review: fresh reviewer (opus, high), verdict "with fixes": 3 critical, 10 important, minors. One fix pass, each fix test-first.
+- Final: fixed C1 command output collected without limit — test_endless_output_is_stopped_and_does_not_fill_memory, test_long_output_keeps_its_beginning_and_its_end RED→GREEN, suite 175/175
+- Final: fixed C2 commands could not be stopped, model-chosen timeout, quit hanging — test_cancelling_kills_the_command, test_cancel_kills_an_approved_host_command_and_closing_does_not_wait_for_it, test_the_model_cannot_choose_how_long_a_command_may_run RED→GREEN, suite 175/175
+- Final: fixed C3 quoted <tool_call> text executed — test_markup_quoted_inside_an_answer_is_not_executed_and_the_answer_is_kept (+2) RED→GREEN, suite 175/175
+- Final: fixed I4 call ids repeated across replies — test_ids_from_the_server_are_never_kept_so_they_cannot_repeat_across_replies RED→GREEN; test_the_same_call_id_in_two_turns_does_not_break_the_history_after_a_cancel, suite 175/175
+- Final: fixed I5 cut-off answer passed off as complete; stop messages reported as answers — test_answer_cut_off_by_max_tokens_is_reported_not_passed_off_as_complete, test_reaching_the_step_limit_is_a_notice_not_an_answer, test_cli_run_exits_with_1_when_the_run_was_stopped_and_still_prints_what_there_is RED→GREEN, suite 175/175
+- Final: fixed I6 broken arguments resent to the server — test_broken_arguments_are_not_sent_back_to_the_server_as_they_came RED→GREEN, suite 175/175
+- Final: fixed I7 proxy variables honoured — test_proxy_settings_of_the_environment_are_ignored RED→GREEN, suite 175/175
+- Final: fixed I8 linked .env broke the sandbox — test_env_file_that_is_a_link_does_not_break_the_sandbox_and_stays_hidden RED→GREEN, suite 175/175
+- Final: fixed I9 no memory / process limits — test_memory_limit_stops_a_command_that_takes_too_much, test_process_limit_stops_a_fork_storm RED→GREEN, suite 175/175
+- Final: fixed I10 retry after cancel / approval dead end — test_retry_with_an_approval_waiting_asks_for_it_again RED→GREEN; test_retry_after_cancelling_a_command_runs_it_once_more_and_the_first_copy_is_gone (green once C2 was fixed), suite 175/175
+- Final: fixed I11 checkpoint database growth — test_old_checkpoints_are_removed_so_the_database_does_not_grow_with_every_step RED→GREEN, suite 175/175
+- Final: fixed I12 no warning without git — test_a_workspace_without_git_gets_a_warning_and_one_with_git_does_not RED→GREEN, suite 175/175
+- Final: fixed I13 test gaps — cancel tests wait for a condition instead of a timer; session-level truncation test added, suite 175/175
+- Final: fixed (re-graded from minor) start-up failure printed a traceback — test_a_failure_at_start_is_one_plain_line RED→GREEN, suite 175/175
+- Final: fixed (re-graded from minor) library log lines reached the terminal raw — test_library_log_lines_go_to_the_log_file_not_to_the_terminal RED→GREEN, suite 175/175
+- Final: fixed (re-graded from minor) the unreachable message named a command that does not exist — text is now "…; check that it is running", suite 175/175
+- Final: fixed (found by the new regression test) history-repair updates were replayed as events — test_the_same_call_id_in_two_turns…, test_cancel_during_a_command… RED→GREEN, suite 175/175
+- Final: Ruling: commands run through our own runner (src/vigil/shell.py, ~90 lines) instead of deepagents LocalShellBackend — theirs keeps all output in memory and its cancel cleanup cannot be reached from a tool; we now maintain process handling ourselves.
+- Final: Ruling: long output is not a reason to kill a command: the first 2/3 and last 1/3 of 60 KB are kept and the middle is dropped; only above 50 MB is the command stopped — a verbose build finishes; `yes` burns CPU until it has printed 50 MB (well under a second).
+- Final: Ruling: memory and process limits use a transient systemd scope (cgroup) rather than rlimits — an address-space rlimit breaks Java/Node; without a systemd user session there are no limits and `vigil doctor` warns.
+- Final: Ruling: the `run` tool has no timeout argument; every command gets cfg.run_timeout — a legitimately long command needs the setting raised by the owner.
+- Final: Ruling: tool-call markup becomes a call only when the answer is nothing but markup, or the answer is empty and the thinking ends with it — a call the model wrote as text next to other text is dropped (stage 0 measures how often).
+- Final: Ruling: /retry after a cancelled command runs that command again (the first copy is dead) — "continue" means redoing the interrupted step.
+- Final: Ruling: only the 10 newest checkpoints of a session are kept, by SQL on the checkpoint tables (the SQLite saver has no prune) — time travel to older steps is not available; a schema change in the saver would make pruning fail quietly (logged, session unaffected).
+- Final: Ruling (declined to judge → stands): files the model writes that the owner later runs on the host; an approved `run_host ./script.sh` running a model-written script; readable paths outside /home,/root,/tmp,/run; secrets inside the workspace readable and logged; no seccomp — all accepted by the design, 5.6 and 5.10.
+- Final: Ruling (declined to judge → later plans): version ranges and uv.lock on install (stage 4); /model, /compact, lookup, tunnel; what Strata accepts for ids, max_tokens field name and `{}` arguments (stage 0); grader quality.
+- Final: minor (deferred): the run limit starts again after each approval, and re-asks by the checks are not counted.
+- Final: minor (deferred): RanCodeCheck also fires after editing a README or YAML, and counts a rejected run_host as a run.
+- Final: minor (deferred): hidden-character set misses zero-width and separator characters (U+200B–200F, U+2028/2029, U+FEFF, U+061C); write/edit approvals show stripped, not escaped, content.
+- Final: minor (deferred): the workspace path is printed unsanitised in the banner and the approval.
+- Final: minor (deferred): a second Ctrl-C on an empty prompt does not exit (design 5.11); Ctrl-D and /quit do.
+- Final: minor (deferred): no --ask-writes flag (only --set ask_writes=true), and `run` can still write files when it is on.
+- Final: minor (deferred): two instances can open the same session; `--resume <typo>` on the command line starts a new session with that name.
+- Final: minor (deferred): a streamed table keeps the column widths of its first rows; the whole answer is re-rendered on every refresh (137 ms at 80 KB).
+- Final: minor (deferred): the .env walk costs about 1 s per command at 120k files; directories named .env* and .env files inside node_modules/.venv/target are not hidden.
+- Final: minor (deferred): a read timeout (30 min) is retried twice like a connection error.
+- Final: minor (deferred): doctor accepts Python 3.11 although the project needs 3.13; --json output has default permissions; set-aside tool output is never cleaned up.
