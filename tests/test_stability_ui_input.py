@@ -179,3 +179,12 @@ async def test_a_full_disk_when_the_input_history_is_saved_shows_no_traceback(mo
     term.send("again\r")
     await term.wait_for("second answer")
     assert term.text().count("could not save") == 1                       # said once, not at every request
+
+
+async def test_enter_typed_while_the_program_starts_sends_the_request(tmp_path, launch):
+    term = launch(DOWN, controlling=False)
+    term.send("hello\r")                                            # typed at once, before the prompt is there
+    await term.wait_for("model server is not reachable", timeout=30)
+    await input_line(term)
+    term.send("/quit\r")
+    assert await term.wait_exit() == 0

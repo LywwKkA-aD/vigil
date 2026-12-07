@@ -16,8 +16,8 @@ from prompt_toolkit import PromptSession
 from prompt_toolkit.application import get_app
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.input import create_input
-from prompt_toolkit.input.typeahead import clear_typeahead
-from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.input.typeahead import clear_typeahead, store_typeahead
+from prompt_toolkit.key_binding import KeyBindings, KeyPress
 from prompt_toolkit.keys import Keys
 from prompt_toolkit.styles import DynamicStyle
 from rich.console import Console
@@ -118,6 +118,20 @@ class App:
             termios.tcflush(self._input.fileno(), termios.TCIFLUSH)
         except (termios.error, OSError, ValueError):
             pass
+
+    def _keep_typed_keys(self) -> None:
+        """Keys typed while vigil was busy with the terminal in its normal mode (starting, a command) wait for the
+        input line. That mode turns Enter into Ctrl-J, which the input line takes as a new line: give them back
+        as Enter."""
+        presses: list[KeyPress] = []
+        with self._input.raw_mode():
+            for _ in range(256):                    # a bound: at most 256 reads of 1 KB
+                more = self._input.read_keys()
+                if not more:
+                    break
+                presses += more
+            presses += self._input.flush_keys()
+        store_typeahead(self._input, [KeyPress(Keys.ControlM, "\r") if p.key == Keys.ControlJ else p for p in presses])
 
     async def _question_line(self, message) -> str:
         """Ask the engineer a question. Only keys typed after it is shown can answer it."""
@@ -363,6 +377,7 @@ class App:
             interrupted = 0.0
             while True:
                 try:
+                    self._keep_typed_keys()
                     line = _valid(await prompt.prompt_async()).strip()
                 except KeyboardInterrupt:
                     if time.monotonic() - interrupted < 3:
