@@ -256,9 +256,9 @@ class App:
         """Ask the approvals; the stream that goes on with the run, or None when the engineer stopped at a question."""
         decisions = await self._ask(requests)
         if decisions is None:
-            self.renderer.drop_calls()
             self._say(STOPPED_AT_QUESTION, "warn")
             return None
+        self.renderer.approved([r for r in requests if decisions[r["id"]]["type"] == "approve"])
         return self.session.resume(decisions)
 
     async def _ask(self, requests: list[dict]) -> dict[str, dict] | None:

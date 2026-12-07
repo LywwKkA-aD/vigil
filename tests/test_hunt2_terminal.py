@@ -185,3 +185,35 @@ async def test_an_answer_cut_by_a_failure_is_shown_and_not_glued_to_the_next_ans
     out.seek(0)
     await app._turn(next_one())
     assert "the second reply" in out.getvalue() and "first reply" not in out.getvalue(), out.getvalue()
+
+
+async def test_after_a_stopped_question_and_retry_the_lines_of_the_commands_say_what_ran(mock_server, tmp_path, launch):
+    srv = await mock_server([call("run_host", command="echo x > host.txt"), {"content": "written"}])
+    term = launch(srv.url)
+    await input_line(term)
+    term.send("do it on the host\r")
+    await term.wait_for("y = yes")
+    term.send("\x1b")
+    await term.wait_for("/retry asks again")
+    await input_line(term)
+    term.send("/retry\r")
+    await shown_again(term, "y = yes", 2)
+    term.send("y\r")
+    await term.wait_for("written", timeout=30)
+    assert "● run_host echo x > host.txt  ✔" in term.text(), term.text()
+
+
+async def test_an_approved_host_command_shows_that_it_runs_and_a_stop_says_it_was_cut(mock_server, tmp_path, launch):
+    """An approved host command can run for minutes (a deployment): the screen must show that it runs, and a stop
+    must leave its line as stopped."""
+    srv = await mock_server([call("run_host", command="sleep 30; touch host.txt"), {"content": "slept"}])
+    term = launch(srv.url)
+    await input_line(term)
+    term.send("hello\r")
+    await term.wait_for("y = yes")
+    term.send("y\r")
+    await term.wait_for("run_host sleep 30; touch host.txt …")
+    term.send("\x1b")
+    await term.wait_for("cancelled")
+    await input_line(term)
+    assert "● run_host sleep 30; touch host.txt  ■ stopped" in term.text(), term.text()
