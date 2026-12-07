@@ -254,3 +254,27 @@ async def test_a_pasted_log_with_terminal_sequences_is_not_echoed_raw_to_the_ter
     await requests_reach(srv, 1)
     await wait_any(term, "ok answer")
     assert "\x1b]8;;file:///srv" not in term.raw and "\x1b[2J" not in term.raw
+
+
+# ---- answers
+
+
+@pty_only
+async def test_placeholders_in_angle_brackets_stay_in_the_answer(mock_server, launch):
+    srv = await mock_server([{"content": "Connect with ssh <user>@<bastion-host> and run the check.\n\n"
+                                         "<details>\nThe old key is still in vault/prod.\n</details>\n\nDone."}])
+    term = launch(srv.url)
+    await term.wait_for("0K/131K")
+    term.send("how do I connect?\r")
+    screen = await term.wait_for("Done.")
+    assert "ssh <user>@<bastion-host>" in screen
+    assert "The old key is still in vault/prod." in screen
+
+
+@pytest.mark.parametrize("text", ["kubectl delete pod <pod-name> -n <namespace>", "a List<String> of names",
+                                  "<details>\nThe old key is still in vault/prod.\n</details>",
+                                  "<think>\nplan\n</think>\nanswer", "see <https://example.org/a> for more"])
+def test_text_in_angle_brackets_is_drawn_as_written(text):
+    shown = streamed(text, 100)
+    for word in text.replace("<https://example.org/a>", "https://example.org/a").split():
+        assert word in shown

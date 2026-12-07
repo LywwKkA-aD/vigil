@@ -8,6 +8,7 @@ import re
 import time
 from dataclasses import dataclass
 
+from markdown_it import MarkdownIt
 from rich.cells import cell_len, set_cell_size
 from rich.console import Console, Group
 from rich.live import Live
@@ -107,7 +108,17 @@ class _Heading(Heading):
 
 
 class _Markdown(Markdown):
+    """Rich's Markdown with HTML read as plain text: a model writes <pod-name>, List<String> or <details> and means
+    those characters, and Rich leaves out every HTML piece it has no element for."""
     elements = {**Markdown.elements, "heading_open": _Heading}
+
+    def __init__(self, markup: str, **options) -> None:
+        super().__init__("", **options)
+        self.markup = markup
+        self.parsed = _PARSER.parse(markup)
+
+
+_PARSER = MarkdownIt("commonmark", {"html": False}).enable("strikethrough").enable("table")
 
 
 def summary(name: str, args) -> str:
