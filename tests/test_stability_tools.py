@@ -393,3 +393,15 @@ async def test_a_workspace_that_holds_the_home_folder_is_named_when_the_program_
         assert await term.wait_exit(timeout=60) == 0
     finally:
         term.close()
+
+
+async def test_a_workspace_removed_during_the_session_is_not_silently_created_again(mock_server, tmp_path):
+    import shutil
+    srv = await mock_server([{"content": "first"}, call("write_file", file_path="/notes.md", content="x\n"), {"content": "ok"}])
+    cfg = config(tmp_path, srv.url)
+    async with Session.open(cfg) as s:
+        [e async for e in s.send("one")]
+        shutil.rmtree(cfg.workspace)                                       # e.g. moved or deleted by the engineer
+        [e async for e in s.send("write the notes")]
+    assert not cfg.workspace.exists()
+    assert "no longer exists" in srv.requests[2]["messages"][-1]["content"]

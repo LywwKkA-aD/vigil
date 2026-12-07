@@ -7,7 +7,7 @@ from deepagents.backends import CompositeBackend
 from deepagents.middleware import FilesystemMiddleware, FilesystemPermission
 from deepagents.middleware.patch_tool_calls import PatchToolCallsMiddleware
 from langchain.agents import create_agent
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from langchain.agents.middleware import (AgentMiddleware, HumanInTheLoopMiddleware, ModelCallLimitMiddleware,
                                          ModelRetryMiddleware, ToolErrorMiddleware)
 
@@ -46,6 +46,25 @@ def _reply(state) -> object:
         if isinstance(messages[index], AIMessage):
             return messages[index].id or index
     return None
+
+
+class WorkspaceGone(AgentMiddleware):
+    """A workspace moved or deleted during the session is reported by every tool that works in it. Without this check
+    write_file created an empty folder at the old path and the session went on there, run_host included."""
+
+    TOOLS = (*FILE_TOOLS, "run", "run_host")
+
+    def __init__(self, workspace: Path) -> None:
+        super().__init__()
+        self._workspace = workspace
+
+    async def awrap_tool_call(self, request, handler):
+        call = request.tool_call
+        if call.get("name") in self.TOOLS and not self._workspace.is_dir():
+            return ToolMessage(f"Error: the workspace {self._workspace} no longer exists (moved or deleted during this "
+                               "session); nothing was done. Tell the engineer.", tool_call_id=call["id"],
+                               name=call["name"], status="error")
+        return await handler(request)
 
 
 class RealPaths(AgentMiddleware):
@@ -123,6 +142,7 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
         ModelCallLimitMiddleware(run_limit=cfg.run_limit, exit_behavior="end"),
         Compaction(cfg, model, session_id, frame.reattach),
         ToolErrorMiddleware(_tool_error),
+        WorkspaceGone(workspace),
         RealPaths(workspace),
         # after RealPaths: it sees paths as the file tools do
         *([Annotations(cfg, scratch(cfg), artifacts, environment=environment)] if cfg.hints == "on" else []),
