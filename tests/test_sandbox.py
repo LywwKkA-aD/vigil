@@ -148,3 +148,8 @@ def test_limits_are_put_on_the_command_line_of_every_sandboxed_command(tmp_path)
 async def test_process_limit_stops_a_fork_storm(tmp_path):
     r = await run_sandboxed(tmp_path, "for i in $(seq 1 200); do sleep 1 & done; wait; echo survived", processes=40, timeout=30)
     assert "fork" in r.output.lower() or "resource" in r.output.lower()
+
+
+async def test_commands_are_run_by_bash_because_that_is_what_the_model_writes(tmp_path):
+    r = await run_sandboxed(tmp_path, 'x=(a b c); echo "${x[1]}"; cat <<< "here-string"; [[ ab == a* ]] && echo matched; diff <(echo 1) <(echo 1) && echo same')
+    assert r.output.split() == ["b", "here-string", "matched", "same"] and r.exit_code == 0
