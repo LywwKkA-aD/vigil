@@ -127,3 +127,48 @@ def test_every_invisible_format_character_is_removed():
     invisible += ["\u034f", "\u115f", "\u1160", "\u3164", "\uffa0", "\u17b4", "\u180b", "\ufe0f", "\U000e0100"]
     assert [f"U+{ord(c):04X}" for c in invisible if sanitize(f"a{c}b") != "ab"] == []
     assert sanitize("кириллица │ ✔ 日本 🙂 é") == "кириллица │ ✔ 日本 🙂 é"
+
+
+# ---- approvals: what is approved is what is written
+
+
+@pty_only
+async def test_an_edit_that_only_adds_hidden_characters_is_shown_before_approval(mock_server, tmp_path, launch):
+    (tmp_path / "ws" / "auth.py").write_text('def allowed(user):\n    return user.role == "admin"\n')
+    edit = call("edit_file", file_path="/auth.py", old_string='user.role == "admin"', new_string='user.role == "admin\u200b"')
+    srv = await mock_server([edit, {"content": "edited"}])
+    term = launch(srv.url, "--set", "ask_writes=true")
+    await term.wait_for("0K/131K")
+    term.send("tidy auth.py\r")
+    screen = await term.wait_for("y = yes", timeout=20)
+    assert "control characters" in screen or "\\u200b" in screen
+
+
+def test_hidden_characters_in_file_content_to_approve_are_flagged_not_silently_dropped():
+    console = Console(record=True, width=100, file=io.StringIO())
+    content = 'def allowed(user):\n    if user != "admin\u202e \u2066# check later\u2069 \u2066":\n        return False\n'
+    show(console, {"type": "approval_request", "id": "i", "name": "write_file", "args": {"file_path": "/auth.py", "content": content}},
+         "/work")
+    assert "control characters" in console.export_text()
+
+
+def test_an_edit_that_only_adds_hidden_characters_shows_them_in_the_diff_before_and_after_approval():
+    edit = {"file_path": "/auth.py", "old_string": 'user.role == "admin"', "new_string": 'user.role == "admin' + chr(0x200b) + '"'}
+    console = Console(record=True, width=100, file=io.StringIO())
+    show(console, {"type": "approval_request", "id": "i", "name": "edit_file", "args": edit}, "/work")
+    before = console.export_text()
+    assert "control characters" in before
+    assert '+ user.role == "admin\\u200b"' in before and '- user.role == "admin"' in before
+    out = io.StringIO()
+    renderer = Renderer(Console(file=out, width=100), refresh_s=0)
+    renderer.feed({"type": "tool_call", "id": "1", "name": "edit_file", "args": edit})
+    renderer.feed({"type": "tool_result", "id": "1", "name": "edit_file", "text": "Updated /auth.py", "ok": True})
+    assert '+ user.role == "admin\\u200b"' in out.getvalue()
+
+
+def test_a_file_with_windows_line_ends_is_not_flagged():
+    console = Console(record=True, width=100, file=io.StringIO())
+    show(console, {"type": "approval_request", "id": "i", "name": "write_file",
+                   "args": {"file_path": "/a.bat", "content": "@echo off\r\necho done\r\n"}}, "/work")
+    out = console.export_text()
+    assert "control characters" not in out and "+ @echo off" in out and "+ echo done" in out

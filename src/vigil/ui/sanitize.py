@@ -25,7 +25,15 @@ _CONTROLS = re.compile(
     "\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u180f\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]")
 # A lone surrogate (a file name that is not UTF-8, a \\udXXX escape in JSON) cannot be written to a UTF-8 terminal at all.
 _SURROGATES = re.compile("[\ud800-\udfff]")
+_HIDDEN = re.compile(f"{_SEQUENCES.pattern}|{_CONTROLS.pattern}|{_SURROGATES.pattern}")
 
 
 def sanitize(text: str) -> str:
     return _SURROGATES.sub("\ufffd", _CONTROLS.sub("", _SEQUENCES.sub("", text.replace("\r\n", "\n"))))
+
+
+def reveal(text: str) -> str:
+    """The text with everything sanitize would take out written as an escape (\\x1b[2K, \\u200b), for text the engineer
+    approves: a character removed without a word would make the text shown differ from the text used. Windows line
+    ends count as plain line ends."""
+    return _HIDDEN.sub(lambda m: m[0].encode("unicode_escape").decode("ascii"), text.replace("\r\n", "\n"))

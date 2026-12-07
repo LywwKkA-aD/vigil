@@ -16,7 +16,7 @@ from rich.segment import Segment, Segments
 from rich.style import Style
 from rich.text import Text
 
-from vigil.ui.sanitize import sanitize
+from vigil.ui.sanitize import reveal, sanitize
 from vigil.ui.theme import Look
 from vigil.ui.theme import look as _look
 
@@ -327,7 +327,7 @@ class Renderer:
             self._print(self._under(last, self.look.err))
 
     def _diff(self, old: str, new: str, limit: int = 40) -> None:
-        rows = [r for r in difflib.unified_diff(sanitize(old).splitlines(), sanitize(new).splitlines(), lineterm="", n=2)
+        rows = [r for r in difflib.unified_diff(reveal(old).split("\n"), reveal(new).split("\n"), lineterm="", n=2)
                 if not r.startswith(("---", "+++", "@@"))]
         for row in rows[:limit]:
             style = {"-": self.look.rem, "+": self.look.add}.get(row[:1], self.look.dim)
