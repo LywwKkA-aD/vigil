@@ -156,6 +156,8 @@ class App:
             for press in presses:
                 if press.key == Keys.ControlC:
                     leave()
+                elif press.key == Keys.ControlZ:
+                    self._suspend()
                 else:
                     kept.append(KeyPress(Keys.ControlM, "\r") if press.key == Keys.ControlJ else press)
 
@@ -186,6 +188,8 @@ class App:
             presses = [*self._input.read_keys(), *self._input.flush_keys()]
             if any(p.key == Keys.ControlC for p in presses) or (presses and presses[-1].key == Keys.Escape):
                 stop()
+            elif any(p.key == Keys.ControlZ for p in presses):
+                self._suspend()
 
         before, self._stop = self._stop, stop
         try:
@@ -204,6 +208,14 @@ class App:
                 if asyncio.current_task().cancelling():     # vigil itself is ending (SIGTERM, SIGHUP)
                     raise
                 raise _Stopped from None
+
+    def _suspend(self) -> None:
+        """Ctrl-Z. Raw mode makes it a key, not a signal: do what the terminal would have done and stop vigil as a
+        job of the shell, which gets its terminal in the normal mode and with the cursor shown. fg lets the work go
+        on (see _continued). Where no shell can bring it back (no job control), the kernel ignores the stop."""
+        self.renderer.close()                       # the live area starts again with the next thing to show
+        with self._input.cooked_mode():
+            os.kill(0, signal.SIGTSTP)
 
     def _continued(self, prompts: list[PromptSession]) -> None:
         """SIGCONT: the shell stopped vigil and let it go on (kill -TSTP, then fg), and may have put the terminal
@@ -439,7 +451,7 @@ class App:
         history = _History(str(history))
         prompt = PromptSession(self._input_line, history=history, multiline=True, key_bindings=keys,
                                input=self._input, prompt_continuation="  ", bottom_toolbar=self._status_bar, style=style,
-                               erase_when_done=True)
+                               erase_when_done=True, enable_suspend=True)
         stops = KeyBindings()
 
         @stops.add("escape")
@@ -447,7 +459,7 @@ class App:
             """Esc at a question stops, like Ctrl-C."""
             event.app.exit(exception=KeyboardInterrupt())
 
-        self._question = PromptSession(input=self._input, style=style, key_bindings=stops)
+        self._question = PromptSession(input=self._input, style=style, key_bindings=stops, enable_suspend=True)
 
         loop, me = asyncio.get_running_loop(), asyncio.current_task()
         loop.add_signal_handler(signal.SIGINT, self._interrupt)
