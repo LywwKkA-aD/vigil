@@ -620,15 +620,20 @@ async def test_a_reply_with_many_host_commands_can_be_refused_without_answering_
 
 # ---- keys typed while an answer runs
 
-async def test_keys_typed_while_an_answer_ends_wait_for_the_next_input_line(mock_server, launch):
-    srv = await mock_server([{"content": "first answer", "delay": 1}, {"content": "second answer"}])
+async def test_keys_typed_while_an_answer_runs_are_dropped_and_never_sent(mock_server, launch):
+    """The owner's ruling: no type-ahead while an answer runs, only Esc and Ctrl-C act. A line typed then (a 'y' for
+    a question that did not come) must not become the next request."""
+    srv = await mock_server([{"content": "first answer", "delay": 3}, {"content": "second answer"}])
     term = launch(srv.url)
     await input_line(term)
     term.send("one\r")
     await requests_reach(srv, 1)
-    term.send("two\r")                                  # typed before the first answer is complete
+    term.send("y\r")                                    # typed while the server has not answered yet
+    await term.wait_for("first answer", timeout=30)
+    await input_line(term)
+    term.send("three\r")
     await term.wait_for("second answer", timeout=30)
-    assert srv.requests[1]["messages"][-1]["content"] == "two"
+    assert len(srv.requests) == 2 and srv.requests[1]["messages"][-1]["content"] == "three", srv.requests[1]["messages"]
 
 
 async def test_the_input_line_works_again_after_the_shell_stops_and_continues_the_program(mock_server, launch):

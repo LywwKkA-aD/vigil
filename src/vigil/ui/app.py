@@ -176,21 +176,16 @@ class App:
     @contextmanager
     def _stop_keys(self, stop: Callable[[], None] | None = None):
         """While an answer (or a command given as `stop`) runs, Esc or Ctrl-C stops it, and so does SIGINT. Other
-        keys typed meanwhile wait for the next input line (a question drops them); keys that came in one read with
-        the request (a paste that was not bracketed) are dropped. An Esc followed by another key in the same read
-        is the Alt prefix of that key (Alt-Enter), not a stop."""
+        keys are dropped, also those typed ahead with the request (no type-ahead: a line typed meanwhile, such as a
+        'y' for a question that did not come, must not become the next request). An Esc followed by another key in
+        the same read is the Alt prefix of that key (Alt-Enter), not a stop."""
         self._drop_typed_keys()
         stop = stop or self.session.cancel
-        kept: list[KeyPress] = []
 
         def on_keys() -> None:
             presses = [*self._input.read_keys(), *self._input.flush_keys()]
-            if presses and presses[-1].key == Keys.Escape:
-                presses.pop()
+            if any(p.key == Keys.ControlC for p in presses) or (presses and presses[-1].key == Keys.Escape):
                 stop()
-            if any(p.key == Keys.ControlC for p in presses):
-                stop()
-            kept.extend(p for p in presses if p.key != Keys.ControlC)
 
         before, self._stop = self._stop, stop
         try:
@@ -198,7 +193,6 @@ class App:
                 yield
         finally:
             self._stop = before
-            store_typeahead(self._input, kept)
 
     async def _stoppable(self, work):
         """Await a command's work so that Esc, Ctrl-C or SIGINT stops it: raises _Stopped then."""
