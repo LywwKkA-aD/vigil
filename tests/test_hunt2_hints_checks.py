@@ -183,3 +183,25 @@ async def test_json_with_comments_by_convention_is_not_reported_as_broken(tmp_pa
     for name in ("tsconfig.json", ".vscode/settings.json"):
         (ws / name).write_text('{\n  // strict mode\n  "strict": true\n}\n')
         assert await syntax_note(cfg, ws / name, str(ws / name)) is None, name
+
+
+@needs_sandbox
+async def test_a_compaction_whose_full_text_cannot_be_saved_leaves_the_run_going(mock_server, tmp_path):
+    """The summary was made, then saving the replaced part failed (a full disk, a folder that cannot be written): the
+    OSError ended the run with an error instead of the run going on uncompacted, and so on every later step."""
+    from tests.test_session import collect
+    from tests.test_session import config as session_config
+    from vigil.session import Session
+    big = {"prompt_tokens": 3100, "completion_tokens": 50}
+    loud = "python3 -c \"print('x' * 4000)\""
+    srv = await mock_server([call("run", command=loud), {**call("run", command=loud), "usage": big},
+                             {"content": "SUMMARY"}, {"content": "all done"}])
+    async with Session.open(session_config(tmp_path, srv.url, context_tokens=4000, max_tokens=400,
+                                           check_ran_code=False)) as s:
+        folder = tmp_path / "state" / "artifacts" / s.id
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "history").write_text("not a folder")
+        events = await collect(s.send("do the two steps"))
+    assert [e for e in events if e["type"] == "error"] == []
+    assert any(e["type"] == "compaction" and "error" in e for e in events)
+    assert events[-1] == {"type": "done", "reason": "answer"}

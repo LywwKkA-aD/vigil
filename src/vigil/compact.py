@@ -218,7 +218,10 @@ async def compact(messages: list[AnyMessage], model, cfg: Config, session_id: st
     summary = _text(reply.content).strip()
     if not summary or reply.additional_kwargs.get("vigil_cut_off"):
         raise RuntimeError("the model gave no usable summary")
-    path = _save(cfg, session_id, _record(replaced, None))
+    try:
+        path = _save(cfg, session_id, _record(replaced, None))
+    except OSError as problem:         # a full disk, a folder that cannot be written: nothing has been changed
+        raise RuntimeError(f"the replaced part could not be saved: {problem.strerror or problem}") from problem
     text = (f"[The earlier part of this session was replaced by the summary below to save context. Its full text is in "
             f"{path}; read it with read_file when you need exact details.]\n\n{summary}")
     files = written(replaced, cfg.workspace)
