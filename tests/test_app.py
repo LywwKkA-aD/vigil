@@ -107,3 +107,54 @@ def test_without_a_terminal_the_program_says_what_to_use_instead(tmp_path):
     done = subprocess.run([sys.executable, "-m", "vigil", "--workspace", str(tmp_path)], capture_output=True, text=True,
                           stdin=subprocess.DEVNULL, timeout=60, env={**os.environ, "VIGIL_STATE_DIR": str(tmp_path / "s")})
     assert done.returncode == 2 and "vigil run" in done.stderr
+
+
+async def test_a_workspace_without_git_gets_a_warning_and_one_with_git_does_not(mock_server, tmp_path, launch):
+    srv = await mock_server([])
+    term = launch(srv.url)
+    await term.wait_for("context 0K")
+    assert "not under git" in term.text()
+    term.send("/quit\r")
+    await term.wait_exit()
+    (tmp_path / "ws" / ".git").mkdir()
+    term = launch(srv.url)
+    await term.wait_for("context 0K")
+    assert "not under git" not in term.text()
+    term.send("/quit\r")
+    await term.wait_exit()
+
+
+async def test_a_failure_at_start_is_one_plain_line(mock_server, tmp_path):
+    srv = await mock_server([])
+    (tmp_path / "ws").mkdir()
+    (tmp_path / "a-file").write_text("not a directory")
+    env = {**os.environ, "VIGIL_STATE_DIR": str(tmp_path / "a-file" / "state"), "XDG_CONFIG_HOME": str(tmp_path / "cfg"), "TERM": "xterm-256color"}
+    term = PtyTerminal([sys.executable, "-m", "vigil", "--workspace", str(tmp_path / "ws"), "--set", f"base_url={srv.url}"], env, str(tmp_path))
+    try:
+        assert await term.wait_exit() == 1
+        await asyncio.sleep(0.2)
+        assert "vigil: cannot start" in term.text() and "Traceback" not in term.raw
+    finally:
+        term.close()
+
+
+def test_library_log_lines_go_to_the_log_file_not_to_the_terminal(tmp_path, capsys):
+    import logging
+
+    from vigil.ui.app import route_logs
+    root = logging.getLogger()
+    before = root.handlers[:]
+    try:
+        route_logs(tmp_path / "vigil.log")
+        logging.getLogger("deepagents.backends").error("Local shell command failed: \x1b[2Jrm -rf")
+        for handler in root.handlers:
+            handler.flush()
+        captured = capsys.readouterr()
+        assert captured.err == "" and captured.out == ""
+        assert "Local shell command failed" in (tmp_path / "vigil.log").read_text()
+        assert (tmp_path / "vigil.log").stat().st_mode & 0o777 == 0o600
+    finally:
+        for handler in root.handlers[:]:
+            if handler not in before:
+                root.removeHandler(handler)
+                handler.close()

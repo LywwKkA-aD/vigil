@@ -1,5 +1,6 @@
 """The terminal program: a prompt at the bottom, output above it as ordinary scrolling text."""
 import asyncio
+import logging
 import os
 import signal
 import sys
@@ -167,6 +168,7 @@ class App:
         state = Path(self.cfg.state_dir)
         state.mkdir(parents=True, exist_ok=True)
         os.chmod(state, 0o700)
+        route_logs(state / "vigil.log")
         history = state / "history"
         os.close(os.open(history, os.O_CREAT | os.O_WRONLY, 0o600))
 
@@ -192,6 +194,9 @@ class App:
             loop.add_signal_handler(sig, me.cancel)
 
         self._say(f"vigil · {self.cfg.workspace} · /help for commands", "bold")
+        ws = Path(self.cfg.workspace)
+        if not any((folder / ".git").exists() for folder in (ws, *ws.parents)):
+            self._say("this workspace is not under git: the model can change files here and nothing can bring them back", "yellow")
         if not sandbox_available():
             self._say("bwrap is not installed, so the run tool cannot work; install the bubblewrap package", "red")
         try:
@@ -225,6 +230,20 @@ class App:
                 await self._stack.aclose()
 
 
+def route_logs(path: Path) -> None:
+    """Send what libraries log to a private file: stray log lines would break the display, and they can carry
+    unsanitised text from commands."""
+    os.close(os.open(path, os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o600))
+    root = logging.getLogger()
+    for handler in root.handlers[:]:
+        root.removeHandler(handler)
+    handler = logging.FileHandler(path, encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    root.addHandler(handler)
+    root.setLevel(logging.WARNING)
+    logging.captureWarnings(True)
+
+
 def main(cfg: Config, session_id: str | None = None, continue_last: bool = False) -> int:
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         print("vigil: the terminal interface needs a terminal; for scripts use `vigil run --task FILE`", file=sys.stderr)
@@ -234,3 +253,6 @@ def main(cfg: Config, session_id: str | None = None, continue_last: bool = False
     except ValueError as problem:
         print(f"vigil: {problem}", file=sys.stderr)
         return 2
+    except Exception as problem:       # noqa: BLE001 - a failure to start is one plain line, never a traceback
+        print(f"vigil: cannot start: {type(problem).__name__}: {problem}", file=sys.stderr)
+        return 1

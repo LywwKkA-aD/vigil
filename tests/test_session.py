@@ -174,8 +174,15 @@ async def test_cancel_stops_a_running_answer_and_the_session_stays_usable(mock_s
     srv = await mock_server([{"content": "too late", "delay": 20}, {"content": "quick"}])
     async with Session.open(config(tmp_path, srv.url)) as s:
         started = time.monotonic()
-        asyncio.get_running_loop().call_later(0.3, s.cancel)
+
+        async def stop_once_asked():
+            while not srv.requests:
+                await asyncio.sleep(0.02)
+            s.cancel()
+
+        stopper = asyncio.create_task(stop_once_asked())
         events = await collect(s.send("slow one"))
+        await stopper
         assert time.monotonic() - started < 5 and events[-1] == {"type": "done", "reason": "cancelled"}
         await asyncio.sleep(0.2)
         assert srv.dropped == 1                       # the request was really closed, so the server can stop generating
@@ -255,13 +262,15 @@ def well_formed(messages):
 
 
 async def test_cancel_during_a_command_leaves_a_history_the_model_server_accepts(mock_server, tmp_path):
-    srv = await mock_server([call("run", command="sleep 3"), {"content": "moving on"}])
-    async with Session.open(config(tmp_path, srv.url)) as s:
-        asyncio.get_running_loop().call_later(0.8, s.cancel)
+    srv = await mock_server([call("run", command="touch started; sleep 3"), {"content": "moving on"}])
+    cfg = config(tmp_path, srv.url)
+    async with Session.open(cfg) as s:
+        stopper = asyncio.create_task(cancel_when(s, cfg.workspace / "started"))
         events = await collect(s.send("start the long command"))
+        await stopper
         assert events[-1] == {"type": "done", "reason": "cancelled"} and kinds(events)[-2] == "tool_call"
         events = await collect(s.send("never mind, something else"))
-        assert events[-1] == {"type": "done", "reason": "answer"}
+        assert kinds(events) == ["usage", "done"] and events[-1] == {"type": "done", "reason": "answer"}
         sent = srv.requests[1]["messages"]
         assert well_formed(sent) and [m["role"] for m in sent] == ["system", "user", "assistant", "tool", "user"]
 
@@ -377,3 +386,28 @@ async def test_old_checkpoints_are_removed_so_the_database_does_not_grow_with_ev
     async with Session.open(cfg, session_id=sid) as s:
         assert len(await s.messages()) == 28 and await s.undo()
         assert len(await s.messages()) == 26
+
+
+async def test_a_cut_off_tool_call_is_never_run_and_the_complete_one_is(mock_server, tmp_path):
+    cut = {"tool_calls": [{"id": "x", "name": "write_file", "arguments": '{"file_path": "/a.txt", "content": "hel'}], "finish_reason": "length"}
+    srv = await mock_server([cut, call("write_file", file_path="/a.txt", content="hello\n"), {"content": "written"}])
+    cfg = config(tmp_path, srv.url, check_ran_code=False)
+    async with Session.open(cfg) as s:
+        events = await collect(s.send("write it"))
+    assert events[-1] == {"type": "done", "reason": "answer"} and (cfg.workspace / "a.txt").read_text() == "hello\n"
+    assert len(srv.requests) == 3 and well_formed(srv.requests[2]["messages"])
+    assert json.loads(srv.requests[1]["messages"][2]["tool_calls"][0]["function"]["arguments"]) == {}
+
+
+async def test_the_same_call_id_in_two_turns_does_not_break_the_history_after_a_cancel(mock_server, tmp_path):
+    dup = lambda command: {"tool_calls": [{"id": "dup", "name": "run", "arguments": json.dumps({"command": command})}]}
+    srv = await mock_server([dup("echo one"), {"content": "first"}, dup("touch started; sleep 3"), {"content": "third"}])
+    cfg = config(tmp_path, srv.url)
+    async with Session.open(cfg) as s:
+        await collect(s.send("one"))
+        stopper = asyncio.create_task(cancel_when(s, cfg.workspace / "started"))
+        await collect(s.send("two"))
+        await stopper
+        events = await collect(s.send("three"))
+    assert [e for e in events if e["type"] in ("notice", "error")] == []
+    assert events[-1] == {"type": "done", "reason": "answer"} and well_formed(srv.requests[3]["messages"])

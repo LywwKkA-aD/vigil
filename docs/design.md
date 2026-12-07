@@ -238,7 +238,7 @@ no network, read-only root, timeout kill):
 - long output is offloaded to a file the model can read in parts.
 
 Accepted: secrets inside the workspace are readable by the model (there is no network to send them over), and files in
-the workspace can be damaged (git). Known limit: after a cancel a sandboxed command may run on until its timeout.
+the workspace can be damaged (git). A cancel, a timeout or runaway output kills the command's whole process group.
 
 ### 5.7 Quality mechanisms
 
