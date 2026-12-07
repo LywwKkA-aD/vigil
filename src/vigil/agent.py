@@ -10,6 +10,7 @@ from langchain.agents import create_agent
 from langchain.agents.middleware import (AgentMiddleware, HumanInTheLoopMiddleware, ModelCallLimitMiddleware,
                                          ModelRetryMiddleware, ToolErrorMiddleware)
 
+from vigil.annotate import Annotations
 from vigil.artifacts import session_dir
 from vigil.budget import StepBudget
 from vigil.checks import RanCodeCheck, RequirementCheck
@@ -91,6 +92,8 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
         Compaction(cfg, model, session_id, frame.reattach),
         ToolErrorMiddleware(_tool_error),
         RealPaths(workspace),
+        # after RealPaths: it sees paths as the file tools do
+        *([Annotations(cfg, scratch(cfg))] if cfg.hints == "on" else []),
         # A connection that fails is tried again; a server that took the request and stayed silent is not: it is most
         # likely still working on it, and a second copy would only wait behind the first.
         ModelRetryMiddleware(max_retries=2, on_failure="error",
