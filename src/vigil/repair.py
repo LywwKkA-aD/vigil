@@ -6,8 +6,8 @@
   never a call: text the model read must not become an action.
 - An answer that is nothing but such blocks on a request that declared no tools (the last step of a run) becomes
   invalid calls too: raw markup is never the answer.
-- A call whose arguments do not fit the tool's parameters (a command sent as a list) becomes an invalid call before
-  approvals or tools see it: nothing downstream has to cope with arguments of the wrong type.
+- A reply none of whose calls fits its tool's parameters (a command sent as a list) gets invalid calls before
+  approvals or tools see them. Next to a call that fits, such a call goes on, and the tool rejects it with its own error.
 - A reply whose only tool calls are invalid gets an error result for each and the model is asked again in the same
   run. After `max_retries` broken replies in a row the run ends with a plain notice.
 """
@@ -68,18 +68,20 @@ def _misfit(call: dict, schemas: dict[str, type[BaseModel]]) -> str | None:
 
 
 def _checked(msg: AIMessage, schemas: dict[str, type[BaseModel]]) -> AIMessage:
-    """The reply with every call whose arguments do not fit its tool moved to the invalid calls."""
-    valid, invalid = [], list(msg.invalid_tool_calls)
+    """The reply with its calls moved to the invalid calls when none of them fits its tool. When some call fits, the
+    reply is left as it is: the tools reject the others with their own error, and the model sees what it sent. An
+    invalid call next to valid ones would get no result of ours, only the framework's generic one, and the framework
+    would rewrite (and the run would show again) the whole history to add it."""
+    if not msg.tool_calls:
+        return msg
+    invalid = []
     for c in msg.tool_calls:
         if (problem := _misfit(c, schemas)) is None:
-            valid.append(c)
-        else:
-            sent = json.dumps(c["args"], ensure_ascii=False, default=str)[:500]
-            invalid.append(invalid_tool_call(name=c["name"], args="{}", id=c["id"],
-                                             error=f"{problem}; the arguments received were: {sent}"))
-    if len(valid) == len(msg.tool_calls):
-        return msg
-    return msg.model_copy(update={"tool_calls": valid, "invalid_tool_calls": invalid})
+            return msg
+        sent = json.dumps(c["args"], ensure_ascii=False, default=str)[:500]
+        invalid.append(invalid_tool_call(name=c["name"], args="{}", id=c["id"],
+                                         error=f"{problem}; the arguments received were: {sent}"))
+    return msg.model_copy(update={"tool_calls": [], "invalid_tool_calls": [*msg.invalid_tool_calls, *invalid]})
 
 
 def _trailing(text: str) -> tuple[list[re.Match], int]:

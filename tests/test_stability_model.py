@@ -107,6 +107,20 @@ async def test_a_host_command_written_as_a_list_goes_back_to_the_model_instead_o
     assert events[-1] == {"type": "done", "reason": "answer"}
 
 
+async def test_a_call_with_wrong_argument_types_next_to_a_good_call_is_told_why_and_the_history_is_not_shown_again(
+        mock_server, tmp_path):
+    srv = await mock_server([{"tool_calls": [{"id": "a", "name": "run", "arguments": '{"command": "echo hi"}'},
+                                             {"id": "b", "name": "read_file", "arguments": '{"file_path": 5}'}]},
+                             {"content": "done"}])
+    [events] = await ask(config(tmp_path, srv.url), "go")
+    results = {e["name"]: e for e in events if e["type"] == "tool_result"}
+    assert results["run"]["ok"] and "hi" in results["run"]["text"], results
+    assert "file_path" in results["read_file"]["text"] and "string" in results["read_file"]["text"], results["read_file"]
+    calls = [e["id"] for e in events if e["type"] == "tool_call"]
+    assert len(calls) == len(set(calls)) == 2, [e["type"] for e in events]
+    assert said(events, "answer") == ["done"], events
+
+
 # ---- replies that are not answers
 
 async def test_a_reply_with_thinking_and_no_answer_is_reported(bad_server, tmp_path):
