@@ -168,6 +168,16 @@ def _skills(cfg: Config) -> int:
     return 0
 
 
+def quiet_stdout() -> None:
+    """Send what is still to be printed to /dev/null: the reader of standard output has gone (a closed pipe)."""
+    try:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        os.close(devnull)
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
 def _run(cfg: Config, args, stdin: str | None) -> int:
     from vigil.headless import run_task
     text, problem = _read_task(args.task, stdin)
@@ -188,7 +198,10 @@ def _run(cfg: Config, args, stdin: str | None) -> int:
     if hasattr(sys.stdout, "reconfigure"):                   # a locale that cannot show every character: the answer
         sys.stdout.reconfigure(errors="replace")             # is printed with ?, and --json keeps it whole
     if result["answer"]:
-        print(result["answer"])
+        try:
+            print(result["answer"], flush=True)
+        except BrokenPipeError:                              # | head -1: the reader has what it wanted
+            quiet_stdout()
     code = 0
     if result["error"]:
         print(f"vigil: {result['error']}", file=sys.stderr)
