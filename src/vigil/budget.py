@@ -21,6 +21,9 @@ LAST = ("[Step budget] This is the last step of this run: you cannot use tools a
         "on what you could not verify.")
 
 NOTHING = "The run reached its step limit and the model gave no answer. Ask it to continue, or to answer from what it has."
+LIMIT = "vigil_step_limit"         # on the NOTHING reply: /retry continues such a run instead of starting it again
+CONTINUE = ("[Step budget] The engineer asks to continue: go on with the request from where the run stopped at its step "
+            "limit. Do not repeat steps that already succeeded.")
 
 
 def _wants_tools(response) -> bool:
@@ -34,7 +37,7 @@ def _without_calls(response):
     for i, m in enumerate(messages):
         if isinstance(m, AIMessage) and (m.tool_calls or m.invalid_tool_calls):
             answered = isinstance(m.content, str) and bool(m.content.strip())
-            extra = m.additional_kwargs if answered else {**m.additional_kwargs, "vigil_notice": True}
+            extra = m.additional_kwargs if answered else {**m.additional_kwargs, "vigil_notice": True, LIMIT: True}
             messages[i] = m.model_copy(update={"tool_calls": [], "invalid_tool_calls": [], "additional_kwargs": extra,
                                                "content": m.content if answered else NOTHING})
     return response

@@ -15,11 +15,12 @@ from dataclasses import fields
 from pathlib import Path
 from typing import Any, AsyncIterator
 
-from langchain_core.messages import HumanMessage, RemoveMessage
+from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.types import Command
 
 from vigil.agent import build_agent
+from vigil.budget import CONTINUE, LIMIT
 from vigil.frame import Frame, make_frame, probed_frame
 from vigil.checks import NOTE
 from vigil.compact import REQUEST, SUMMARY, compact, is_request
@@ -288,7 +289,7 @@ class Session:
             yield event
 
     async def retry(self) -> AsyncIterator[dict]:
-        """Continue a run that stopped (error, cancel), or ask the last request again if it had finished."""
+        """Continue a run that stopped (error, cancel, step limit), or ask the last request again if it had finished."""
         state = await self.agent.aget_state(self._config)
         messages = state.values.get("messages", [])
         found = _last_request(messages)
@@ -297,6 +298,9 @@ class Session:
         elif state.next:                           # its request may have been compacted away: it continues all the same
             self._write({"type": "retry", "mode": "continue"})
             stream = self._run(None)
+        elif messages and isinstance(messages[-1], AIMessage) and messages[-1].additional_kwargs.get(LIMIT):
+            self._write({"type": "retry", "mode": "continue"})       # the steps stay; a fresh budget goes on from them
+            stream = self._run({"messages": [HumanMessage(CONTINUE, additional_kwargs={NOTE: "continue"})]})
         elif found is None or found[1] is None:
             stream = self._failed("there is nothing to retry" if found is None else
                                   "the last request was replaced by a summary and cannot be asked again; type it again")

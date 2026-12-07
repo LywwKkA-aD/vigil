@@ -93,3 +93,29 @@ async def test_retry_after_a_run_whose_request_was_compacted_asks_the_engineers_
         await collect(s.retry())
     asked = srv.requests[-1]["messages"][-1]["content"]
     assert asked == "please do the two steps", asked[:120]
+
+
+# ---- /retry after a run that stopped at its step limit
+
+
+async def test_retry_after_the_step_limit_continues_the_work_instead_of_starting_over(mock_server, tmp_path):
+    srv = await mock_server([call("run", command="echo step 1"), call("run", command="echo step 2"), call("run", command="echo step 3"),
+                             {"content": "continuing from step 3"}])
+    cfg = config(tmp_path, srv.url, run_limit=2, check_ran_code=False)
+    async with Session.open(cfg) as s:
+        events = await collect(s.send("a long task"))
+        assert events[-1] == {"type": "done", "reason": "stopped"}
+        await collect(s.retry())                          # /help: "continue a stopped answer"
+    sent = [m.get("content") or "" for m in srv.requests[-1]["messages"]]
+    assert any("step 1" in str(c) for c in sent), "the work done before the stop was thrown away"
+
+
+async def test_retry_after_the_step_limit_continues_the_run_and_keeps_its_steps(mock_server, tmp_path):
+    srv = await mock_server([call("run", command="echo found > a.txt"), call("run", command="echo 2"),
+                             call("run", command="echo 3"), call("run", command="echo 4"), {"content": "answer"}])
+    async with Session.open(config(tmp_path, srv.url, run_limit=3, check_ran_code=False)) as s:
+        events = await collect(s.send("investigate"))
+        assert events[-1] == {"type": "done", "reason": "stopped"}
+        await collect(s.retry())
+        kinds = [m.type for m in await s.messages()]
+    assert kinds.count("tool") >= 2, kinds                      # the steps of the stopped run are still there
