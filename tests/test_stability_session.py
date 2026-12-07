@@ -409,3 +409,19 @@ async def test_a_damaged_checkpoint_database_is_named_in_a_headless_run(mock_ser
     (tmp_path / "state" / "checkpoints.sqlite").write_bytes(DAMAGED)
     result = await run_task(cfg, "hello")
     assert result["answer"] == "" and "checkpoints.sqlite" in result["error"] and not result["unreachable"], result
+
+
+async def test_the_tunnel_of_a_killed_vigil_does_not_outlive_the_next_one(remote, launch):
+    url, args, env, pids = await remote([{"content": "first answer"}, {"content": "second answer"}])
+    term = launch(url, *args, env_extra=env)
+    await term.wait_for("0K/131K")
+    term.process.kill()                                 # vigil crashed or was killed
+    term.process.wait()
+    term = launch(url, *args, "-c", env_extra=env)
+    await term.wait_for("0K/131K")
+    term.send("hello\r")
+    await term.wait_for("first answer")
+    term.send("/quit\r")
+    await term.wait_exit()
+    assert await wait_until(lambda: not [pid for pid in map(int, pids.read_text().split()) if alive(pid)]), \
+        "an ssh tunnel is still running"

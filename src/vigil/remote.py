@@ -3,6 +3,7 @@
 ~/.ssh/config, so no address, user name or key is known to this program."""
 import asyncio
 import shlex
+import shutil
 from urllib.parse import urlparse
 
 from vigil.config import Config
@@ -11,6 +12,32 @@ from vigil.shell import run_command
 ACTIONS = ("start", "stop", "status")
 _SSH = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
 _KEEP = ["-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"]
+
+
+_guard: list[str] | None = None
+
+
+async def _orphan_guard() -> list[str]:
+    """The prefix `setpriv --pdeathsig TERM`: the kernel stops ssh when this program dies, even by SIGKILL or a crash,
+    so a port forward never outlives it. Empty when setpriv is missing or too old: the tunnel then works as before."""
+    global _guard
+    if _guard is None:
+        _guard = []
+        path = shutil.which("setpriv")
+        if path:
+            probe = None
+            try:
+                probe = await asyncio.create_subprocess_exec(path, "--pdeathsig", "TERM", "true", stdin=asyncio.subprocess.DEVNULL,
+                                                             stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+                if await asyncio.wait_for(probe.wait(), 5) == 0:
+                    _guard = [path, "--pdeathsig", "TERM"]
+            except (OSError, asyncio.TimeoutError):
+                pass
+            finally:
+                if probe is not None and probe.returncode is None:
+                    probe.kill()
+                    await probe.wait()
+    return _guard
 
 
 class RemoteError(Exception):
@@ -62,7 +89,7 @@ class Tunnel:
         ports = [pair for pair in forwards(self.cfg) if not await _listening(pair[0])]
         if not ports:
             return
-        argv = ["ssh", "-N", *_SSH, *_KEEP, *shlex.split(self.cfg.ssh_options)]
+        argv = [*await _orphan_guard(), "ssh", "-N", *_SSH, *_KEEP, *shlex.split(self.cfg.ssh_options)]
         for here, there in ports:
             argv += ["-L", f"127.0.0.1:{here}:127.0.0.1:{there}"]
         self._said = []
