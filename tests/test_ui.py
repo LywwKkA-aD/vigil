@@ -230,3 +230,15 @@ def test_the_final_answer_is_not_printed_twice_but_shown_when_a_check_changed_it
 def test_a_thinking_trim_is_one_line_and_the_status_shows_the_smaller_context():
     out, renderer = render([{"type": "thinking_trim", "before": 98_500, "after": 60_200, "replies": 12}])
     assert "thinking of 12 earlier steps dropped: 98K → 60K tokens" in out and renderer.status.context_used == 60_200
+
+
+def test_pinned_and_hinted_skills_are_one_line_each():
+    out, _ = render([{"type": "skills", "pinned": ["verify-code"], "hinted": ["config-audit", "rule-evaluation"]}])
+    assert "◇ skill attached: verify-code" in out and "◇ skills named to the model: config-audit, rule-evaluation" in out
+    out, _ = render([{"type": "skills", "pinned": [], "hinted": []}])
+    assert out.strip() == ""
+
+
+@pytest.mark.parametrize("line, expected", [("/skill verify-code", ("skill", "verify-code")), ("/skills", ("skills", ""))])
+def test_the_skill_commands_parse(line, expected):
+    assert parse(line) == expected

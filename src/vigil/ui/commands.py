@@ -12,7 +12,9 @@ HELP = """\
 /compact                 replace the older part of the conversation by a summary (happens by itself when the context fills up)
 /model start|stop|status  the model servers (your models_command, here or on the remote machine)
 /theme [name]            colours: ember, ember-light or terminal
-/trust [off]             read this workspace's AGENTS.md and trust it as instructions from the next session; off withdraws it
+/trust [off]             read this workspace's AGENTS.md and .vigil/skills/ and trust them from the next session; off withdraws it
+/skills                  the skills of this session, and the ones it could not load
+/skill <name>            attach a skill's text to your next request
 /untrust                 the same as /trust off
 /new                     start a new session
 /resume [id]             list the sessions of this workspace, or continue one

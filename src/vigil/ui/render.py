@@ -204,6 +204,11 @@ class Renderer:
             self._settle()
             self._finish_call(event)
             self._activity(None)
+        elif kind == "skills":
+            if event.get("pinned"):
+                self._print(Text(f"◇ skill attached: {sanitize(', '.join(event['pinned']))}", style=self.look.dim))
+            if event.get("hinted"):
+                self._print(Text(f"◇ skills named to the model: {sanitize(', '.join(event['hinted']))}", style=self.look.dim))
         elif kind == "requirements":
             if event["items"]:
                 self._print(Text(f"◇ {len(event['items'])} requirements noted", style=self.look.dim))
