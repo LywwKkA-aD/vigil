@@ -41,3 +41,20 @@ async def test_an_edit_that_failed_is_not_code_that_was_changed(mock_server, tmp
               {"content": "a.py does not contain print(7); I left it unchanged."}, {"content": "again"}]
     messages, srv = await ask(mock_server, tmp_path, script, answer_checks=False)
     assert sent_back(srv) == [] and len(srv.requests) == 2
+
+
+def test_the_closest_lines_of_a_large_file_with_long_lines_are_found_quickly():
+    """closest() runs inside the event loop: while it works the terminal is frozen and Esc cannot act. A 1 MB file
+    of 1000-character lines (a wide CSV, JSON lines) took about 20 s, one long line of 50 000 characters a minute."""
+    import random
+    import time
+
+    from vigil.nearmiss import closest
+    rng = random.Random(1)
+    row = lambda width: ",".join(str(rng.randint(0, 9999)) for _ in range(width))     # noqa: E731
+    wide = "\n".join(row(200) for _ in range(1000))
+    long = row(10_000)
+    start = time.monotonic()
+    closest(wide, row(200))
+    closest(long, long[:20_000] + "x" + long[20_001:])
+    assert time.monotonic() - start < 5
