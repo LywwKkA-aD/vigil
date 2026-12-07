@@ -4,6 +4,8 @@
   is nothing but such blocks, or when there is no answer at all and the thinking ends with them; it must name a
   declared tool and have JSON-object arguments. Markup that is quoted from a file or followed by more text is
   never a call: text the model read must not become an action.
+- A call whose arguments do not fit the tool's parameters (a command sent as a list) becomes an invalid call before
+  approvals or tools see it: nothing downstream has to cope with arguments of the wrong type.
 - A reply whose only tool calls are invalid gets an error result for each and the model is asked again in the same
   run. After `max_retries` broken replies in a row the run ends with a plain notice.
 """
@@ -14,7 +16,9 @@ from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware, ModelResponse, hook_config
 from langchain_core.messages import AIMessage, ToolMessage
-from langchain_core.messages.tool import tool_call
+from langchain_core.messages.tool import invalid_tool_call, tool_call
+from langchain_core.tools import BaseTool
+from pydantic import BaseModel, ValidationError
 
 _MARKUP = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.S)
 NOTICE = ("Stopped: the model sent a broken tool call {n} times in a row and nothing was executed. "
@@ -32,6 +36,45 @@ def _declared(tools: list[Any]) -> set[str]:
         if name:
             names.add(name)
     return names
+
+
+def _schemas(tools: list[Any]) -> dict[str, type[BaseModel]]:
+    """The parameter models of the declared tools, as the tools themselves validate their arguments."""
+    found = {}
+    for t in tools or []:
+        schema = getattr(t, "tool_call_schema", None) if isinstance(t, BaseTool) else None
+        if isinstance(schema, type) and issubclass(schema, BaseModel):
+            found[t.name] = schema
+    return found
+
+
+def _misfit(call: dict, schemas: dict[str, type[BaseModel]]) -> str | None:
+    """Why the call's arguments do not fit its tool's parameters, or None when they fit (or the tool is unknown here)."""
+    schema = schemas.get(call["name"])
+    if schema is None:
+        return None
+    try:
+        schema.model_validate(call["args"])
+    except ValidationError as e:
+        return "; ".join(f"{'.'.join(map(str, err['loc'])) or 'arguments'}: {err['msg']}" for err in e.errors()[:3])
+    except Exception:              # noqa: BLE001 - a schema that cannot judge leaves the call to the tool's own check
+        return None
+    return None
+
+
+def _checked(msg: AIMessage, schemas: dict[str, type[BaseModel]]) -> AIMessage:
+    """The reply with every call whose arguments do not fit its tool moved to the invalid calls."""
+    valid, invalid = [], list(msg.invalid_tool_calls)
+    for c in msg.tool_calls:
+        if (problem := _misfit(c, schemas)) is None:
+            valid.append(c)
+        else:
+            sent = json.dumps(c["args"], ensure_ascii=False, default=str)[:500]
+            invalid.append(invalid_tool_call(name=c["name"], args="{}", id=c["id"],
+                                             error=f"{problem}; the arguments received were: {sent}"))
+    if len(valid) == len(msg.tool_calls):
+        return msg
+    return msg.model_copy(update={"tool_calls": valid, "invalid_tool_calls": invalid})
 
 
 def _trailing(text: str) -> tuple[list[re.Match], int]:
@@ -82,18 +125,21 @@ class ToolCallRepair(AgentMiddleware):
     async def awrap_model_call(self, request, handler):
         response = await handler(request)
         messages = response.result if isinstance(response, ModelResponse) else [response]
-        names = _declared(request.tools)
+        names, schemas = _declared(request.tools), _schemas(request.tools)
         for i, msg in enumerate(messages):
-            if not isinstance(msg, AIMessage) or msg.tool_calls or msg.invalid_tool_calls:
+            if not isinstance(msg, AIMessage):
+                continue
+            if msg.tool_calls or msg.invalid_tool_calls:
+                messages[i] = _checked(msg, schemas)
                 continue
             content = msg.content if isinstance(msg.content, str) else ""
             calls, source = _calls_in(content, names, whole=True), "content"
             if not calls and not content.strip():
                 calls, source = _calls_in(msg.additional_kwargs.get("reasoning_content") or "", names, whole=False), "reasoning"
             if calls:
-                messages[i] = msg.model_copy(update={
+                messages[i] = _checked(msg.model_copy(update={
                     "tool_calls": calls, "content": "" if source == "content" else msg.content,
-                    "additional_kwargs": {**msg.additional_kwargs, "repaired_from": source}})
+                    "additional_kwargs": {**msg.additional_kwargs, "repaired_from": source}}), schemas)
         return response
 
     @hook_config(can_jump_to=["model"])
@@ -107,7 +153,7 @@ class ToolCallRepair(AgentMiddleware):
             return None
         results = [ToolMessage(tool_call_id=c["id"], name=c.get("name") or "unknown", status="error",
                                content=f"This tool call was not executed: {c.get('error') or 'invalid arguments'}. "
-                                       "Send the call again with complete JSON arguments.")
+                                       "Send the call again with complete JSON arguments that fit the tool's parameters.")
                    for c in last.invalid_tool_calls]
         broken_in_a_row = 0
         for msg in reversed(messages):

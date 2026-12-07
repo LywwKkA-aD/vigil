@@ -67,7 +67,8 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
     allow = session_allow if session_allow is not None else set()
 
     def needs_approval(request) -> bool:
-        return (request.tool_call["args"].get("command"), str(workspace)) not in allow
+        command = request.tool_call["args"].get("command")
+        return not isinstance(command, str) or (command, str(workspace)) not in allow
 
     # File tools see the workspace; tool output that is too long for the conversation is set aside in this session's
     # folder under the state directory and shown to the model as /.vigil/..., so nothing appears in the user's project.

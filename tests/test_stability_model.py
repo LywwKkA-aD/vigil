@@ -1,0 +1,107 @@
+"""Stability of the model client and the run's events: what a misbehaving server or a careless model reply does to a
+run. Each test names the behaviour the engineer meets; tests/badserver.py plays a server that misbehaves."""
+import asyncio
+import json
+import os
+import sys
+
+import pytest
+
+from tests.badserver import DONE, BadServer, chunk
+from tests.ptyterm import PtyTerminal
+from vigil.cli import main
+from vigil.config import Config
+from vigil.headless import run_task
+from vigil.sandbox import sandbox_available
+from vigil.session import Session
+
+pytestmark = pytest.mark.skipif(not sandbox_available(), reason="bwrap is not installed")
+START = chunk({"role": "assistant", "content": None})
+
+
+def call(name, **args):
+    return {"tool_calls": [{"id": f"id-{name}", "name": name, "arguments": json.dumps(args)}]}
+
+
+@pytest.fixture
+async def bad_server():
+    servers = []
+
+    async def start(script):
+        srv = BadServer(script)
+        await srv.start()
+        servers.append(srv)
+        return srv
+
+    yield start
+    for srv in servers:
+        await srv.drop_all()
+        await srv.stop()
+
+
+@pytest.fixture
+def launch(tmp_path):
+    terminals = []
+    (tmp_path / "ws").mkdir(exist_ok=True)
+
+    def start(url, *extra):
+        env = {**os.environ, "VIGIL_STATE_DIR": str(tmp_path / "state"), "XDG_CONFIG_HOME": str(tmp_path / "cfg"),
+               "TERM": "xterm-256color"}
+        env.pop("NO_COLOR", None)
+        term = PtyTerminal([sys.executable, "-m", "vigil", "--workspace", str(tmp_path / "ws"), "--set", f"base_url={url}", *extra],
+                           env, str(tmp_path))
+        terminals.append(term)
+        return term
+
+    yield start
+    for term in terminals:
+        term.close()
+
+
+def config(tmp_path, url, **kw):
+    ws = tmp_path / "ws"
+    ws.mkdir(exist_ok=True)
+    return Config.load(None, workspace=ws, state_dir=tmp_path / "state", base_url=url, **kw)
+
+
+async def ask(cfg, *texts):
+    """Each request in one session; the events of each."""
+    out = []
+    async with Session.open(cfg) as s:
+        for text in texts:
+            out.append([e async for e in (s.retry() if text == "/retry" else s.send(text))])
+    return out
+
+
+async def answer_all(session, stream, decision):
+    """Run a turn to its end, answering every approval with `decision`; returns all events."""
+    events = []
+    while True:
+        batch = [e async for e in stream]
+        events += batch
+        waiting = [e for e in batch if e["type"] == "approval_request"]
+        if not waiting:
+            return events
+        stream = session.resume({e["id"]: decision for e in waiting})
+
+
+def said(events, *kinds):
+    return [e["text"] for e in events if e["type"] in kinds]
+
+
+# ---- tool calls the server should not have sent
+
+async def test_a_host_command_sent_as_a_list_goes_back_to_the_model_and_the_run_goes_on(bad_server, tmp_path):
+    srv = await bad_server([call("run_host", command=["ls", "-la"]), {"content": "ok"}, {"content": "ok"}])
+    first, again = await ask(config(tmp_path, srv.url), "list the files", "/retry")
+    assert not said(first, "error"), said(first, "error")
+    assert not said(again, "error"), said(again, "error")
+
+
+async def test_a_host_command_written_as_a_list_goes_back_to_the_model_instead_of_ending_the_turn(mock_server, tmp_path):
+    srv = await mock_server([{"tool_calls": [{"id": "h", "name": "run_host", "arguments": '{"command": ["ls", "-la"]}'}]},
+                             {"content": "I will write it as one string"}])
+    async with Session.open(config(tmp_path, srv.url)) as s:
+        events = await answer_all(s, s.send("list the files on the host"), {"type": "reject", "message": "no"})
+    assert not [e for e in events if e["type"] == "error"], [e for e in events if e["type"] == "error"]
+    assert events[-1] == {"type": "done", "reason": "answer"}
