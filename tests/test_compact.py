@@ -106,3 +106,13 @@ def test_a_part_too_small_to_be_worth_a_summary_is_not_replaced():
     ai = AIMessage("", tool_calls=[{"id": "1", "name": "run", "args": {}}])
     history = [HumanMessage("a short request"), ai, ToolMessage("r" * 30_000, tool_call_id="1")]
     assert split(history, keep_tokens=500) is None        # only the request could be replaced: a summary would be longer
+
+
+def test_thinking_that_is_sent_back_counts_in_the_size_and_the_estimate():
+    from vigil.compact import _size, estimate
+    plain = AIMessage("", tool_calls=[{"id": "1", "name": "run", "args": {}}])
+    thought = plain.model_copy(update={"additional_kwargs": {"reasoning_content": "I weigh the options. " * 300}})
+    assert _size(thought) >= _size(plain) + 1500
+    assert _size(thought, thinking=False) == _size(plain)                  # send_thinking = off: it is not sent
+    history = [HumanMessage("go"), thought, ToolMessage("ok", tool_call_id="1")]
+    assert estimate(history) >= 1500 and estimate(history, thinking=False) < 100

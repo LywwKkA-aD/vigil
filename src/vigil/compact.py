@@ -13,6 +13,7 @@ from langgraph.config import get_config, get_stream_writer
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
 from vigil.config import Config
+from vigil.thinking import sent_thinking
 
 SUMMARY = "vigil_summary"
 SIDE = {"tags": ["nostream"]}          # the summary request is not part of the answer stream
@@ -42,41 +43,42 @@ def _text(content) -> str:
     return str(content)
 
 
-def _size(message: AnyMessage) -> int:
-    """A cautious estimate of a message's size in tokens (the real count is only known for whole requests)."""
+def _size(message: AnyMessage, thinking: bool = True) -> int:
+    """A cautious estimate of a message's size in tokens (the real count is only known for whole requests).
+    `thinking`: the thinking of earlier replies is sent back with them (send_thinking = all), so it counts."""
     calls = json.dumps(getattr(message, "tool_calls", None) or "", ensure_ascii=False) if isinstance(message, AIMessage) else ""
-    text = _text(message.content) + calls
+    text = _text(message.content) + calls + ((sent_thinking(message) or "") if thinking else "")
     # Prose is about 3.5 characters per token. Digits and line breaks are close to one token each: `seq 1 2500`
     # (11 K characters) was 10 K tokens on the real model, and a count by length alone made compaction miss it.
     dense = sum(1 for c in text if c.isdigit() or c == "\n")
     return (len(text) - dense) // 3 + (dense * 9) // 10 + 4
 
 
-def estimate(messages: list[AnyMessage]) -> int:
+def estimate(messages: list[AnyMessage], thinking: bool = True) -> int:
     """Tokens the next request will hold: the server's own count at the last reply, plus what was added since."""
     for i in range(len(messages) - 1, -1, -1):
         used = getattr(messages[i], "usage_metadata", None)
         if isinstance(messages[i], AIMessage) and used and used.get("input_tokens"):
-            return used["input_tokens"] + (used.get("output_tokens") or 0) + sum(_size(m) for m in messages[i + 1:])
-    return sum(_size(m) for m in messages)
+            return used["input_tokens"] + (used.get("output_tokens") or 0) + sum(_size(m, thinking) for m in messages[i + 1:])
+    return sum(_size(m, thinking) for m in messages)
 
 
-def split(messages: list[AnyMessage], keep_tokens: int) -> int | None:
+def split(messages: list[AnyMessage], keep_tokens: int, thinking: bool = True) -> int | None:
     """Where the kept part starts: as much of the end as fits into `keep_tokens`, never starting with a tool result
     (it must stay with the call that asked for it), and at least the last step. None: there is nothing to replace."""
     starts = [i for i in range(1, len(messages)) if not isinstance(messages[i], ToolMessage)]
-    if not starts or sum(_size(m) for m in messages) <= keep_tokens:
+    if not starts or sum(_size(m, thinking) for m in messages) <= keep_tokens:
         return None
     size, fitting = 0, None
     for i in range(len(messages) - 1, 0, -1):
-        size += _size(messages[i])
+        size += _size(messages[i], thinking)
         if size > keep_tokens:
             break
         if i in starts:
             fitting = i
     start = fitting if fitting is not None else starts[-1]
     replaced = messages[:start]
-    if sum(_size(m) for m in replaced) < WORTH or all(m.additional_kwargs.get(SUMMARY) for m in replaced):
+    if sum(_size(m, thinking) for m in replaced) < WORTH or all(m.additional_kwargs.get(SUMMARY) for m in replaced):
         return None
     return start
 
@@ -114,7 +116,8 @@ def _save(cfg: Config, session_id: str, text: str) -> str:
 async def compact(messages: list[AnyMessage], model, cfg: Config, session_id: str) -> tuple[list, dict] | None:
     """Returns the state update that replaces the older part, and what happened; None when there is nothing to
     replace. Raises RuntimeError when the summary could not be made; nothing has been changed then."""
-    start = split(messages, int(cfg.context_tokens * KEEP))
+    thinking = cfg.send_thinking == "all"
+    start = split(messages, int(cfg.context_tokens * KEEP), thinking)
     if start is None:
         return None
     replaced, kept = messages[:start], messages[start:]
@@ -139,7 +142,7 @@ async def compact(messages: list[AnyMessage], model, cfg: Config, session_id: st
     head = HumanMessage(text, additional_kwargs={SUMMARY: True})
     # The token counts stored on the kept replies describe requests that no longer exist.
     kept = [m.model_copy(update={"usage_metadata": None}) if isinstance(m, AIMessage) else m for m in kept]
-    info = {"type": "compaction", "before": estimate(messages), "after": estimate([head, *kept]), "file": path,
+    info = {"type": "compaction", "before": estimate(messages, thinking), "after": estimate([head, *kept], thinking), "file": path,
             "replaced": len(replaced)}
     return [RemoveMessage(id=REMOVE_ALL_MESSAGES), head, *kept], info
 
@@ -153,7 +156,7 @@ class Compaction(AgentMiddleware):
 
     async def abefore_model(self, state, runtime):
         messages = state["messages"]
-        size, most = estimate(messages), self.cfg.context_tokens
+        size, most = estimate(messages, self.cfg.send_thinking == "all"), self.cfg.context_tokens
         if size < most * self.cfg.compact_at and size + self.cfg.max_tokens < most:
             return None
         write = get_stream_writer()
