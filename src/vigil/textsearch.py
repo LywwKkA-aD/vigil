@@ -29,7 +29,7 @@ def ripgrep(rg: str, pattern: str, base: Path, include_glob: str | None, max_cou
     try:
         process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                    cwd=str(base) if directory else None)
-    except OSError:
+    except (OSError, ValueError):                         # ValueError: a NUL in the pattern; the caller searches itself
         return None, False
     timed_out = threading.Event()
 
