@@ -171,7 +171,9 @@ class Renderer:
         self._drawn_at = 0.0
         self._thinking = ""
         self._thinking_since = 0.0
-        self._calls: dict[str, tuple[dict, float]] = {}
+        self._calls: dict[str, tuple[dict, float]] = {}       # calls shown as running
+        self._asked: dict[str, tuple[dict, float]] = {}       # calls of an approval question: none runs before an answer
+        self._unseen: list[dict] = []
         self._finished: dict[str, None] = {}     # ids of the last steps shown with their result, oldest first
         self._after_step = False        # the last thing printed was a step (thinking, a tool), not answer text
 
@@ -239,10 +241,7 @@ class Renderer:
             if "error" in event:          # it does not run: shown at once, its result (if any comes) is not waited for
                 self._finish_call({"id": event["id"], "name": event["name"], "text": "", "ok": False})
                 return
-            name = sanitize(event["name"])
-            body = Text.assemble((name, self.look.strong), " ", self._fit(summary(event["name"], event["args"]), len(name) + 12),
-                                 (" …", self.look.dim))
-            self._activity(_Busy(self.look, "●", body, time.monotonic(), self._animate))
+            self._running(event["name"], event["args"])
         elif kind == "tool_result":
             if event["id"] not in self._calls and event["id"] in self._finished:
                 return                    # sent again when a run goes on after an approval: shown already
@@ -286,10 +285,45 @@ class Renderer:
             self._print(Text("✘ " + sanitize(event["text"]), style=self.look.err))
         elif kind == "done":
             self._settle()
+            if event.get("reason") == "approval":
+                self._asked.update(self._calls)
+                while len(self._asked) > 256:
+                    del self._asked[next(iter(self._asked))]
+                self._calls.clear()
+            else:                                    # calls still open were cut off: they may have changed things
+                self._unfinished("stopped" if event.get("reason") == "cancelled" else "not finished")
             if event.get("reason") == "cancelled":
                 self._print(Text("■ cancelled", style=self.look.warn))
-                self._calls.clear()
             self.close()
+
+    def approved(self, requests: list[dict]) -> None:
+        """The calls the engineer approved run now, and their results come when they are done: show them as running,
+        so that a command that takes minutes is not taken for a hang, and a stop says it was cut off."""
+        self._unseen = []                  # approved calls whose step was not shown (asked again after a restart)
+        for request in requests:
+            same = [i for i, (call, _) in self._asked.items() if call["name"] == request["name"] and call["args"] == request["args"]]
+            if same:
+                self._calls[same[0]] = (self._asked.pop(same[0])[0], time.monotonic())
+            else:
+                self._unseen.append(request)
+        if requests:
+            self._running(requests[-1]["name"], requests[-1]["args"])
+
+    def _running(self, name, args) -> None:
+        shown = sanitize(str(name))
+        body = Text.assemble((shown, self.look.strong), " ", self._fit(summary(str(name), args), len(shown) + 12),
+                             (" …", self.look.dim))
+        self._activity(_Busy(self.look, "●", body, time.monotonic(), self._animate))
+
+    def _unfinished(self, word: str) -> None:
+        for call, started in self._calls.values():
+            name, took = sanitize(call["name"]), f" {time.monotonic() - started:.1f} s"
+            self._print(Text.assemble(("● ", self.look.warn), (name, self.look.strong), " ",
+                                      self._fit(summary(call["name"], call["args"]), len(name) + len(took) + len(word) + 8),
+                                      "  ", ("■ " + word, self.look.warn), (took, self.look.dim), no_wrap=True,
+                                      overflow="ellipsis"))
+            self._after_step = True
+        self._calls.clear()
 
     def _fit(self, text: str, taken: int) -> str:
         """Shorten text so that a line with `taken` other cells stays on one terminal line."""
@@ -354,7 +388,10 @@ class Renderer:
         self._cut = settled if lines else settled._replace(gap=self._cut.gap)
 
     def _finish_call(self, result: dict) -> None:
-        call, started = self._calls.pop(result["id"], ({"name": result.get("name") or "tool", "args": {}}, time.monotonic()))
+        name = result.get("name") or "tool"
+        alike = [r for r in self._unseen if r["name"] == name]    # one approved call of that name: it is this one
+        call, started = self._calls.pop(result["id"], None) or self._asked.pop(result["id"], None) or \
+            ({"name": name, "args": alike[0]["args"] if len(alike) == 1 else {}}, time.monotonic())
         self._finished[result["id"]] = None
         while len(self._finished) > 256:
             del self._finished[next(iter(self._finished))]
@@ -367,7 +404,7 @@ class Renderer:
         took = f" {time.monotonic() - started:.1f} s"
         colour = self.look.ok if ok else self.look.err
         line = Text.assemble(("● ", colour), (name, self.look.strong), " ",
-                             self._fit(summary(call["name"], call["args"]), len(name) + len(took) + 6),
+                             self._fit(summary(call["name"], call["args"]) if call["args"] else "", len(name) + len(took) + 6),
                              "  ", ("✔" if ok else "✘", colour), (took, self.look.dim), no_wrap=True, overflow="ellipsis")
         self._print(line)
         self._after_step = True

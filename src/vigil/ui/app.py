@@ -156,6 +156,8 @@ class App:
             for press in presses:
                 if press.key == Keys.ControlC:
                     leave()
+                elif press.key == Keys.ControlZ:
+                    self._suspend()
                 else:
                     kept.append(KeyPress(Keys.ControlM, "\r") if press.key == Keys.ControlJ else press)
 
@@ -186,6 +188,8 @@ class App:
             presses = [*self._input.read_keys(), *self._input.flush_keys()]
             if any(p.key == Keys.ControlC for p in presses) or (presses and presses[-1].key == Keys.Escape):
                 stop()
+            elif any(p.key == Keys.ControlZ for p in presses):
+                self._suspend()
 
         before, self._stop = self._stop, stop
         try:
@@ -205,6 +209,14 @@ class App:
                     raise
                 raise _Stopped from None
 
+    def _suspend(self) -> None:
+        """Ctrl-Z. Raw mode makes it a key, not a signal: do what the terminal would have done and stop vigil as a
+        job of the shell, which gets its terminal in the normal mode and with the cursor shown. fg lets the work go
+        on (see _continued). Where no shell can bring it back (no job control), the kernel ignores the stop."""
+        self.renderer.close()                       # the live area starts again with the next thing to show
+        with self._input.cooked_mode():
+            os.kill(0, signal.SIGTSTP)
+
     def _continued(self, prompts: list[PromptSession]) -> None:
         """SIGCONT: the shell stopped vigil and let it go on (kill -TSTP, then fg), and may have put the terminal
         back in its normal mode, where Enter is a new line. Put raw mode back and draw the open prompt again."""
@@ -212,9 +224,9 @@ class App:
             self._input.raw_mode().__enter__()      # the mode vigil started with is put back when it ends
         except termios.error:
             pass
-        for prompt in prompts:
+        for prompt in prompts:          # erased where it is (after a Ctrl-Z it is drawn already), then drawn once
             if prompt.app.is_running:
-                prompt.app.renderer.reset()
+                prompt.app.renderer.erase()
                 prompt.app.invalidate()
 
     def _interrupt(self) -> None:
@@ -233,6 +245,9 @@ class App:
                             requests.append(event)
                         elif event["type"] == "done":
                             reason = event["reason"]
+            except Exception:
+                self.renderer.feed({"type": "done", "reason": "error"})   # what came so far is shown, then the failure
+                raise
             finally:
                 self.renderer.close()
             stream = await self._resume(requests) if reason == "approval" and requests else None
@@ -243,6 +258,7 @@ class App:
         if decisions is None:
             self._say(STOPPED_AT_QUESTION, "warn")
             return None
+        self.renderer.approved([r for r in requests if decisions[r["id"]]["type"] == "approve"])
         return self.session.resume(decisions)
 
     async def _ask(self, requests: list[dict]) -> dict[str, dict] | None:
@@ -439,7 +455,7 @@ class App:
         history = _History(str(history))
         prompt = PromptSession(self._input_line, history=history, multiline=True, key_bindings=keys,
                                input=self._input, prompt_continuation="  ", bottom_toolbar=self._status_bar, style=style,
-                               erase_when_done=True)
+                               erase_when_done=True, enable_suspend=True)
         stops = KeyBindings()
 
         @stops.add("escape")
@@ -447,7 +463,7 @@ class App:
             """Esc at a question stops, like Ctrl-C."""
             event.app.exit(exception=KeyboardInterrupt())
 
-        self._question = PromptSession(input=self._input, style=style, key_bindings=stops)
+        self._question = PromptSession(input=self._input, style=style, key_bindings=stops, enable_suspend=True)
 
         loop, me = asyncio.get_running_loop(), asyncio.current_task()
         loop.add_signal_handler(signal.SIGINT, self._interrupt)
@@ -482,7 +498,10 @@ class App:
                     self._say(f"connecting to {self.cfg.remote}…")
                 await self.tunnel.start()
                 await self._open(*self._first)
-            await self._waiting()
+            try:
+                await self._waiting()
+            except Exception:  # noqa: BLE001 - a turn like any other: its failure must not end the session
+                self._problem()
             interrupted = 0.0
             while True:
                 try:
@@ -541,6 +560,8 @@ def main(cfg: Config, session_id: str | None = None, continue_last: bool = False
         return 2
     try:
         return asyncio.run(App(cfg, session_id, continue_last).run())
+    except asyncio.CancelledError:     # SIGTERM or SIGHUP again while vigil was ending: it ends now, without a word
+        return 0
     except ValueError as problem:
         print(f"vigil: {problem}", file=sys.stderr)
         return 2
