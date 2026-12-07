@@ -78,10 +78,15 @@ def launch(tmp_path):
         term.close()
 
 
+def _input_line_shown(text: str) -> bool:
+    lines = [line for line in text.splitlines() if line.strip()]
+    return bool(INPUT_LINE.search(text)) and bool(lines) and "ctx " in lines[-1]      # the rule and the status bar
+
+
 async def input_line(term, timeout=20.0):
-    """Wait until the input line is back and reads keys."""
+    """Wait until the input line is back (drawn whole, with its status bar) and reads keys."""
     deadline = asyncio.get_running_loop().time() + timeout
-    while not INPUT_LINE.search(term.text()):
+    while not _input_line_shown(term.text()):
         if asyncio.get_running_loop().time() > deadline:
             raise AssertionError(f"the input line did not come back:\n{term.text()}")
         await asyncio.sleep(0.05)
