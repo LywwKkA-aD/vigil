@@ -7,6 +7,7 @@ import sys
 import termios
 import time
 import traceback
+from collections.abc import Callable
 from contextlib import AsyncExitStack, contextmanager
 from pathlib import Path
 
@@ -62,6 +63,10 @@ class _History(FileHistory):
                                 "the disk may be full. vigil goes on without it")
 
 
+class _Stopped(Exception):
+    """The engineer stopped a command with Esc or Ctrl-C."""
+
+
 class App:
     def __init__(self, cfg: Config, session_id: str | None = None, continue_last: bool = False) -> None:
         self.cfg = cfg
@@ -74,6 +79,7 @@ class App:
         self.session: Session | None = None
         self._stack: AsyncExitStack | None = None
         self._pinned: list[str] = []      # skills to attach to the next request (/skill)
+        self._stop: Callable[[], None] | None = None     # what Esc, Ctrl-C and SIGINT stop now, if anything
 
     def _say(self, text: str, role: str = "dim") -> None:
         self.console.print(Text(text, style=getattr(self.look, role)))
@@ -136,21 +142,42 @@ class App:
     async def _question_line(self, message) -> str:
         """Ask the engineer a question. Only keys typed after it is shown can answer it."""
         self._drop_typed_keys()
-        return _valid(await self._question.prompt_async(message))
+        return _valid(await self._question.prompt_async(message, handle_sigint=False))
 
     @contextmanager
-    def _stop_keys(self):
-        """While an answer runs, Esc or Ctrl-C stops it; other keys are ignored, also those typed ahead with the
-        request."""
+    def _stop_keys(self, stop: Callable[[], None] | None = None):
+        """While an answer (or a command given as `stop`) runs, Esc or Ctrl-C stops it, and so does SIGINT; other
+        keys are ignored, also those typed ahead with the request."""
         self._drop_typed_keys()
+        stop = stop or self.session.cancel
 
         def on_keys() -> None:
-            for press in [*self._input.read_keys(), *self._input.flush_keys()]:
-                if press.key in (Keys.Escape, Keys.ControlC) and self.session is not None:
-                    self.session.cancel()
+            presses = [*self._input.read_keys(), *self._input.flush_keys()]
+            if any(p.key in (Keys.Escape, Keys.ControlC) for p in presses):
+                stop()
 
-        with self._input.raw_mode(), self._input.attach(on_keys):
-            yield
+        before, self._stop = self._stop, stop
+        try:
+            with self._input.raw_mode(), self._input.attach(on_keys):
+                yield
+        finally:
+            self._stop = before
+
+    async def _stoppable(self, work):
+        """Await a command's work so that Esc, Ctrl-C or SIGINT stops it: raises _Stopped then."""
+        task = asyncio.ensure_future(work)
+        with self._stop_keys(task.cancel):
+            try:
+                return await task
+            except asyncio.CancelledError:
+                if asyncio.current_task().cancelling():     # vigil itself is ending (SIGTERM, SIGHUP)
+                    raise
+                raise _Stopped from None
+
+    def _interrupt(self) -> None:
+        """SIGINT, from Ctrl-C in the terminal's normal mode or from outside."""
+        if self._stop is not None:
+            self._stop()
 
     async def _turn(self, stream) -> None:
         while True:
@@ -246,7 +273,10 @@ class App:
                 where = "here" if self.cfg.remote == "none" else f"on {self.cfg.remote}"
                 self._say(f"{arg}: asking the model servers {where}…")
                 try:
-                    code, text = await models(self.cfg, arg)
+                    code, text = await self._stoppable(models(self.cfg, arg))
+                except _Stopped:
+                    self._say(f"/model {arg} stopped: its command was ended"
+                              + ("" if self.cfg.remote == "none" else f" here; on {self.cfg.remote} it may still run"), "warn")
                 except RemoteError as problem:
                     self._say(sanitize(str(problem)), "warn")
                 else:
@@ -254,9 +284,11 @@ class App:
                     if code:
                         self._say(f"the command ended with exit code {code}", "warn")
         elif name == "compact":
-            self._say("summarising the older part of the conversation…")
+            self._say("summarising the older part of the conversation… (Esc stops)")
             try:
-                done = await self.session.compact()
+                done = await self._stoppable(self.session.compact())
+            except _Stopped:
+                self._say("not compacted: stopped", "warn")
             except RuntimeError as problem:
                 self._say(f"not compacted: {sanitize(str(problem))}", "warn")
             else:
@@ -355,7 +387,7 @@ class App:
         self._question = PromptSession(input=self._input, style=style)
 
         loop, me = asyncio.get_running_loop(), asyncio.current_task()
-        loop.add_signal_handler(signal.SIGINT, lambda: self.session and self.session.cancel())
+        loop.add_signal_handler(signal.SIGINT, self._interrupt)
         for sig in (signal.SIGTERM, signal.SIGHUP):
             loop.add_signal_handler(sig, me.cancel)
 
@@ -378,7 +410,7 @@ class App:
             while True:
                 try:
                     self._keep_typed_keys()
-                    line = _valid(await prompt.prompt_async()).strip()
+                    line = _valid(await prompt.prompt_async(handle_sigint=False)).strip()
                 except KeyboardInterrupt:
                     if time.monotonic() - interrupted < 3:
                         return 0

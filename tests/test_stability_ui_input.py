@@ -188,3 +188,211 @@ async def test_enter_typed_while_the_program_starts_sends_the_request(tmp_path, 
     await input_line(term)
     term.send("/quit\r")
     assert await term.wait_exit() == 0
+
+
+# ---- Esc, Ctrl-C and SIGINT stop what waits
+
+@pytest.fixture
+async def bad_server():
+    from tests.badserver import BadServer
+    servers = []
+
+    async def start(script):
+        srv = BadServer(script)
+        await srv.start()
+        servers.append(srv)
+        return srv
+
+    yield start
+    for srv in servers:
+        await srv.drop_all()
+        await srv.stop()
+
+
+def running(marker: str) -> list[int]:
+    """Processes whose command line holds the marker (a marker unique to this test run)."""
+    found = []
+    for p in Path("/proc").iterdir():
+        try:
+            if p.name.isdigit() and marker.encode() in (p / "cmdline").read_bytes().replace(b"\0", b" "):
+                found.append(int(p.name))
+        except OSError:
+            pass
+    return found
+
+
+async def test_ctrl_c_stops_a_compact_that_waits_for_the_model(mock_server, launch):
+    srv = await mock_server([{"content": "a"}, {"content": "b"}, {"content": "SUMMARY", "delay": 120}])
+    term = launch(srv.url, "--set", "context_tokens=8000", "--set", "max_tokens=1000")
+    await input_line(term)
+    term.send(PASTE.format("x " * 4000) + "\r")
+    await term.wait_for("\na\n")
+    await input_line(term)
+    term.send("two\r")
+    await term.wait_for("\nb\n")
+    await input_line(term)
+    term.send("/compact\r")
+    await term.wait_for("summarising")
+    await requests_reach(srv, 3)
+    term.send("\x03")
+    await term.wait_for("not compacted", timeout=30)
+    await input_line(term)
+    assert "0K/8K" in after(term, "summarising")
+
+
+async def test_ctrl_c_stops_a_slash_compact_that_waits_for_the_model(mock_server, launch):
+    srv = await mock_server([{"content": "first answer " * 300}, {"content": "second"}, {"content": "SUMMARY", "delay": 120}])
+    term = launch(srv.url, "--set", "context_tokens=8192", "--set", "max_tokens=1000")
+    await input_line(term)
+    term.send("x " * 3000 + "\r")
+    await term.wait_for("first answer")
+    await input_line(term)
+    term.send("two\r")
+    await term.wait_for("second")
+    await input_line(term)
+    term.send("/compact\r")
+    await requests_reach(srv, 3)
+    term.send("\x03")
+    await term.wait_for("not compacted", timeout=30)
+    await input_line(term)
+    term.send("/context\r")
+    await term.wait_for("4 messages", timeout=30)
+    for _ in range(200):
+        if srv.dropped == 1:
+            break
+        await asyncio.sleep(0.05)
+    assert srv.dropped == 1                                  # the summary request was given up
+
+
+async def test_compact_on_a_server_that_stays_silent_can_be_stopped(bad_server, launch):
+    srv = await bad_server([{"content": "A" * 6000}, {"content": "short"}, {"hang": True}])
+    term = launch(srv.url, "--set", "context_tokens=8192", "--set", "max_tokens=1000", controlling=False)
+    await input_line(term)
+    term.send("one\r")
+    await term.wait_for("AAAA")
+    await input_line(term)
+    term.send("two\r")
+    await term.wait_for("short")
+    await input_line(term)
+    term.send("/compact\r")
+    await term.wait_for("summarising")
+    await requests_reach(srv, 3)
+    term.send("\x1b")
+    await term.wait_for("not compacted", timeout=30)
+
+
+async def test_a_slow_compact_can_be_stopped_with_esc_or_ctrl_c(mock_server, launch):
+    srv = await mock_server([{"content": "All checked."}, {"content": "a summary", "delay": 120},
+                             {"content": "a summary", "delay": 120}])
+    term = launch(srv.url, "--set", "context_tokens=8000", "--set", "max_tokens=1000", controlling=False)
+    await input_line(term)
+    term.send(LONG.strip() + "\r")
+    await term.wait_for("All checked.")
+    for key, asked in (("\x1b", 2), ("\x03", 3)):           # Esc stops it, and so does Ctrl-C
+        await input_line(term)
+        stopped = term.text().count("not compacted")
+        term.send("/compact\r")
+        await requests_reach(srv, asked)
+        term.send(key)
+        for _ in range(600):
+            if term.text().count("not compacted") > stopped:
+                break
+            await asyncio.sleep(0.05)
+        assert term.text().count("not compacted") > stopped, term.text()
+    await input_line(term)
+    term.send("/help\r")
+    await term.wait_for("/effort off|high|xhigh", timeout=30)
+    await input_line(term)
+    term.send("/quit\r")
+    assert await term.wait_exit() == 0
+
+
+async def test_escape_stops_a_slow_compact_command(mock_server, tmp_path, launch):
+    srv = await mock_server([{"content": "first answer " + "a " * 2000}, {"content": "second answer " + "b " * 2000},
+                             {"content": "third answer"}, {"content": "late summary", "delay": 120}])
+    term = launch(srv.url, "--set", "context_tokens=4000", "--set", "max_tokens=400", controlling=False)
+    for asked, text in enumerate(("one", "two", "three"), start=1):
+        await input_line(term)
+        term.send(text + "\r")
+        await requests_reach(srv, asked)
+    await term.wait_for("third answer")
+    await input_line(term)
+    term.send("/compact\r")
+    await term.wait_for("summarising")
+    await requests_reach(srv, 4)
+    term.send("\x1b")
+    await term.wait_for("not compacted", timeout=30)
+    await input_line(term)
+    term.send("/quit\r")
+    assert await term.wait_exit(timeout=30) == 0
+
+
+async def test_ctrl_c_stops_a_slash_model_command_that_hangs(mock_server, tmp_path, launch):
+    marker = f"sleep 91.{os.getpid()}"
+    script = tmp_path / "models.sh"
+    script.write_text(f"#!/bin/sh\nexec {marker}\n")
+    script.chmod(0o755)
+    srv = await mock_server([])
+    term = launch(srv.url, "--set", f"models_command={script}")
+    await input_line(term)
+    term.send("/model start\r")
+    await term.wait_for("asking the model servers")
+    try:
+        for _ in range(400):
+            if running(marker):
+                break
+            await asyncio.sleep(0.05)
+        term.send("\x03")
+        await term.wait_for("stopped", timeout=30)
+        await input_line(term)
+        for _ in range(400):
+            if not running(marker):
+                break
+            await asyncio.sleep(0.05)
+        assert not running(marker)                       # the models command was killed with it
+    finally:
+        for pid in running(marker):                      # started by this test: do not leave it behind
+            os.kill(pid, signal.SIGKILL)
+
+
+async def test_ctrl_c_stops_a_slow_slash_model_command(mock_server, tmp_path, launch):
+    marker = f"sleep 93.{os.getpid()}"
+    script = tmp_path / "models.sh"
+    script.write_text(f'#!/bin/sh\necho "$1: loading"\nexec {marker}\n')
+    script.chmod(0o755)
+    srv = await mock_server([])
+    term = launch(srv.url, "--set", f"models_command={script}")
+    await input_line(term)
+    term.send("/model start\r")
+    await term.wait_for("asking the model servers")
+    try:
+        for _ in range(400):
+            if running(marker):
+                break
+            await asyncio.sleep(0.05)
+        term.send("\x03")
+        await input_line(term)
+        term.send("/help\r")
+        await term.wait_for("/effort off|high|xhigh", timeout=30)
+    finally:
+        for pid in running(marker):                      # started by this test: do not leave it behind
+            os.kill(pid, signal.SIGKILL)
+
+
+async def test_an_interrupt_signal_during_an_answer_cancels_it_like_ctrl_c(mock_server, launch):
+    srv = await mock_server([{"content": "first"}, {"content": "too late", "delay": 120}])
+    term = launch(srv.url)
+    await input_line(term)
+    term.send("one\r")
+    await term.wait_for("first")
+    await input_line(term)
+    term.send("two\r")
+    await requests_reach(srv, 2)
+    os.kill(term.process.pid, signal.SIGINT)
+    await term.wait_for("cancelled", timeout=30)
+    for _ in range(200):
+        if srv.dropped == 1:
+            break
+        await asyncio.sleep(0.05)
+    assert srv.dropped == 1 and term.process.poll() is None
+
