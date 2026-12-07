@@ -217,3 +217,23 @@ async def test_an_approved_host_command_shows_that_it_runs_and_a_stop_says_it_wa
     await term.wait_for("cancelled")
     await input_line(term)
     assert "● run_host sleep 30; touch host.txt  ■ stopped" in term.text(), term.text()
+
+
+async def test_a_failure_in_the_turn_of_an_approval_asked_again_at_start_does_not_end_the_program(mock_server, tmp_path,
+                                                                                                  launch):
+    """`vigil -c` into a session that waited for an approval asks it at once; a failure in that turn (here the
+    session log on a full disk) must be one line like in any other turn, not the end of the program."""
+    srv = await mock_server([call("run_host", command="echo x > host.txt")])
+    term = launch(srv.url)
+    await input_line(term)
+    term.send("do it on the host\r")
+    await term.wait_for("y = yes")
+    term.process.kill()                                 # vigil ends at the question
+    term.process.wait()
+    srv.script = [{"content": "a long answer " + "x" * 300_000}, {"content": "still here"}]
+    term = launch(srv.url, "-c", prefix=("prlimit", "--fsize=250000"))
+    await term.wait_for("y = yes")
+    term.send("y\r")
+    await term.wait_for("internal error", timeout=30)
+    await input_line(term)
+    assert term.process.poll() is None, term.text()

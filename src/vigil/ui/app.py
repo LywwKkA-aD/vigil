@@ -498,7 +498,10 @@ class App:
                     self._say(f"connecting to {self.cfg.remote}…")
                 await self.tunnel.start()
                 await self._open(*self._first)
-            await self._waiting()
+            try:
+                await self._waiting()
+            except Exception:  # noqa: BLE001 - a turn like any other: its failure must not end the session
+                self._problem()
             interrupted = 0.0
             while True:
                 try:
