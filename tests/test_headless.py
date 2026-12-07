@@ -1,0 +1,82 @@
+import asyncio
+import json
+import subprocess
+import sys
+
+import pytest
+
+from vigil.cli import main
+from vigil.config import Config
+from vigil.headless import run_task
+from vigil.sandbox import sandbox_available
+
+pytestmark = pytest.mark.skipif(not sandbox_available(), reason="bwrap is not installed")
+
+
+def call(name, **args):
+    return {"tool_calls": [{"id": f"id-{name}", "name": name, "arguments": json.dumps(args)}]}
+
+
+SCRIPT = [{**call("run", command="echo hi"), "usage": {"prompt_tokens": 50, "completion_tokens": 9}},
+          {"content": "The answer is 4.", "usage": {"prompt_tokens": 80, "completion_tokens": 5}}]
+
+
+async def test_run_task_returns_the_answer_and_the_counts(mock_server, tmp_path):
+    srv = await mock_server(list(SCRIPT))
+    result = await run_task(Config.load(None, workspace=tmp_path, base_url=srv.url), "what is 2+2?")
+    assert result["answer"] == "The answer is 4." and result["error"] is None
+    assert (result["model_calls"], result["tool_calls"]) == (2, 1)
+    assert result["usage"] == {"prompt_tokens": 80, "completion_tokens": 14}
+    assert result["wall_s"] >= 0 and result["session"]
+    assert [e["type"] for e in result["events"]] == ["usage", "tool_call", "tool_result", "text", "usage", "done"]
+    json.dumps(result)
+
+
+async def test_approvals_are_rejected_in_a_run_without_a_terminal(mock_server, tmp_path):
+    srv = await mock_server([call("run_host", command="echo x > host.txt"), {"content": "could not do it"}])
+    result = await run_task(Config.load(None, workspace=tmp_path, base_url=srv.url), "do it")
+    assert result["answer"] == "could not do it" and not (tmp_path / "host.txt").exists()
+    assert "no terminal" in srv.requests[1]["messages"][-1]["content"]
+
+
+async def cli(*argv, stdin=None):
+    return await asyncio.to_thread(main, list(argv), stdin)
+
+
+async def test_cli_run_prints_the_answer_and_writes_the_json(mock_server, tmp_path, capsys):
+    srv = await mock_server(list(SCRIPT))
+    task = tmp_path / "task.txt"
+    task.write_text("what is 2+2?")
+    out = tmp_path / "out.json"
+    code = await cli("run", "--task", str(task), "--workspace", str(tmp_path), "--json", str(out),
+                     "--set", f"base_url={srv.url}", "--set", "top_k=40", "--set", "reasoning_effort=xhigh")
+    assert code == 0 and capsys.readouterr().out.strip() == "The answer is 4."
+    saved = json.loads(out.read_text())
+    assert saved["answer"] == "The answer is 4." and saved["model_calls"] == 2
+    assert srv.requests[0]["top_k"] == 40 and srv.requests[0]["reasoning_effort"] == "xhigh"
+    assert srv.requests[0]["messages"][-1]["content"] == "what is 2+2?"
+
+
+async def test_cli_run_reads_the_task_from_standard_input(mock_server, tmp_path, capsys):
+    srv = await mock_server([{"content": "ok"}])
+    code = await cli("run", "--task", "-", "--workspace", str(tmp_path), "--set", f"base_url={srv.url}", stdin="from stdin")
+    assert code == 0 and srv.requests[0]["messages"][-1]["content"] == "from stdin"
+
+
+async def test_cli_run_exits_with_2_and_a_plain_message_when_the_model_is_unreachable(tmp_path, capsys):
+    task = tmp_path / "task.txt"
+    task.write_text("hello")
+    code = await cli("run", "--task", str(task), "--workspace", str(tmp_path), "--set", "base_url=http://127.0.0.1:9/v1")
+    captured = capsys.readouterr()
+    assert code == 2 and captured.out == ""
+    assert captured.err.strip() == "vigil: model server is not reachable at http://127.0.0.1:9/v1; start it with /model start"
+
+
+async def test_cli_refuses_an_unknown_setting(tmp_path, capsys):
+    code = await cli("run", "--task", "-", "--set", "nonsense=1", stdin="x")
+    assert code == 2 and "nonsense" in capsys.readouterr().err
+
+
+def test_module_entry_point_shows_help():
+    done = subprocess.run([sys.executable, "-m", "vigil", "--help"], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0 and "run" in done.stdout and "doctor" in done.stdout

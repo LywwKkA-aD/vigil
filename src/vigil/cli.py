@@ -1,0 +1,71 @@
+"""Command line: `vigil` (terminal), `vigil run` (one request, no terminal), `vigil doctor` (self-check)."""
+import argparse
+import asyncio
+import json
+import sys
+from pathlib import Path
+
+from vigil.config import Config, default_config_path, parse_overrides
+
+
+def _parser() -> argparse.ArgumentParser:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--workspace", metavar="DIR", help="the directory to work in (default: the current one)")
+    common.add_argument("--config", metavar="FILE", help="settings file (default: ~/.config/vigil/config.toml)")
+    common.add_argument("--set", dest="overrides", action="append", default=[], metavar="KEY=VALUE",
+                        help="override one setting, e.g. --set reasoning_effort=xhigh")
+    parser = argparse.ArgumentParser(prog="vigil", parents=[common],
+                                     description="A terminal agent for DevSecOps work on a local model.")
+    parser.add_argument("-c", "--continue", dest="continue_last", action="store_true",
+                        help="continue the last session of this workspace")
+    parser.add_argument("--resume", metavar="ID", help="continue the session with this id")
+    sub = parser.add_subparsers(dest="command")
+    run = sub.add_parser("run", parents=[common], help="run one request to its end without a terminal")
+    run.add_argument("--task", required=True, metavar="FILE", help="file with the request, or - for standard input")
+    run.add_argument("--json", metavar="OUT", help="write the full result (answer, events, counts) to this file")
+    sub.add_parser("doctor", parents=[common], help="check that this machine is ready")
+    return parser
+
+
+def _config(args) -> Config:
+    overrides = parse_overrides(args.overrides)
+    if args.workspace:
+        overrides["workspace"] = Path(args.workspace)
+    return Config.load(Path(args.config) if args.config else default_config_path(), **overrides)
+
+
+def main(argv: list[str] | None = None, stdin: str | None = None) -> int:
+    parser = _parser()
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exit_:
+        return int(exit_.code or 0)
+    try:
+        cfg = _config(args)
+    except (ValueError, OSError) as problem:
+        print(f"vigil: {problem}", file=sys.stderr)
+        return 2
+    if args.command == "run":
+        return _run(cfg, args, stdin)
+    if args.command == "doctor":
+        from vigil.doctor import main as doctor_main
+        return doctor_main(cfg)
+    from vigil.ui.app import main as terminal_main
+    return terminal_main(cfg, session_id=args.resume, continue_last=args.continue_last)
+
+
+def _run(cfg: Config, args, stdin: str | None) -> int:
+    from vigil.headless import run_task
+    try:
+        text = (stdin if stdin is not None else sys.stdin.read()) if args.task == "-" else Path(args.task).read_text()
+    except OSError as problem:
+        print(f"vigil: cannot read the task: {problem}", file=sys.stderr)
+        return 2
+    result = asyncio.run(run_task(cfg, text))
+    if args.json:
+        Path(args.json).write_text(json.dumps(result, ensure_ascii=False, indent=1))
+    if result["error"]:
+        print(f"vigil: {result['error']}", file=sys.stderr)
+        return 2 if result["unreachable"] else 1
+    print(result["answer"])
+    return 0

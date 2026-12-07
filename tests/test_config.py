@@ -1,3 +1,5 @@
+import pytest
+
 from pathlib import Path
 
 from vigil.config import Config
@@ -35,3 +37,32 @@ def test_state_dir_comes_from_environment(tmp_path, monkeypatch):
     assert Config.load(None, workspace=tmp_path).state_dir == tmp_path / "st"
     monkeypatch.delenv("VIGIL_STATE_DIR")
     assert Config.load(None, workspace=tmp_path).state_dir == Path.home() / ".local/state/vigil"
+
+
+def test_overrides_given_as_text_are_converted_to_the_type_of_the_setting(tmp_path):
+    from vigil.config import parse_overrides
+    got = parse_overrides(["top_k=40", "temperature=0.2", "ask_writes=true", "check_ran_code=no", "reasoning_effort=xhigh",
+                           f"workspace={tmp_path}", "base_url=http://127.0.0.1:9/v1"])
+    assert got == {"top_k": 40, "temperature": 0.2, "ask_writes": True, "check_ran_code": False, "reasoning_effort": "xhigh",
+                   "workspace": tmp_path, "base_url": "http://127.0.0.1:9/v1"}
+
+
+@pytest.mark.parametrize("bad", ["top_k=many", "ask_writes=perhaps", "nonsense=1", "no-equals-sign"])
+def test_bad_overrides_are_refused_with_the_name_in_the_message(bad):
+    from vigil.config import parse_overrides
+    with pytest.raises(ValueError, match=bad.split("=")[0]):
+        parse_overrides([bad])
+
+
+def test_unknown_thinking_level_is_refused(tmp_path):
+    with pytest.raises(ValueError, match="reasoning_effort"):
+        Config.load(None, workspace=tmp_path, reasoning_effort="low")
+
+
+def test_default_settings_file_is_read_from_the_config_directory(tmp_path, monkeypatch):
+    from vigil.config import default_config_path
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    assert default_config_path() is None
+    (tmp_path / "vigil").mkdir()
+    (tmp_path / "vigil" / "config.toml").write_text('model = "other"\n')
+    assert Config.load(default_config_path()).model == "other"

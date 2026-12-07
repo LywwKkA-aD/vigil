@@ -5,6 +5,10 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 
 
+EFFORTS = ("off", "high", "xhigh")
+_TRUE, _FALSE = {"true", "yes", "on", "1"}, {"false", "no", "off", "0"}
+
+
 def _default_state_dir() -> Path:
     return Path(os.environ.get("VIGIL_STATE_DIR") or Path.home() / ".local/state/vigil")
 
@@ -43,4 +47,41 @@ class Config:
         cfg.state_dir = Path(cfg.state_dir)
         if cfg.engine not in ("strata", "llamacpp"):
             raise ValueError(f"engine must be 'strata' or 'llamacpp', got {cfg.engine!r}")
+        if cfg.reasoning_effort not in EFFORTS:
+            raise ValueError(f"reasoning_effort must be one of {', '.join(EFFORTS)}, got {cfg.reasoning_effort!r}")
         return cfg
+
+
+def default_config_path() -> Path | None:
+    """`$XDG_CONFIG_HOME/vigil/config.toml` (or under ~/.config) if it exists."""
+    path = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "vigil" / "config.toml"
+    return path if path.is_file() else None
+
+
+def parse_overrides(pairs: list[str]) -> dict:
+    """Turn `key=value` strings (from the command line) into settings of the right type."""
+    kinds = {f.name: f.type for f in fields(Config)}
+    out: dict = {}
+    for pair in pairs:
+        key, sep, raw = pair.partition("=")
+        if not sep:
+            raise ValueError(f"{pair}: expected key=value")
+        if key not in kinds:
+            raise ValueError(f"unknown setting(s): {key}")
+        kind = kinds[key]
+        try:
+            if kind in (bool, "bool"):
+                if raw.lower() not in _TRUE | _FALSE:
+                    raise ValueError
+                out[key] = raw.lower() in _TRUE
+            elif kind in (int, "int"):
+                out[key] = int(raw)
+            elif kind in (float, "float"):
+                out[key] = float(raw)
+            elif kind in (Path, "Path"):
+                out[key] = Path(raw)
+            else:
+                out[key] = raw
+        except ValueError:
+            raise ValueError(f"{key}: {raw!r} is not a valid value") from None
+    return out
