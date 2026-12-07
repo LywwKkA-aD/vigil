@@ -420,6 +420,44 @@ async def test_a_session_that_failed_to_open_can_be_opened_again_in_the_same_pro
         assert [e["type"] for e in await collect(s.send("hello"))][-1] == "done"
 
 
+async def test_a_session_that_fails_to_open_stops_its_tunnel_and_lets_go_of_the_lock(mock_server, tmp_path, monkeypatch):
+    import vigil.session as session_module
+    stopped = []
+
+    class Tunnel:                                       # stands for the ssh port forward that Session.open starts
+        def __init__(self, cfg):
+            pass
+
+        async def start(self):
+            pass
+
+        async def ensure(self):
+            pass
+
+        async def stop(self):
+            stopped.append(True)
+
+    monkeypatch.setattr(session_module, "Tunnel", Tunnel)
+    srv = await mock_server([{"content": "fine"}])
+    cfg = config(tmp_path, srv.url)
+    (tmp_path / "state").mkdir(mode=0o700, exist_ok=True)
+    (tmp_path / "state" / "sessions").write_text("not a folder")   # the step after the tunnel fails with an OSError
+    with pytest.raises(OSError):
+        async with Session.open(cfg, "work"):
+            pass
+    assert stopped == [True]
+    (tmp_path / "state" / "sessions").unlink()
+    db = tmp_path / "state" / "checkpoints.sqlite"
+    db.write_bytes(DAMAGED)                             # now the lock is taken and the database fails
+    with pytest.raises(ValueError):
+        async with Session.open(cfg, "work"):
+            pass
+    assert stopped == [True, True]
+    db.unlink()
+    async with Session.open(cfg, "work") as s:          # the lock was let go: the same program opens it again
+        assert [e["type"] for e in await collect(s.send("hello"))][-1] == "done"
+
+
 async def test_a_damaged_checkpoint_database_is_named_in_a_headless_run(mock_server, tmp_path):
     from vigil.headless import run_task
     srv = await mock_server([])
