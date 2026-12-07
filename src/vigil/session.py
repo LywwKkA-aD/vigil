@@ -23,6 +23,7 @@ from vigil.compact import compact
 from vigil.config import Config
 from vigil.events import approval_event, stream_events
 from vigil.model import make_model
+from vigil.remote import RemoteError, Tunnel
 
 KEEP_CHECKPOINTS = 10
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
@@ -67,9 +68,15 @@ class Session:
 
     @classmethod
     @asynccontextmanager
-    async def open(cls, cfg: Config, session_id: str | None = None, continue_last: bool = False, *, model=None):
+    async def open(cls, cfg: Config, session_id: str | None = None, continue_last: bool = False, *, model=None,
+                   tunnel: Tunnel | None = None):
+        """`tunnel`: the connection to the remote model machine when the caller keeps one for several sessions;
+        without it the session opens its own when the settings name a remote machine, and closes it at the end."""
         if session_id is not None and not _ID.fullmatch(session_id):
             raise ValueError(f"not a session id: {session_id!r}")
+        own = tunnel is None
+        tunnel = tunnel or Tunnel(cfg)
+        await tunnel.start()
         state = Path(cfg.state_dir)
         _private_dir(state)
         _private_dir(state / "sessions")
@@ -84,6 +91,7 @@ class Session:
         _private_file(db)
         async with AsyncSqliteSaver.from_conn_string(str(db)) as saver:
             session = cls(cfg, session_id, saver, log_path, model)
+            session._tunnel = tunnel
             session._write({"type": "reopened" if known else "session", "id": session_id, "workspace": str(cfg.workspace),
                             "model": cfg.model})
             try:
@@ -98,6 +106,8 @@ class Session:
                     pass
                 for extra in state.glob("checkpoints.sqlite*"):
                     os.chmod(extra, 0o600)
+                if own:
+                    await tunnel.stop()
 
     @staticmethod
     def listing(cfg: Config) -> list[dict]:
@@ -159,6 +169,12 @@ class Session:
 
         async def pump() -> None:
             try:
+                try:
+                    await self._tunnel.ensure()
+                except RemoteError as problem:
+                    for event in ({"type": "error", "text": str(problem)}, {"type": "done", "reason": "error"}):
+                        queue.put_nowait(event)
+                    return
                 async for event in stream_events(self.agent, input, self._config, base_url=self.cfg.base_url):
                     queue.put_nowait(event)
             except asyncio.CancelledError:

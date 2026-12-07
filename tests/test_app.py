@@ -160,3 +160,18 @@ def test_library_log_lines_go_to_the_log_file_not_to_the_terminal(tmp_path, caps
             if handler not in before:
                 root.removeHandler(handler)
                 handler.close()
+
+
+async def test_slash_model_shows_what_the_users_models_command_says(mock_server, tmp_path, launch):
+    script = tmp_path / "models.sh"
+    script.write_text('#!/bin/sh\necho "chat 8091: $1 ok"\n')
+    script.chmod(0o755)
+    srv = await mock_server([])
+    term = launch(srv.url, "--set", f"models_command={script}")
+    await term.wait_for("0K/131K")
+    term.send("/model status\r")
+    await term.wait_for("chat 8091: status ok")
+    term.send("/model\r")
+    await term.wait_for("usage: /model start|stop|status")
+    term.send("\x04")
+    assert await term.wait_exit() == 0

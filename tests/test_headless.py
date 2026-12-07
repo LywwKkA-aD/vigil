@@ -109,3 +109,15 @@ async def test_cli_options_before_the_subcommand_count_as_much_as_after_it(mock_
     assert code == 0
     assert str(ws) in srv.requests[0]["messages"][0]["content"]
     assert srv.requests[0]["top_k"] == 33 and srv.requests[0]["reasoning_effort"] == "off"
+
+
+async def test_cli_model_runs_the_users_models_command_and_passes_its_exit_code_on(tmp_path, capsys):
+    script = tmp_path / "models.sh"
+    script.write_text('#!/bin/sh\necho "chat: $1"\n[ "$1" != stop ] || exit 4\n')
+    script.chmod(0o755)
+    assert await cli("model", "status", "--workspace", str(tmp_path), "--set", f"models_command={script}") == 0
+    assert capsys.readouterr().out.strip() == "chat: status"
+    assert await cli("model", "stop", "--workspace", str(tmp_path), "--set", f"models_command={script}") == 4
+    capsys.readouterr()
+    assert await cli("model", "status", "--workspace", str(tmp_path)) == 2
+    assert "models_command is not set" in capsys.readouterr().err

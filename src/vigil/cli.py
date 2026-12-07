@@ -30,6 +30,8 @@ def _parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", parents=[_common(True)], help="run one request to its end without a terminal")
     run.add_argument("--task", required=True, metavar="FILE", help="file with the request, or - for standard input")
     run.add_argument("--json", metavar="OUT", help="write the full result (answer, events, counts) to this file")
+    model = sub.add_parser("model", parents=[_common(True)], help="start or stop the model servers, or ask their status")
+    model.add_argument("action", choices=["start", "stop", "status"])
     sub.add_parser("doctor", parents=[_common(True)], help="check that this machine is ready")
     return parser
 
@@ -54,6 +56,15 @@ def main(argv: list[str] | None = None, stdin: str | None = None) -> int:
         return 2
     if args.command == "run":
         return _run(cfg, args, stdin)
+    if args.command == "model":
+        from vigil.remote import RemoteError, models
+        try:
+            code, text = asyncio.run(models(cfg, args.action))
+        except RemoteError as problem:
+            print(f"vigil: {problem}", file=sys.stderr)
+            return 2
+        print(text)
+        return code
     if args.command == "doctor":
         from vigil.doctor import main as doctor_main
         return doctor_main(cfg)

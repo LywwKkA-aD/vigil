@@ -21,6 +21,7 @@ from rich.console import Console
 from rich.text import Text
 
 from vigil.config import EFFORTS, THEMES, Config
+from vigil.remote import ACTIONS, RemoteError, Tunnel, models
 from vigil.sandbox import sandbox_available
 from vigil.session import Session
 from vigil.ui import approval
@@ -38,6 +39,7 @@ class App:
         self.look = look(cfg.theme)
         self.status = Status(model=cfg.model, effort=cfg.reasoning_effort, context_max=cfg.context_tokens)
         self.renderer = Renderer(self.console, status=self.status, animate=True, look=self.look)
+        self.tunnel = Tunnel(cfg)        # one connection to the model machine for the whole program, not per session
         self.session: Session | None = None
         self._stack: AsyncExitStack | None = None
 
@@ -58,7 +60,7 @@ class App:
 
     async def _open(self, session_id: str | None, continue_last: bool = False) -> None:
         stack = AsyncExitStack()
-        session = await stack.enter_async_context(Session.open(self.cfg, session_id, continue_last))
+        session = await stack.enter_async_context(Session.open(self.cfg, session_id, continue_last, tunnel=self.tunnel))
         if self._stack is not None:
             await self._stack.aclose()
         self._stack, self.session = stack, session
@@ -152,6 +154,20 @@ class App:
             done = await self.session.undo()
             self._say("removed the last request and its answer; files in the workspace are not restored" if done
                       else "there is nothing to undo")
+        elif name == "model":
+            if arg not in ACTIONS:
+                self._say(f"usage: /model {'|'.join(ACTIONS)}")
+            else:
+                where = "here" if self.cfg.remote == "none" else f"on {self.cfg.remote}"
+                self._say(f"{arg}: asking the model servers {where}…")
+                try:
+                    code, text = await models(self.cfg, arg)
+                except RemoteError as problem:
+                    self._say(sanitize(str(problem)), "warn")
+                else:
+                    self.console.print(Text(sanitize(text)))
+                    if code:
+                        self._say(f"the command ended with exit code {code}", "warn")
         elif name == "compact":
             self._say("summarising the older part of the conversation…")
             try:
@@ -233,6 +249,9 @@ class App:
         if not sandbox_available():
             self._say("bwrap is not installed, so the run tool cannot work; install the bubblewrap package", "err")
         try:
+            if self.tunnel.wanted:
+                self._say(f"connecting to {self.cfg.remote}…")
+            await self.tunnel.start()
             await self._open(*self._first)
             waiting = await self.session.pending()
             if waiting:
@@ -262,6 +281,7 @@ class App:
             self.renderer.close()
             if self._stack is not None:
                 await self._stack.aclose()
+            await self.tunnel.stop()
 
 
 def route_logs(path: Path) -> None:
@@ -285,6 +305,9 @@ def main(cfg: Config, session_id: str | None = None, continue_last: bool = False
     try:
         return asyncio.run(App(cfg, session_id, continue_last).run())
     except ValueError as problem:
+        print(f"vigil: {problem}", file=sys.stderr)
+        return 2
+    except RemoteError as problem:
         print(f"vigil: {problem}", file=sys.stderr)
         return 2
     except Exception as problem:       # noqa: BLE001 - a failure to start is one plain line, never a traceback

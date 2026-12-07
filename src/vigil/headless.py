@@ -3,6 +3,7 @@ import time
 
 from vigil.config import Config
 from vigil.events import UNREACHABLE
+from vigil.remote import RemoteError
 from vigil.session import Session
 
 NO_TERMINAL = "Not approved: this run has no terminal, so nobody can approve commands outside the sandbox."
@@ -28,16 +29,20 @@ async def run_task(cfg: Config, text: str) -> dict:
     `error` is set when the run failed or stopped short of an answer (cut off, step limit, broken tool calls)."""
     started = time.monotonic()
     events: list[dict] = []
-    async with Session.open(cfg) as session:
-        stream = session.send(text)
-        while True:
-            round_events = [event async for event in stream]
-            events += round_events
-            waiting = [e for e in round_events if e["type"] == "approval_request"]
-            if not waiting or round_events[-1].get("reason") != "approval":
-                break
-            stream = session.resume({e["id"]: {"type": "reject", "message": NO_TERMINAL} for e in waiting})
-        session_id = session.id
+    try:
+        async with Session.open(cfg) as session:
+            stream = session.send(text)
+            while True:
+                round_events = [event async for event in stream]
+                events += round_events
+                waiting = [e for e in round_events if e["type"] == "approval_request"]
+                if not waiting or round_events[-1].get("reason") != "approval":
+                    break
+                stream = session.resume({e["id"]: {"type": "reject", "message": NO_TERMINAL} for e in waiting})
+            session_id = session.id
+    except RemoteError as problem:
+        return {"answer": "", "error": str(problem), "unreachable": True, "session": None, "model_calls": 0, "tool_calls": 0,
+                "wall_s": round(time.monotonic() - started, 2), "usage": {"prompt_tokens": 0, "completion_tokens": 0}, "events": []}
     errors = [e["text"] for e in events if e["type"] == "error"]
     notices = [e["text"] for e in events if e["type"] == "notice"]
     joined = coalesce(events)

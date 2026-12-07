@@ -36,6 +36,10 @@ class Config:
     check_requirements: bool = False
     theme: str = "ember"
     compact_at: float = 0.75
+    remote: str = "none"             # "none": the models run on this machine; otherwise a host alias from ~/.ssh/config
+    ssh_options: str = ""            # extra options for ssh, rarely needed: the alias should carry everything
+    remote_chat_port: int = 0        # the chat server's port on the remote machine; 0 = the same as in base_url
+    models_command: str = ""         # the command that takes start | stop | status, e.g. ~/Llm/run/models.sh
 
     @classmethod
     def load(cls, path: Path | None = None, **overrides) -> "Config":

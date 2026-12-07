@@ -11,6 +11,7 @@ from pathlib import Path
 import httpx
 
 from vigil.config import Config
+from vigil.remote import RemoteError, Tunnel
 from vigil.events import UNREACHABLE
 from vigil.sandbox import limits_available, run_sandboxed, sandbox_available
 
@@ -96,6 +97,21 @@ def _tracing_check() -> Check:
 
 
 async def run_checks(cfg: Config) -> list[Check]:
+    tunnel = Tunnel(cfg)
+    remote = []
+    if tunnel.wanted:
+        try:
+            await tunnel.start()
+            remote = [Check("remote machine", True, f"connected to {cfg.remote}; the model ports are forwarded")]
+        except RemoteError as problem:
+            remote = [Check("remote machine", False, str(problem))]
+    try:
+        return await _checks(cfg, remote)
+    finally:
+        await tunnel.stop()
+
+
+async def _checks(cfg: Config, remote: list[Check]) -> list[Check]:
     version = ".".join(map(str, sys.version_info[:3]))
     bwrap = shutil.which("bwrap")
     rg = shutil.which("rg")
@@ -106,6 +122,7 @@ async def run_checks(cfg: Config) -> list[Check]:
         Check("rg", rg is not None, rg or "not installed: file search uses a slower built-in; install the ripgrep package", required=False),
         _state_check(cfg),
         _workspace_check(cfg),
+        *remote,
         await _endpoint_check(cfg),
         _tracing_check(),
     ]
