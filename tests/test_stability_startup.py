@@ -140,3 +140,20 @@ def test_a_tilde_in_a_path_setting_means_the_home_folder(tmp_path, monkeypatch):
     cfg = Config.load(settings)
     assert cfg.state_dir == tmp_path / "home" / "vigil-state" and cfg.data_dir == tmp_path / "home" / "vigil-data"
     assert cfg.workspace == tmp_path / "home" / "project"
+
+
+@pytest.mark.parametrize("setting", ["state_dir", "data_dir", "workspace"])
+async def test_an_empty_path_setting_is_refused_and_not_read_as_the_current_folder(tmp_path, task, setting):
+    here = tmp_path / "here"
+    here.mkdir(mode=0o755)
+    here.chmod(0o755)
+    code, _, err = await vigil(tmp_path, "run", "--task", str(task), "--set", f"{setting}=", cwd=here)
+    assert code == 2 and setting in err and "Traceback" not in err
+    assert here.stat().st_mode & 0o777 == 0o755 and not (here / "sessions").exists()
+
+
+def test_an_empty_path_in_the_settings_file_is_refused(tmp_path):
+    settings = tmp_path / "config.toml"
+    settings.write_text('state_dir = ""\n')
+    with pytest.raises(ValueError, match="state_dir must be a path in quotes, not empty"):
+        Config.load(settings, workspace=tmp_path)

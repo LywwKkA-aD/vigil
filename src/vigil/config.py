@@ -111,7 +111,7 @@ class Config:
         return cfg
 
 
-_KINDS = {bool: "true or false", int: "a whole number", float: "a number", str: "text in quotes", Path: "a path in quotes"}
+_KINDS = {bool: "true or false", int: "a whole number", float: "a number", str: "text in quotes", Path: "a path in quotes, not empty"}
 
 
 def _typed(key: str, value):
@@ -125,8 +125,8 @@ def _typed(key: str, value):
     elif kind is float:
         ok = isinstance(value, (int, float)) and not isinstance(value, bool)
         value = float(value) if ok else value
-    elif kind is Path:
-        ok = isinstance(value, (str, os.PathLike))
+    elif kind is Path:                  # an empty path would be the current folder, made private and filled with state
+        ok = isinstance(value, os.PathLike) or isinstance(value, str) and value.strip() != ""
     else:
         ok = isinstance(value, str)
     if not ok:
@@ -162,6 +162,8 @@ def parse_overrides(pairs: list[str]) -> dict:
             elif kind in (float, "float"):
                 out[key] = float(raw)
             elif kind in (Path, "Path"):
+                if not raw.strip():
+                    raise ValueError
                 out[key] = Path(raw)
             else:
                 out[key] = raw
