@@ -141,3 +141,17 @@ async def test_exit_code_is_reported_to_the_model_once(mock_server, tmp_path):
     _, _, _, srv = await start(mock_server, tmp_path, [call("run", command="echo oops >&2; exit 3"), {"content": "done"}])
     result = srv.requests[1]["messages"][-1]["content"]
     assert result.lower().count("exit code") == 1 and result.rstrip().endswith("[exit code 3]") and "oops" in result
+
+
+async def test_the_model_cannot_choose_how_long_a_command_may_run(mock_server, tmp_path):
+    _, _, _, srv = await start(mock_server, tmp_path, [{"content": "hi"}], check_ran_code=False)
+    tools = {t["function"]["name"]: t["function"] for t in srv.requests[0]["tools"]}
+    assert list(tools["run"]["parameters"]["properties"]) == ["command"]
+    assert list(tools["run_host"]["parameters"]["properties"]) == ["command"]
+    assert "120 s" in tools["run"]["description"]
+
+
+async def test_run_timeout_setting_is_applied_to_sandboxed_commands(mock_server, tmp_path):
+    _, _, _, srv = await start(mock_server, tmp_path, [call("run", command="sleep 20; echo late"), {"content": "done"}], run_timeout=1)
+    result = srv.requests[1]["messages"][-1]["content"]
+    assert "timed out after 1 s" in result and "late" not in result.replace("killed", "")

@@ -1,53 +1,79 @@
-"""Commands run inside bubblewrap: no network, the file system read-only, only the workspace writable.
-
-The process handling (timeout, process-group kill, output cap) is deepagents' LocalShellBackend; this class only
-wraps the command line, keeps `.git` read-only and hides the contents of `.env*` files. Known limit: after an async cancel a sandboxed command may run on until its timeout.
-"""
+"""Commands run inside bubblewrap: no network, the file system read-only, only the workspace writable, `.git`
+read-only, the contents of `.env*` files hidden. Where a systemd user session exists, each command also gets a
+memory and a process-count limit (a transient scope)."""
+import functools
 import os
-import shlex
 import shutil
+import subprocess
 from pathlib import Path
 
-from deepagents.backends import LocalShellBackend
-
+from vigil.shell import ShellResult, run_command
 
 _SKIP_DIRS = {".git", "node_modules", ".venv", "__pycache__", ".tox", "target"}
+_HIDDEN = ("/home", "/root", "/tmp", "/run")          # replaced by empty directories inside the sandbox
 
 
 def sandbox_available() -> bool:
     return shutil.which("bwrap") is not None
 
 
-class SandboxShellBackend(LocalShellBackend):
-    def __init__(self, workspace: Path, *, timeout: int = 120, max_output_bytes: int = 100_000) -> None:
-        self.workspace = Path(workspace).resolve()
-        super().__init__(root_dir=self.workspace, virtual_mode=True, timeout=timeout, max_output_bytes=max_output_bytes,
-                         inherit_env=False)
+@functools.lru_cache(maxsize=1)
+def limits_available() -> bool:
+    """Can this user start a transient systemd scope with resource limits?"""
+    if shutil.which("systemd-run") is None:
+        return False
+    try:
+        probe = subprocess.run(["systemd-run", "--user", "--scope", "--quiet", "--collect", "-p", "MemoryMax=64M",
+                                "-p", "TasksMax=16", "--", "true"], capture_output=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return probe.returncode == 0
 
-    def _protections(self) -> list[str]:
-        """The repository history is read-only and `.env*` files read as empty inside the sandbox."""
-        args: list[str] = []
-        git = self.workspace / ".git"
-        if git.exists():
-            args += ["--ro-bind", str(git), str(git)]
-        for root, dirs, files in os.walk(self.workspace):
-            dirs[:] = [d for d in dirs if d not in _SKIP_DIRS]
-            for name in files:
-                if name.startswith(".env"):
-                    args += ["--ro-bind", "/dev/null", os.path.join(root, name)]
-        return args
 
-    def wrap(self, command: str) -> str:
-        ws = str(self.workspace)
-        argv = ["bwrap", "--unshare-all", "--die-with-parent", "--new-session",
-                "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
-                "--tmpfs", "/tmp", "--tmpfs", "/run", "--tmpfs", "/home", "--tmpfs", "/root",
-                "--bind", ws, ws, "--chdir", ws,                      # after the tmpfs mounts: a workspace under /home or /tmp stays visible
-                *self._protections(),
-                "--clearenv", "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin",
-                "--setenv", "HOME", ws, "--setenv", "LANG", "C.UTF-8",
-                "--", "/bin/sh", "-c", command]
-        return shlex.join(argv)
+def _protections(workspace: Path) -> list[str]:
+    args: list[str] = []
+    git = workspace / ".git"
+    if git.exists():
+        args += ["--ro-bind", str(git), str(git)]
+    covered: set[str] = set()
+    for root, dirs, files in os.walk(workspace):
+        dirs[:] = [d for d in dirs if d not in _SKIP_DIRS]
+        for name in files:
+            if not name.startswith(".env"):
+                continue
+            target = Path(os.path.realpath(os.path.join(root, name)))     # an .env that is a link: hide what it points to
+            inside = target.is_relative_to(workspace)
+            if not target.is_file() or str(target) in covered:
+                continue
+            if not inside and any(target.is_relative_to(hidden) for hidden in _HIDDEN):
+                continue                                                  # not visible in the sandbox anyway
+            covered.add(str(target))
+            args += ["--ro-bind", "/dev/null", str(target)]
+    return args
 
-    def execute(self, command: str, *, timeout: int | None = None):
-        return super().execute(self.wrap(command), timeout=timeout)
+
+def sandbox_argv(workspace: Path, command: str, *, memory_mb: int = 0, processes: int = 0) -> list[str]:
+    ws = str(workspace)
+    argv: list[str] = []
+    if (memory_mb or processes) and limits_available():
+        argv += ["systemd-run", "--user", "--scope", "--quiet", "--collect"]
+        if memory_mb:
+            argv += ["-p", f"MemoryMax={memory_mb}M", "-p", "MemorySwapMax=0"]
+        if processes:
+            argv += ["-p", f"TasksMax={processes}"]
+        argv += ["--"]
+    return argv + [
+        "bwrap", "--unshare-all", "--die-with-parent", "--new-session",
+        "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+        "--tmpfs", "/tmp", "--tmpfs", "/run", "--tmpfs", "/home", "--tmpfs", "/root",
+        "--bind", ws, ws, "--chdir", ws,              # after the tmpfs mounts: a workspace under /home or /tmp stays visible
+        *_protections(workspace),
+        "--clearenv", "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin", "--setenv", "HOME", ws, "--setenv", "LANG", "C.UTF-8",
+        "--", "/bin/sh", "-c", command]
+
+
+async def run_sandboxed(workspace: Path, command: str, *, timeout: float = 120, max_output_bytes: int = 60_000,
+                        memory_mb: int = 0, processes: int = 0) -> ShellResult:
+    workspace = Path(workspace).resolve()
+    argv = sandbox_argv(workspace, command, memory_mb=memory_mb, processes=processes)
+    return await run_command(argv, cwd=str(workspace), env=dict(os.environ), timeout=timeout, max_output_bytes=max_output_bytes)

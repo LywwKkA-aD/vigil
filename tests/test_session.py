@@ -274,3 +274,25 @@ async def test_a_new_request_while_an_approval_waits_drops_that_call_cleanly(moc
         events = await collect(s.send("forget that, just say fine"))
         assert events[-1] == {"type": "done", "reason": "answer"} and await s.pending() == []
         assert well_formed(srv.requests[1]["messages"]) and not (cfg.workspace / "host.txt").exists()
+
+
+async def test_cancel_kills_an_approved_host_command_and_closing_does_not_wait_for_it(mock_server, tmp_path):
+    srv = await mock_server([call("run_host", command="touch started; sleep 4; touch late")])
+    cfg = config(tmp_path, srv.url)
+    began = time.monotonic()
+    async with Session.open(cfg) as s:
+        events = await collect(s.send("go"))
+        request = next(e for e in events if e["type"] == "approval_request")
+
+        async def stop_once_running():
+            while not (cfg.workspace / "started").exists():
+                await asyncio.sleep(0.02)
+            s.cancel()
+
+        stopper = asyncio.create_task(stop_once_running())
+        events = await collect(s.resume({request["id"]: {"type": "approve"}}))
+        await stopper
+        assert events[-1] == {"type": "done", "reason": "cancelled"}
+    assert time.monotonic() - began < 3
+    await asyncio.sleep(4.2 - (time.monotonic() - began))
+    assert not (cfg.workspace / "late").exists()

@@ -65,6 +65,6 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
         *([RequirementCheck(model)] if cfg.check_requirements else []),
         *extra_middleware,
     ]
-    tools = [make_run(workspace, cfg.run_timeout), make_run_host(workspace, cfg.run_timeout)]
+    tools = [make_run(cfg), make_run_host(cfg)]
     return create_agent(model, tools, system_prompt=SYSTEM_PROMPT, middleware=middleware,
                         checkpointer=checkpointer)

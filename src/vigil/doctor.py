@@ -12,7 +12,7 @@ import httpx
 
 from vigil.config import Config
 from vigil.events import UNREACHABLE
-from vigil.sandbox import SandboxShellBackend, sandbox_available
+from vigil.sandbox import limits_available, run_sandboxed, sandbox_available
 
 
 @dataclass
@@ -23,10 +23,12 @@ class Check:
     required: bool = True
 
 
-def _sandbox_checks() -> list[Check]:
+async def _sandbox_checks() -> list[Check]:
     names = ("sandbox has no network", "sandbox cannot write outside the workspace")
+    limits = Check("sandbox limits", limits_available(), "memory and process limits per command are available" if limits_available()
+                   else "no systemd user session: sandboxed commands run without memory and process limits", required=False)
     if not sandbox_available():
-        return [Check(name, False, "not checked: bwrap is missing") for name in names]
+        return [*(Check(name, False, "not checked: bwrap is missing") for name in names), limits]
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
     listener.listen(1)
@@ -34,9 +36,9 @@ def _sandbox_checks() -> list[Check]:
     outside = Path.home() / f".vigil-doctor-{os.getpid()}"
     try:
         with tempfile.TemporaryDirectory(prefix="vigil-doctor-") as box:
-            backend = SandboxShellBackend(Path(box), timeout=20)
-            net = backend.execute(f"python3 -c \"import socket; socket.create_connection(('127.0.0.1', {port}), 2)\" 2>/dev/null; echo rc=$?")
-            backend.execute(f"touch {outside} 2>/dev/null; echo data > inside.txt")
+            net = await run_sandboxed(Path(box), f"python3 -c \"import socket; socket.create_connection(('127.0.0.1', {port}), 2)\" "
+                                                 "2>/dev/null; echo rc=$?", timeout=20)
+            await run_sandboxed(Path(box), f"touch {outside} 2>/dev/null; echo data > inside.txt", timeout=20)
             wrote_inside = (Path(box) / "inside.txt").exists()
     finally:
         listener.close()
@@ -47,7 +49,8 @@ def _sandbox_checks() -> list[Check]:
     return [Check(names[0], no_net, "a connection to this machine's own loopback was refused" if no_net
                   else f"a command inside the sandbox reached the network: {net.output.strip()[:200]}"),
             Check(names[1], wrote_inside and not leaked, "the home directory is not writable from inside" if wrote_inside and not leaked
-                  else "a command inside the sandbox wrote to the home directory" if leaked else "the sandbox could not write to its workspace")]
+                  else "a command inside the sandbox wrote to the home directory" if leaked else "the sandbox could not write to its workspace"),
+            limits]
 
 
 def _state_check(cfg: Config) -> Check:
@@ -99,7 +102,7 @@ async def run_checks(cfg: Config) -> list[Check]:
     return [
         Check("python", sys.version_info >= (3, 11), version),
         Check("bwrap", bwrap is not None, bwrap or "not installed: install the bubblewrap package"),
-        *await asyncio.to_thread(_sandbox_checks),
+        *await _sandbox_checks(),
         Check("rg", rg is not None, rg or "not installed: file search uses a slower built-in; install the ripgrep package", required=False),
         _state_check(cfg),
         _workspace_check(cfg),

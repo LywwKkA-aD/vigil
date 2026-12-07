@@ -27,7 +27,9 @@ class Config:
     max_tokens: int = 16000
     context_tokens: int = 180224
     run_limit: int = 40                    # model calls per user request
-    run_timeout: int = 120                 # seconds per sandboxed command
+    run_timeout: int = 120                 # seconds per command
+    sandbox_memory_mb: int = 8192          # memory limit per sandboxed command (0: none); needs a systemd user session
+    sandbox_processes: int = 512           # process limit per sandboxed command (0: none)
     ask_writes: bool = False
     check_ran_code: bool = True
     check_requirements: bool = False
