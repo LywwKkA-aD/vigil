@@ -190,3 +190,17 @@ async def test_ctrl_c_clears_the_input_and_a_second_one_on_an_empty_line_leaves(
     await term.wait_for("Ctrl-C again to leave")
     term.send("\x03")
     assert await term.wait_exit() == 0
+
+
+async def test_the_next_request_is_set_apart_from_the_answer_before_it(mock_server, launch):
+    srv = await mock_server([{"content": "first answer", "usage": BIG}, {"content": "second answer"}])
+    term = launch(srv.url)
+    await term.wait_for("0K/131K")
+    term.send("one\r")
+    await term.wait_for("12K/131K")                    # the input line is back
+    term.send("two\r")
+    await term.wait_for("second answer")
+    lines = [line.rstrip() for line in term.text().splitlines()]
+    assert lines[lines.index("› two") - 1] == "" and lines[lines.index("› two") - 2] == "first answer"
+    term.send("\x04")
+    assert await term.wait_exit() == 0

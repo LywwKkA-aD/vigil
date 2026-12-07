@@ -284,6 +284,7 @@ class App:
                 interrupted = 0.0
                 if not line:
                     continue
+                self.console.print()
                 self.console.print(Text.assemble(("› ", self.look.mark), (line.replace("\n", "\n  "), self.look.strong)))
                 try:
                     command = parse(line)
