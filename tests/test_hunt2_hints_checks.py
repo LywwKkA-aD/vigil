@@ -125,3 +125,16 @@ async def test_running_the_tests_again_after_each_change_is_not_called_a_pointle
     messages, _ = await ask(mock_server, tmp_path, script, check_ran_code=False, answer_checks=False)
     results = [m for m in messages if isinstance(m, ToolMessage)]
     assert [REPEAT in m.content for m in results] == [False] * 7 + [True]
+
+
+@needs_sandbox
+async def test_looking_at_a_file_is_not_a_test_run_that_it_passed(mock_server, tmp_path):
+    """`cat sol.py` exits 0; the edit that followed was told that sol.py "passed your last test run" and should be
+    changed only for an explicit requirement: the model was talked out of fixing code that had never been run."""
+    script = [call("write_file", file_path="/sol.py", content="print(1/0)\n"), call("run", command="cat sol.py | head -5"),
+              call("run", command="ls -la && wc -l sol.py"),
+              call("edit_file", file_path="/sol.py", old_string="1/0", new_string="1"), {"content": "done"}]
+    messages, _ = await ask(mock_server, tmp_path, script, check_ran_code=False, answer_checks=False)
+    results = [m for m in messages if isinstance(m, ToolMessage)]
+    assert not any("passed your last test run" in m.content for m in results)
+    assert not (tmp_path / "state" / "artifacts" / "s1" / "tested").exists()
