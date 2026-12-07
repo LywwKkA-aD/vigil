@@ -405,3 +405,22 @@ async def test_a_workspace_removed_during_the_session_is_not_silently_created_ag
         [e async for e in s.send("write the notes")]
     assert not cfg.workspace.exists()
     assert "no longer exists" in srv.requests[2]["messages"][-1]["content"]
+
+
+async def test_a_sandboxed_command_cannot_write_files_without_bound(tmp_path):
+    from vigil.sandbox import run_sandboxed
+    result = await run_sandboxed(tmp_path, "ulimit -f", memory_mb=8192, processes=512)
+    assert result.output.strip() != "unlimited"     # `yes > out.txt` would fill the disk for the whole 120 s
+
+
+async def test_a_runaway_writer_in_the_sandbox_stops_at_the_file_size_limit(tmp_path, monkeypatch):
+    import vigil.sandbox
+    monkeypatch.setattr(vigil.sandbox, "_WRAPPER", vigil.sandbox._WRAPPER.replace(
+        f"ulimit -f {vigil.sandbox.MAX_FILE_BYTES // 1024}", "ulimit -f 64"))          # 64 KB, not 4 GB, for the test
+    result = await run_sandboxed_here(tmp_path, "yes > out.txt; echo after=$?")
+    assert (tmp_path / "out.txt").stat().st_size == 64 * 1024 and "after=153" in result.output, result.output
+
+
+async def run_sandboxed_here(workspace, command):
+    from vigil.sandbox import run_sandboxed
+    return await run_sandboxed(workspace, command, timeout=60)

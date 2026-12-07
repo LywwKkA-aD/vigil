@@ -99,9 +99,14 @@ def _protections(workspace: Path) -> list[str]:
     return args
 
 
+# The largest file a sandboxed command may write: a runaway writer (`yes > out.txt`, a loop appending to a log) stops
+# with "File size limit exceeded" instead of filling the engineer's disk within the command's time limit.
+MAX_FILE_BYTES = 4 * 1024 ** 3
+
 # Runs the command ($1) with the shell ($0), then looks at the sandbox's own process table: everything in it except
 # the first process and this shell was left behind by the command, and all of it stops when this shell returns.
 _WRAPPER = (
+    f'ulimit -f {MAX_FILE_BYTES // 1024}; '          # in blocks of 1024 bytes in bash
     '"$0" -c "$1"; code=$?; left=0; '
     'for p in /proc/[0-9]*; do p=${p#/proc/}; [ "$p" = 1 ] || [ "$p" = "$$" ] || left=$((left+1)); done; '
     '[ "$left" -gt 0 ] && printf "\\n[note: %s process(es) left in the background were stopped when the command returned; '
