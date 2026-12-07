@@ -4,6 +4,8 @@
   is nothing but such blocks, or when there is no answer at all and the thinking ends with them; it must name a
   declared tool and have JSON-object arguments. Markup that is quoted from a file or followed by more text is
   never a call: text the model read must not become an action.
+- An answer that is nothing but such blocks on a request that declared no tools (the last step of a run) becomes
+  invalid calls too: raw markup is never the answer.
 - A call whose arguments do not fit the tool's parameters (a command sent as a list) becomes an invalid call before
   approvals or tools see it: nothing downstream has to cope with arguments of the wrong type.
 - A reply whose only tool calls are invalid gets an error result for each and the model is asked again in the same
@@ -25,6 +27,7 @@ NOTICE = ("Stopped: the model sent a broken tool call {n} times in a row and not
           "Send the request again or rephrase it.")
 
 
+NO_TOOLS = "no tools can be used on this step; give the answer as text"
 CUT_OFF = ("The reply was cut off: it reached the max_tokens limit before it was complete. Ask for a shorter answer, "
            "lower the thinking level with /effort, or raise max_tokens in the settings.")
 BROKEN_OFF = ("The reply is incomplete: the model server broke it off (finish reason: {reason}). /retry asks again; "
@@ -96,9 +99,9 @@ def without_trailing_calls(text: str) -> str:
     return text[:_trailing(text)[1]].rstrip()
 
 
-def _calls_in(text: str, names: set[str], *, whole: bool) -> list[dict]:
+def _calls_in(text: str, names: set[str] | None, *, whole: bool) -> list[dict]:
     """Calls written as markup at the very end of the text. `whole`: there must be nothing else in the text.
-    Markup that is quoted, or followed by more text, is never a call."""
+    Markup that is quoted, or followed by more text, is never a call. `names` None: any tool name."""
     text = (text or "").strip()
     blocks, end = _trailing(text)
     if not blocks or (whole and text[:end].strip()):
@@ -109,7 +112,8 @@ def _calls_in(text: str, names: set[str], *, whole: bool) -> list[dict]:
             data = json.loads(block[1])
         except json.JSONDecodeError:
             return []
-        if not isinstance(data, dict) or data.get("name") not in names or not isinstance(data.get("arguments"), dict):
+        if (not isinstance(data, dict) or not isinstance(data.get("name"), str)
+                or (names is not None and data["name"] not in names) or not isinstance(data.get("arguments"), dict)):
             return []
         found.append(tool_call(name=data["name"], args=data["arguments"], id="call_" + uuid.uuid4().hex[:24]))
     return found
@@ -135,6 +139,10 @@ class ToolCallRepair(AgentMiddleware):
                 messages[i] = _checked(msg, schemas)
                 continue
             content = msg.content if isinstance(msg.content, str) else ""
+            if not names and (written := _calls_in(content, None, whole=True)):
+                messages[i] = msg.model_copy(update={"content": "", "invalid_tool_calls": [
+                    invalid_tool_call(name=c["name"], args="{}", id=c["id"], error=NO_TOOLS) for c in written]})
+                continue
             calls, source = _calls_in(content, names, whole=True), "content"
             if not calls and not content.strip():
                 calls, source = _calls_in(msg.additional_kwargs.get("reasoning_content") or "", names, whole=False), "reasoning"

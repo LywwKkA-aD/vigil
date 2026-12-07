@@ -294,3 +294,12 @@ async def test_usage_the_server_repeats_on_every_chunk_is_not_added_up(bad_serve
     [events] = await ask(config(tmp_path, srv.url), "hello")
     [used] = [e for e in events if e["type"] == "usage"]
     assert (used["prompt_tokens"], used["completion_tokens"]) == (30000, 5), used
+
+
+# ---- the last step of a run
+
+async def test_tool_call_markup_written_on_the_last_step_is_not_given_as_the_answer(mock_server, tmp_path):
+    markup = '<tool_call>{"name": "run", "arguments": {"command": "echo hi"}}</tool_call>'
+    srv = await mock_server([call("run", command="echo 1"), call("run", command="echo 2"), {"content": markup}, {"content": markup}])
+    result = await run_task(config(tmp_path, srv.url, run_limit=3, check_ran_code=False), "go")
+    assert "<tool_call>" not in result["answer"] and result["error"], result["answer"]
