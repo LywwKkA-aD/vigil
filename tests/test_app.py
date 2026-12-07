@@ -247,7 +247,7 @@ async def test_the_engineers_own_file_is_named_at_the_start(mock_server, tmp_pat
 
 
 async def test_skills_in_the_terminal_list_pin_and_trust(mock_server, tmp_path, launch):
-    srv = await mock_server([{"content": "first"}, {"content": "second"}, {"content": "third"}])
+    srv = await mock_server([{"content": "answer-one"}, {"content": "answer-two"}, {"content": "answer-three"}])
     own = tmp_path / "cfg" / "vigil" / "skills" / "my-runbook"
     own.mkdir(parents=True)
     (own / "SKILL.md").write_text("---\nname: my-runbook\ndescription: Restart a stuck deployment.\n---\n1. Look first.\n")
@@ -267,12 +267,12 @@ async def test_skills_in_the_terminal_list_pin_and_trust(mock_server, tmp_path, 
     term.send("/skill my-runbook\r")
     await term.wait_for("attached to your next request")
     term.send("restart it\r")
-    await term.wait_for("first")
+    await term.wait_for("answer-one")
     assert "skill attached: my-runbook" in term.text()
     assert [m["role"] for m in srv.requests[0]["messages"]] == ["system", "user", "user"]
     assert "1. Look first." in srv.requests[0]["messages"][2]["content"]
     term.send("and again\r")
-    await term.wait_for("second")
+    await term.wait_for("answer-two")
     assert [m["role"] for m in srv.requests[1]["messages"]][-1] == "user" and len(srv.requests[1]["messages"]) == 5
 
     term.send("/trust\r")
@@ -283,7 +283,7 @@ async def test_skills_in_the_terminal_list_pin_and_trust(mock_server, tmp_path, 
     term.send("/new\r")
     await term.wait_for("team-deploy (workspace)")
     term.send("hello\r")
-    await term.wait_for("third")
+    await term.wait_for("answer-three")
     assert "- team-deploy: Deploy our way." in srv.requests[2]["messages"][0]["content"]
     term.send("/untrust\r")
     await term.wait_for("no longer trusted")
