@@ -154,3 +154,35 @@ async def test_the_request_is_not_repeated_when_it_is_still_in_the_kept_part(moc
              AIMessage("done")]
     _, (update, _) = await compact_directly(srv, tmp_path, notes)
     assert update[1].content.endswith("word for word:\nold request")      # a note in the kept part is not a request
+
+
+def writes(*calls):
+    """One assistant step per call, each followed by its result: (tool, path, ok)."""
+    out = []
+    for n, (name, path, ok) in enumerate(calls):
+        out += [AIMessage("", tool_calls=[{"id": f"c{n}", "name": name, "args": {"file_path": path, "content": "x"}}]),
+                ToolMessage("done" if ok else "Error: denied", tool_call_id=f"c{n}", name=name,
+                            status="success" if ok else "error")]
+    return out
+
+
+async def test_files_written_in_the_replaced_part_are_listed_by_vigil_after_the_summary(mock_server, tmp_path):
+    srv = await mock_server([{"content": SUMMARY}])
+    ws = tmp_path / "ws"
+    history = [HumanMessage("make two files"),
+               *writes(("write_file", "/a.txt", True), ("write_file", "/b.txt", True),
+                       ("edit_file", f"{ws}/a.txt", True), ("write_file", "/.env", False),
+                       ("read_file", "/c.txt", True)),
+               AIMessage("z" * 6000), HumanMessage("next"), AIMessage("ok")]
+    _, (update, _) = await compact_directly(srv, tmp_path, history)
+    head = update[1].content
+    assert SUMMARY in head and "Files written or edited before this point (listed by vigil, most recent last): /b.txt, /a.txt\n" in head + "\n"
+    assert "/.env" not in head and "/c.txt" not in head
+
+
+def test_the_list_of_written_files_names_only_the_30_most_recent():
+    from vigil.written import listing, written
+    paths = written(writes(*[("write_file", f"/f{n}.txt", True) for n in range(35)]), "/ws")
+    line = listing(paths)
+    assert "(and 5 earlier ones): /f5.txt, " in line and line.endswith(", /f34.txt") and "/f4.txt" not in line
+    assert listing([]) == ""

@@ -14,6 +14,7 @@ from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
 from vigil.checks import NOTE
 from vigil.config import Config
+from vigil.written import listing, written
 
 SUMMARY = "vigil_summary"
 SIDE = {"tags": ["nostream"]}          # the summary request is not part of the answer stream
@@ -151,6 +152,9 @@ async def compact(messages: list[AnyMessage], model, cfg: Config, session_id: st
     path = _save(cfg, session_id, _record(replaced, None))
     text = (f"[The earlier part of this session was replaced by the summary below to save context. Its full text is in "
             f"{path}; read it with read_file when you need exact details.]\n\n{summary}")
+    files = written(replaced, cfg.workspace)
+    if files:
+        text += "\n\n" + listing(files)
     if not any(isinstance(m, HumanMessage) and not m.additional_kwargs for m in kept):
         asked = [m for m in replaced if isinstance(m, HumanMessage) and not m.additional_kwargs]
         if asked:
