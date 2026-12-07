@@ -62,6 +62,24 @@ class InstructionFile:
     loaded: bool = False     # it is in the system prompt
     problem: str = ""        # why it was not read
 
+    @property
+    def kb(self) -> str:
+        return f"{self.size / 1000:.1f} KB"
+
+    def state(self, setting: str) -> str:
+        """One phrase for the engineer; `setting`: the value of the setting instructions."""
+        if self.problem:
+            return f"not read: {self.problem}"
+        if self.loaded:
+            return f"loaded, cut at {CAP:,} characters" if self.cut else "loaded"
+        if not self.trusted:
+            return "not trusted: /trust"
+        return "empty" if not self.text else f"not loaded: instructions = {setting}"
+
+    def fine(self) -> bool:
+        """Nothing here the engineer needs to act on."""
+        return not (self.problem or self.cut or not self.trusted)
+
 
 @dataclass(frozen=True)
 class Found:
@@ -79,7 +97,7 @@ class Found:
         """Lines for the engineer: (text, is a warning)."""
         lines = []
         for f in self.files:
-            size = f"{f.size / 1000:.1f} KB"
+            size = f.kb
             if f.problem:
                 lines.append((f"{f.shown} is not read: {f.problem}", True))
                 continue
