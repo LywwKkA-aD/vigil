@@ -158,3 +158,15 @@ async def test_a_requested_file_whose_write_the_engineer_rejected_is_not_sent_ba
         assert waiting
         events = [e async for e in session.resume({i: {"type": "reject", "message": "no"} for i in waiting})]
     assert sent_back(srv) == [] and not (ws / "report.json").exists()
+
+
+@needs_sandbox
+async def test_writing_a_report_is_not_code_that_must_be_run(mock_server, tmp_path):
+    """A findings report in Markdown or a CSV export was sent back with "code was written ... Run it now with the run
+    tool on your own test cases"."""
+    script = [call("write_file", file_path="/findings.md", content="# Findings\n\n- port 22 open\n"),
+              call("write_file", file_path="/hosts.csv", content="host,port\na,22\n"),
+              {"content": "The findings are in findings.md and hosts.csv."}, {"content": "again"}]
+    messages, srv = await ask(mock_server, tmp_path, script, "Summarise the scan into findings.md and hosts.csv.",
+                              answer_checks=False)
+    assert sent_back(srv) == [] and messages[-1].content == "The findings are in findings.md and hosts.csv."
