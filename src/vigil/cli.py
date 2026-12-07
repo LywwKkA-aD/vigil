@@ -65,13 +65,24 @@ def main(argv: list[str] | None = None, stdin: str | None = None) -> int:
         args = parser.parse_args(argv)
     except SystemExit as exit_:
         return int(exit_.code or 0)
+    if args.command and (args.continue_last or args.resume is not None):
+        print(f"vigil: -c and --resume work only in the terminal interface; `vigil {args.command}` does not continue "
+              "a session", file=sys.stderr)
+        return 2
     try:
         cfg = _config(args)
     except (ValueError, OSError) as problem:
         print(f"vigil: {problem}", file=sys.stderr)
         return 2
+    if args.command in (None, "run", "skills") and not cfg.workspace.is_dir():   # doctor reports it among its checks
+        print(f"vigil: workspace {cfg.workspace} is not a directory; give one with --workspace DIR", file=sys.stderr)
+        return 2
     if args.command == "run":
-        return _run(cfg, args, stdin)
+        try:
+            return _run(cfg, args, stdin)
+        except KeyboardInterrupt:          # Ctrl-C, while the task is read or during the run (cancelled, session closed)
+            print("vigil: stopped", file=sys.stderr)
+            return 130
     if args.command == "model":
         from vigil.remote import RemoteError, models
         try:
@@ -94,6 +105,9 @@ def main(argv: list[str] | None = None, stdin: str | None = None) -> int:
         if args.resume not in {item["id"] for item in Session.listing(cfg)}:
             print(f"vigil: no session {args.resume!r} in this workspace; start vigil and type /resume to list them", file=sys.stderr)
             return 2
+    if sys.stdin is None or sys.stdout is None:              # started with a standard stream closed (<&-)
+        print("vigil: the terminal interface needs a terminal; for scripts use `vigil run --task FILE`", file=sys.stderr)
+        return 2
     from vigil.ui.app import main as terminal_main
     return terminal_main(cfg, session_id=args.resume, continue_last=args.continue_last)
 
@@ -114,20 +128,70 @@ def _skills(cfg: Config) -> int:
 
 def _run(cfg: Config, args, stdin: str | None) -> int:
     from vigil.headless import run_task
-    try:
-        text = (stdin if stdin is not None else sys.stdin.read()) if args.task == "-" else Path(args.task).read_text()
-    except OSError as problem:
-        print(f"vigil: cannot read the task: {problem}", file=sys.stderr)
+    text, problem = _read_task(args.task, stdin)
+    if problem:
+        print(f"vigil: {problem}", file=sys.stderr)
+        return 2
+    problem = _json_problem(Path(args.json)) if args.json else None
+    if problem:                                              # found before any model work is spent on the run
+        print(f"vigil: cannot write the result to {args.json}: {problem}", file=sys.stderr)
         return 2
     result = asyncio.run(run_task(cfg, text, skills=args.skill))
-    if args.json:
-        out = Path(args.json)
-        out.unlink(missing_ok=True)                          # a new file, so the mode below holds
-        with os.fdopen(os.open(out, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
-            f.write(json.dumps(result, ensure_ascii=False, indent=1))
+    unwritten = None
+    if args.json:                                            # first: a reader of the answer that has gone (| grep -q)
+        try:                                                 # must not cost the result file
+            _write_json(Path(args.json), result)
+        except OSError as problem:
+            unwritten = f"vigil: cannot write the result to {args.json}: {problem.strerror or problem}"
+    if hasattr(sys.stdout, "reconfigure"):                   # a locale that cannot show every character: the answer
+        sys.stdout.reconfigure(errors="replace")             # is printed with ?, and --json keeps it whole
     if result["answer"]:
         print(result["answer"])
+    code = 0
     if result["error"]:
         print(f"vigil: {result['error']}", file=sys.stderr)
-        return 2 if result["unreachable"] else 1
-    return 0
+        code = 2 if result["unreachable"] or result["session"] is None else 1     # 2: nothing was done
+    if unwritten:
+        print(unwritten, file=sys.stderr)
+        code = code or 1
+    return code
+
+
+def _read_task(task: str, stdin: str | None) -> tuple[str, str | None]:
+    """The request and None, or "" and why there is none. Read as UTF-8 whatever the locale says: the locale's
+    encoding would garble the text without a word."""
+    try:
+        if task != "-":
+            data = Path(task).read_bytes()
+        elif stdin is not None:
+            data = stdin.encode("utf-8", "surrogateescape")
+        elif sys.stdin is None:
+            return "", "cannot read the task: standard input is closed"
+        else:
+            data = sys.stdin.buffer.read() if hasattr(sys.stdin, "buffer") else sys.stdin.read().encode()
+    except OSError as problem:
+        return "", f"cannot read the task: {problem}"
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return "", "cannot read the task: it is not UTF-8 text; convert it first, e.g. with iconv -t utf-8"
+    if not text.strip():
+        return "", "the task is empty; nothing was sent to the model"
+    return text, None
+
+
+def _json_problem(out: Path) -> str | None:
+    """Why the result file cannot be written at `out`, or None. Only a regular file is ever replaced."""
+    if not out.parent.is_dir():
+        return f"{out.parent} is not a directory"
+    if not os.access(out.parent, os.W_OK | os.X_OK):
+        return f"{out.parent} is not writable"
+    if out.exists() and not out.is_symlink() and not out.is_file():
+        return "it is not a regular file"
+    return None
+
+
+def _write_json(out: Path, result: dict) -> None:
+    out.unlink(missing_ok=True)                              # a new file, so the mode below holds
+    with os.fdopen(os.open(out, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
+        f.write(json.dumps(result, ensure_ascii=False, indent=1))

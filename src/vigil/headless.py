@@ -33,8 +33,10 @@ async def run_task(cfg: Config, text: str, skills=()) -> dict:
     started = time.monotonic()
     events: list[dict] = []
     catalogue: list[str] = []
+    opened = False
     try:
         async with Session.open(cfg, interactive=False) as session:
+            opened = True
             catalogue = [f.name for f in session.frame.skills]
             unknown = session.unknown_skills([n.strip().lower() for n in skills])
             if unknown:
@@ -52,8 +54,11 @@ async def run_task(cfg: Config, text: str, skills=()) -> dict:
                 stream = session.resume({e["id"]: {"type": "reject", "message": NO_TERMINAL} for e in waiting})
             session_id = session.id
     except RemoteError as problem:
-        return {"answer": "", "error": str(problem), "unreachable": True, "session": None, "model_calls": 0, "tool_calls": 0,
-                "wall_s": round(time.monotonic() - started, 2), "usage": {"prompt_tokens": 0, "completion_tokens": 0}, "events": []}
+        return _not_started(str(problem), started, unreachable=True)
+    except OSError as problem:
+        if opened:
+            raise
+        return _not_started(f"cannot start: {problem}", started, unreachable=False)   # e.g. the state directory
     errors = [e["text"] for e in events if e["type"] == "error"]
     notices = [e["text"] for e in events if e["type"] == "notice"]
     joined = coalesce(events)
@@ -74,6 +79,12 @@ async def run_task(cfg: Config, text: str, skills=()) -> dict:
         "events": joined,
         "skills": _skills(catalogue, events),
     }
+
+
+def _not_started(error: str, started: float, unreachable: bool) -> dict:
+    """The result of a run that never reached the model: `session` stays None."""
+    return {"answer": "", "error": error, "unreachable": unreachable, "session": None, "model_calls": 0, "tool_calls": 0,
+            "wall_s": round(time.monotonic() - started, 2), "usage": {"prompt_tokens": 0, "completion_tokens": 0}, "events": []}
 
 
 def _skills(catalogue: list[str], events: list[dict]) -> dict:
