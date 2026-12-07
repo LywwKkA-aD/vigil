@@ -3,7 +3,7 @@ import secrets
 from pathlib import Path
 
 import openai
-from deepagents.backends import CompositeBackend, FilesystemBackend
+from deepagents.backends import CompositeBackend
 from deepagents.middleware import FilesystemMiddleware, FilesystemPermission
 from deepagents.middleware.patch_tool_calls import PatchToolCallsMiddleware
 from langchain.agents import create_agent
@@ -19,6 +19,7 @@ from vigil.compact import Compaction, ThinkingSent
 from vigil.config import Config
 from vigil.deliverables import DeliverableCheck
 from vigil.envsheet import HEADING as ENVIRONMENT
+from vigil.files import WorkspaceFiles
 from vigil.formatguard import FormatGuard
 from vigil.frame import Frame, make_frame
 from vigil.hosttool import make_run, make_run_host, scratch
@@ -92,10 +93,10 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
     # folder under the state directory and shown to the model as /.vigil/..., so nothing appears in the user's project.
     session_id = session_id or "agent-" + secrets.token_hex(4)
     artifacts = session_dir(cfg, session_id)
-    files = CompositeBackend(default=FilesystemBackend(root_dir=workspace, virtual_mode=True),
-                             routes={"/.vigil/": FilesystemBackend(root_dir=artifacts, virtual_mode=True),
+    files = CompositeBackend(default=WorkspaceFiles(workspace),
+                             routes={"/.vigil/": WorkspaceFiles(artifacts),
                                      # the same directory that sandboxed commands see as /tmp
-                                     "/tmp/": FilesystemBackend(root_dir=scratch(cfg), virtual_mode=True)},
+                                     "/tmp/": WorkspaceFiles(scratch(cfg))},
                              artifacts_root="/.vigil")
 
     gated: dict = {"run_host": {"allowed_decisions": ["approve", "reject"], "when": needs_approval}} if frame.run_host else {}

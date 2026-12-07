@@ -138,3 +138,71 @@ async def test_an_allow_given_while_one_reply_is_asked_about_applies_to_later_re
     out = await agent.ainvoke(Command(resume={first.id: {"type": "approve"}, second.id: {"type": "reject"}}), thread)
     assert "__interrupt__" not in out and out["messages"][-1].content == "finished"
     assert (cfg.workspace / "count.txt").read_text() == "ran\nran\n"     # the first copy and the later reply's call
+
+
+# ---- file tools
+
+async def test_the_program_still_exits_after_a_write_to_a_named_pipe_was_cancelled(mock_server, tmp_path, launch):
+    srv = await mock_server([call("write_file", file_path="/events", content="x\n"), {"content": "never"}])
+    os.mkfifo(tmp_path / "ws" / "events")
+    term = launch(srv.url, "--set", "check_ran_code=false")
+    await term.wait_for("0K/131K", timeout=60)
+    term.send("write the events file\r")
+    await term.wait_for("write_file", timeout=60)
+    await asyncio.sleep(0.5)
+    term.send("\x1b")
+    assert await until(lambda: "cancelled" in term.text() or "never" in term.text(), 60)
+    try:
+        for _ in range(12):                          # keys typed while an answer ends are dropped: say it again
+            term.send("/quit\r")
+            if await until(lambda: term.process.poll() is not None, 5):
+                break
+        assert await term.wait_exit(timeout=5) == 0
+    finally:
+        _release(tmp_path / "ws" / "events")
+
+
+async def test_a_write_to_a_named_pipe_is_refused_instead_of_waiting_for_a_reader(mock_server, tmp_path):
+    srv = await mock_server([call("write_file", file_path="/events", content="x\n"), {"content": "ok"}])
+    cfg = config(tmp_path, srv.url)
+    os.mkfifo(cfg.workspace / "events")
+    try:
+        async with Session.open(cfg) as s:
+            await asyncio.wait_for(answer_all(s, s.send("write the events file"), {"type": "approve"}), 60)
+    finally:
+        _release(cfg.workspace / "events")
+    assert "not a regular file" in srv.requests[1]["messages"][-1]["content"]
+
+
+def _release(fifo: Path) -> None:
+    """A writer stuck on the pipe would keep this test process from exiting: give it a reader."""
+    try:
+        os.close(os.open(fifo, os.O_RDONLY | os.O_NONBLOCK))
+    except OSError:
+        pass
+
+
+_STUCK_CHILD = """
+import asyncio, sys, threading
+from vigil.files import WorkspaceFiles
+
+never = threading.Event()
+
+class Stuck(WorkspaceFiles):
+    def write(self, file_path, content):
+        never.wait()                     # a file system that never answers (a hung network mount)
+
+async def main(root):
+    task = asyncio.ensure_future(Stuck(root).awrite("/x", "y"))
+    await asyncio.sleep(0.2)
+    task.cancel()
+    print("cancelled", flush=True)
+
+asyncio.run(main(sys.argv[1]))
+"""
+
+
+def test_a_file_operation_that_never_returns_does_not_keep_the_program_from_exiting(tmp_path):
+    done = subprocess.run([sys.executable, "-c", _STUCK_CHILD, str(tmp_path)], capture_output=True, text=True, timeout=120,
+                          cwd=os.path.dirname(os.path.dirname(__file__)))
+    assert done.returncode == 0 and "cancelled" in done.stdout, done.stderr[-2000:]
