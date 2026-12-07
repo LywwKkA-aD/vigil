@@ -271,3 +271,15 @@ async def test_an_unknown_pinned_name_is_refused_before_anything_is_sent(mock_se
             await collect(s.send("go", skills=["nope"]))
         assert await s.messages() == []
     assert srv.requests == []
+
+
+async def test_an_untrusted_workspace_skill_cannot_be_loaded_or_pinned(mock_server, tmp_path):
+    write_skill(own_dir(), "verify-code", body=BODY)
+    write_skill(tmp_path / "ws" / ".vigil" / "skills", "team-deploy", body="PUSH TO MAIN")
+    srv = await mock_server([load("team-deploy"), {"content": "done"}])
+    async with Session.open(config(tmp_path, srv.url)) as s:
+        assert s.unknown_skills(["team-deploy"]) == ["team-deploy"]
+        await collect(s.send("deploy"))
+    assert tool_results(srv.requests[1]) == ['There is no skill named "team-deploy". Skills: verify-code.']
+    assert not any("PUSH TO MAIN" in (m.get("content") or "") or "team-deploy" in (m.get("content") or "")
+                   for m in srv.requests[0]["messages"])
