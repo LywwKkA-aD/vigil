@@ -171,3 +171,9 @@ async def test_file_tools_accept_the_real_path_of_the_workspace_as_well(mock_ser
     _, _, _, srv = await start(mock_server, tmp_path, script, check_ran_code=False)
     assert "alpha-bravo" in srv.requests[1]["messages"][-1]["content"]
     assert "notes.txt" in srv.requests[2]["messages"][-1]["content"]
+
+
+async def test_the_run_tool_tells_the_model_to_wrap_slow_experiments_in_a_short_timeout(mock_server, tmp_path):
+    _, _, _, srv = await start(mock_server, tmp_path, [{"content": "hi"}], check_ran_code=False, run_timeout=90)
+    run = next(t["function"] for t in srv.requests[0]["tools"] if t["function"]["name"] == "run")
+    assert "`timeout 20`" in run["description"] and "90 s" in run["description"]
