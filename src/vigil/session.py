@@ -20,7 +20,7 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.types import Command
 
 from vigil.agent import build_agent
-from vigil.frame import Frame, make_frame
+from vigil.frame import Frame, make_frame, probed_frame
 from vigil.checks import NOTE
 from vigil.compact import compact
 from vigil.config import Config
@@ -102,7 +102,7 @@ class Session:
         db = state / "checkpoints.sqlite"
         _private_file(db)
         async with AsyncSqliteSaver.from_conn_string(str(db)) as saver:
-            session = cls(cfg, session_id, saver, log_path, model, make_frame(cfg, interactive=interactive))
+            session = cls(cfg, session_id, saver, log_path, model, await probed_frame(cfg, interactive=interactive))
             session._tunnel = tunnel
             session._write({"type": "reopened" if known else "session", "id": session_id, "workspace": str(cfg.workspace),
                             "model": cfg.model})

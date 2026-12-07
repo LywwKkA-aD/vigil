@@ -1,9 +1,10 @@
 """What is decided once, when a session starts, and then stays the same for its whole life: which tools exist and
 the extra sections of the system prompt. The model server caches the prompt prefix, so nothing here may change
 between two requests of a session; whatever changes later goes into messages instead."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from vigil.config import Config
+from vigil.envsheet import environment_section
 from vigil.index.lookup import index_path
 from vigil.index.store import has_documents
 
@@ -19,3 +20,12 @@ def make_frame(cfg: Config, *, interactive: bool = True) -> Frame:
     """`interactive`: an engineer sits at a terminal and can approve commands. Without documents in the index the
     model is not offered lookup: every call would only answer that the index is empty."""
     return Frame(lookup=has_documents(index_path(cfg)), run_host=interactive)
+
+
+async def probed_frame(cfg: Config, *, interactive: bool = True) -> Frame:
+    """make_frame plus what has to be found out by running something in the sandbox: the environment sheet. A
+    session calls it once when it opens (a resumed session too, so the sheet describes the sandbox of today). It
+    never fails: without a probe result the section is left out."""
+    frame = make_frame(cfg, interactive=interactive)
+    sheet = await environment_section(cfg)
+    return replace(frame, sections=(*frame.sections, sheet)) if sheet else frame
