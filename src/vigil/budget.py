@@ -9,7 +9,9 @@ from langchain_core.messages import AIMessage, HumanMessage
 NUDGE = ("[Step budget] {used} of {limit} model calls of this run are used. Finish only what the answer depends on, "
          "and give the final answer within the next {left} calls.")
 LAST = ("[Step budget] This is the last step of this run: you cannot use tools any more. Give the final answer now from "
-        "what you have established, in the format the request asked for, and say briefly what you could not verify.")
+        "what you have established. Keep exactly the output format the request asked for: if it asked for only JSON, "
+        "only code or one word, output only that and nothing else. Only when the request set no format, add one line "
+        "on what you could not verify.")
 
 NOTHING = "The run reached its step limit and the model gave no answer. Ask it to continue, or to answer from what it has."
 

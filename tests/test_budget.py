@@ -41,3 +41,8 @@ async def test_file_tools_and_commands_see_the_same_tmp(mock_server, tmp_path):
     assert "from the file tool" in srv.requests[2]["messages"][-1]["content"]
     assert "from-a-command" in srv.requests[4]["messages"][-1]["content"]
     assert not (tmp_path / "tmp").exists()
+
+
+def test_the_last_step_message_puts_the_requested_format_above_its_own_note():
+    from vigil.budget import LAST
+    assert "output only that and nothing else" in LAST and "Only when the request set no format" in LAST
