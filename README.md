@@ -80,3 +80,8 @@ runs the test against the real embedding server.
 
 Everything runs against `tests/mockserver.py`; no model and no GPU are needed. `tests/test_app.py` drives the real
 program in a pseudo-terminal.
+
+## Licence and credits
+
+MIT, see `LICENSE`. Written by LywwKkA-aD together with Claude (Anthropic), which is named as co-author in the commits.
+The project is young: expect changes, and no CI runs here, so run the tests yourself before relying on a commit.

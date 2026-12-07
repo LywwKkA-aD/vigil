@@ -1,8 +1,10 @@
 [project]
 name = "vigil"
 version = "0.1.0"
-description = "Add your description here"
+description = "A terminal agent for DevSecOps work on a local model, built on LangChain / LangGraph"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.13"
 dependencies = [
     "deepagents==0.7.46",

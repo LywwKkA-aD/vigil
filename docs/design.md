@@ -422,7 +422,7 @@ gain, that is what gets written down, and the tool remains a comfortable termina
 on the PC over SSH). The builder has no access to the laptop: tunnel and model control are tested on the PC against
 itself, and on the laptop the owner runs `vigil doctor`.
 
-The project lives in `/path/to/vigil/`, its own local git repository, published nowhere.
+The project is its own git repository, published at https://github.com/LywwKkA-aD/vigil (no CI; the tests run locally).
 
 ## 7. Left to the builder
 
