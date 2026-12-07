@@ -1,6 +1,8 @@
 """The step budget of a run. The framework stops a run after `run_limit` model calls, and a run stopped that way has
 no answer. Long tasks need many calls, so the notes stay neutral and rare: every 25 calls a checkpoint asks what the
-request still needs (no hurry: a "finish up" note once made the model rewrite a working solution), 5 calls before the
+request still needs (no hurry: a "finish up" note once made the model rewrite a working solution). In the last third
+the checkpoint asks for a first version of whatever the request wants and does not exist yet: on a task with several
+deliverables the model twice investigated for 145 calls and had nothing written when the end came. 5 calls before the
 end the model is told to settle on a tested version, and the last step is spent on the answer: the model is asked to
 answer from what it has, and if it still asks for a tool, it is asked once more without tools.
 The notes go into the request only, not into the stored conversation.
@@ -16,6 +18,11 @@ EVERY = 25                 # model calls between two checkpoints
 NEAR_LEFT = 5              # calls left (this one included) when the end is announced
 CHECKPOINT = ("[Step budget] {used} of {limit} model calls used. Say in one line what the request still needs; "
               "continue with it, or give the final answer if nothing is left.")
+LATE_FROM = 2 / 3          # share of the budget from which a checkpoint asks for what is still missing
+LATE = ("[Step budget] {used} of {limit} model calls used, {left} are left. Name what the request asks you to deliver "
+        "and which of it exists already. Write a first complete version of everything that does not exist yet now, "
+        "from what you have established so far, before you investigate further; then verify and refine it. "
+        "Do not rewrite what already passes.")
 NEAR = (f"[Step budget] {NEAR_LEFT} model calls are left in this run, this one included. Write the final version of what the "
         "request asks for, run your tests once, then give the final answer. Do not start rewriting anything that "
         "already passes.")
@@ -79,7 +86,8 @@ class StepBudget(AgentMiddleware):
         if used == self.limit - NEAR_LEFT:
             note = NEAR
         elif used and used % EVERY == 0 and used < self.limit - NEAR_LEFT:
-            note = CHECKPOINT.format(used=used, limit=self.limit)
+            late = used >= self.limit * LATE_FROM
+            note = (LATE if late else CHECKPOINT).format(used=used, limit=self.limit, left=self.limit - used)
         if note:
             request = request.override(messages=[*request.messages, HumanMessage(note)])
         return await handler(request)
