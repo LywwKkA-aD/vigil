@@ -299,3 +299,19 @@ async def test_compact_after_a_stopped_question_says_how_to_get_the_question_bac
     await term.wait_for("not compacted")
     await input_line(term)
     assert "/retry" in term.text().split("not compacted")[-1], term.text()     # the question is gone from the screen
+
+
+async def test_an_approval_answered_after_continue_shows_its_command_on_the_result_line(mock_server, tmp_path, launch):
+    srv = await mock_server([call("run_host", command="echo x > host.txt")])
+    term = launch(srv.url)
+    await input_line(term)
+    term.send("do it on the host\r")
+    await term.wait_for("y = yes")
+    term.process.kill()
+    term.process.wait()
+    srv.script = [{"content": "written"}]
+    term = launch(srv.url, "-c")
+    await term.wait_for("y = yes")
+    term.send("y\r")
+    await term.wait_for("written", timeout=30)
+    assert "● run_host echo x > host.txt  ✔" in term.text() and "{}" not in term.text(), term.text()
