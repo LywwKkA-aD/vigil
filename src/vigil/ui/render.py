@@ -172,6 +172,7 @@ class Renderer:
         self._thinking = ""
         self._thinking_since = 0.0
         self._calls: dict[str, tuple[dict, float]] = {}
+        self._finished: dict[str, None] = {}     # ids of the last steps shown with their result, oldest first
         self._after_step = False        # the last thing printed was a step (thinking, a tool), not answer text
 
     def set_look(self, look: Look) -> None:
@@ -240,6 +241,8 @@ class Renderer:
                                  (" …", self.look.dim))
             self._activity(_Busy(self.look, "●", body, time.monotonic(), self._animate))
         elif kind == "tool_result":
+            if event["id"] not in self._calls and event["id"] in self._finished:
+                return                    # sent again when a run goes on after an approval: shown already
             self._settle()
             self._finish_call(event)
             self._activity(None)
@@ -349,6 +352,9 @@ class Renderer:
 
     def _finish_call(self, result: dict) -> None:
         call, started = self._calls.pop(result["id"], ({"name": result.get("name") or "tool", "args": {}}, time.monotonic()))
+        self._finished[result["id"]] = None
+        while len(self._finished) > 256:
+            del self._finished[next(iter(self._finished))]
         name, text = sanitize(call["name"]), sanitize(result["text"])
         set_aside = _SET_ASIDE.match(text)
         if set_aside:                     # the output as the preview shows it, and where the whole of it is

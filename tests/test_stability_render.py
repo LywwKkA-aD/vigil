@@ -639,3 +639,29 @@ async def test_a_reply_with_one_broken_call_beside_a_good_one_does_not_show_the_
     assert [e["type"] for e in events].count("usage") == 2, events
     calls = [e["id"] for e in events if e["type"] == "tool_call"]
     assert len(calls) == 2 and sorted(e["id"] for e in events if e["type"] == "tool_result") == sorted(calls), events
+
+
+def test_a_step_finished_before_an_approval_is_not_shown_again_when_the_run_goes_on():
+    """LangGraph sends again the results of the calls that ran beside the one waiting for approval."""
+    out = io.StringIO()
+    renderer = Renderer(Console(file=out, width=100), refresh_s=0)
+    inside = {"type": "tool_result", "id": "a", "name": "run", "text": "inside\n[exit code 0]", "ok": True}
+    for event in ({"type": "tool_call", "id": "a", "name": "run", "args": {"command": "echo inside"}},
+                  {"type": "tool_call", "id": "b", "name": "run_host", "args": {"command": "echo outside"}},
+                  inside, {"type": "done", "reason": "approval"},
+                  inside, {"type": "tool_result", "id": "b", "name": "run_host", "text": "outside\n[exit code 0]", "ok": True},
+                  {"type": "done", "reason": "answer"}):
+        renderer.feed(event)
+    shown = out.getvalue()
+    assert shown.count("● run echo inside") == 1 and "{}" not in shown and "● run_host echo outside" in shown, shown
+
+
+def test_a_call_id_used_again_by_a_later_reply_still_shows_its_step():
+    """Some servers number the calls of each reply from zero: a new call with a known id is a new step."""
+    out = io.StringIO()
+    renderer = Renderer(Console(file=out, width=100), refresh_s=0)
+    for command in ("echo one", "echo two"):
+        renderer.feed({"type": "tool_call", "id": "call_0", "name": "run", "args": {"command": command}})
+        renderer.feed({"type": "tool_result", "id": "call_0", "name": "run", "text": "[exit code 0]", "ok": True})
+    shown = out.getvalue()
+    assert "● run echo one" in shown and "● run echo two" in shown, shown
