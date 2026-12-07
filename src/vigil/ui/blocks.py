@@ -59,8 +59,10 @@ def cut(text: str, refs: dict, number: int | None = None) -> Cut:
         line, in_list = items[-1].map[0], True
         if last.type == "ordered_list_open":
             after = int(last.attrs.get("start", 1)) + len(items) - 1
-    for token in tokens:
-        if token.type == "inline" and token.map is not None and token.map[0] < line and _unresolved(token, known):
+    lines = head.count("\n")
+    for token in tokens:                                   # held back for PREVIEW_LINES at most: [a][b] may be no link
+        if token.type == "inline" and token.map is not None and token.map[0] < line and \
+                lines - token.map[0] <= PREVIEW_LINES and _unresolved(token, known):
             line, in_list, after = max(start for start in starts if start <= token.map[0]), False, None
             break
     before = [tokens[i] for i, start in zip(tops, starts) if start < line]

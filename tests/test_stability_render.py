@@ -306,6 +306,21 @@ def test_links_with_a_reference_at_the_end_show_their_address_while_streaming():
     assert shown.count("https://vendor.example/sa-2026-01") == 12
 
 
+def test_brackets_that_look_like_a_reference_do_not_hold_back_the_rest_of_a_long_answer():
+    """`[ERROR][auth]` reads like a link whose address may come at the end. The answer after it is held back for a
+    while, not to the end: only the last lines of the part not printed yet show while it streams."""
+    out = io.StringIO()
+    renderer = Renderer(Console(file=out, force_terminal=True, width=80, height=40), refresh_s=0)
+    text = "The log shows [ERROR][auth] for every login.\n\n" + "".join(
+        f"Paragraph {i}: the rule on host {i} allows any source.\n\n" for i in range(300))
+    for i in range(0, len(text), 50):
+        renderer.feed({"type": "text_delta", "text": text[i:i + 50]})
+    before_the_end = len(out.getvalue())
+    renderer.feed({"type": "done", "reason": "answer"})
+    at_the_end = out.getvalue()[before_the_end:]
+    assert "Paragraph 299:" in at_the_end and "Paragraph 10:" not in at_the_end and "[ERROR][auth]" not in at_the_end
+
+
 def test_a_long_code_answer_streams_as_fast_as_the_model_writes_it(monkeypatch):
     """The screen is redrawn at most every refresh_s; a redraw that itself takes longer must not make every
     following piece of the answer cause another full redraw. A clock that only the test moves: each redraw takes
