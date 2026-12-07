@@ -476,3 +476,35 @@ def test_a_command_that_worked_shows_the_start_of_its_output():
     renderer.feed({"type": "tool_result", "id": "1", "name": "run", "ok": True, "text": "\n".join(map(str, range(1, 21)))})
     lines = [line.strip() for line in out.getvalue().splitlines()]
     assert lines[1:] == ["│ 1", "│ 2", "│ 3", "│ 4", "│ 5", "│ 6", "│ … +14 lines"]
+
+
+@pty_only
+async def test_a_failed_command_with_long_output_shows_its_error_not_the_note_for_the_model(mock_server, launch):
+    srv = await mock_server([call("run", command="seq 1 5000; echo 'Error: certificate for api.internal expired' >&2; exit 3"),
+                             {"content": "finished"}])
+    term = launch(srv.url)
+    await term.wait_for("0K/131K")
+    term.send("check the certificate\r")
+    screen = await term.wait_for("finished")
+    assert "exit code 3" in screen
+    assert "read_file tool" not in screen and "Error: certificate for api.internal expired" in screen
+
+
+EVICTED = ("Tool result too large, the result of this tool call call_1 was saved in the filesystem at this path: "
+           "/.vigil/large_tool_results/call_1\n\nYou can read the result from the filesystem by using the read_file tool, but "
+           "make sure to only read part of the result at a time.\n\nYou can do this by specifying an offset and limit in the "
+           "read_file tool call. For example, to read the first 100 lines, you can use the read_file tool with offset=0 and "
+           "limit=100.\n\nHere is a preview showing the head and tail of the result (lines of the form `... [N lines "
+           "truncated] ...` indicate omitted lines in the middle of the content):\n\n1  1\n2  2\n3  3\n4  4\n5  5\n"
+           "... [4992 lines truncated] ...\n4998  4998\n4999  4999\n5000  5000\n5001  {last}\n5002  [exit code {code}]\n")
+
+
+@pytest.mark.parametrize("code", [0, 3])
+def test_a_long_output_set_aside_for_the_model_is_shown_as_output_with_where_it_is(code):
+    out = io.StringIO()
+    renderer = Renderer(Console(file=out, width=100), refresh_s=0)
+    renderer.feed({"type": "tool_call", "id": "1", "name": "run", "args": {"command": "make test"}})
+    renderer.feed({"type": "tool_result", "id": "1", "name": "run", "ok": True, "text": EVICTED.format(last="Error: boom", code=code)})
+    shown = out.getvalue()
+    assert "read_file" not in shown and "/.vigil/large_tool_results/call_1" in shown
+    assert ("Error: boom" in shown and "exit code 3" in shown) if code else ("│ 1\n" in shown and "✔" in shown)

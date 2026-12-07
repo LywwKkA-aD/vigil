@@ -27,6 +27,10 @@ _GAUGE = 8
 _DECLINED = re.compile(r"User rejected the tool call for `[^`]*` with reason: (.*)", re.S)
 REJECTED = "The engineer did not approve this. Do not try it again unless asked; say what you would need instead."
 _EXIT = re.compile(r"\n?\[exit code (\d+)\]\s*$")
+# A long tool result is set aside by deepagents and replaced by a note for the model with a numbered preview.
+_SET_ASIDE = re.compile(r"Tool result too large, the result of this tool call \S+ was saved in the filesystem at this path: "
+                        r"(\S+)\n.*?\nHere is a preview[^\n]*:\n\n(.*)", re.S)
+_NUMBERED = re.compile(r"^\d+(?:\.\d+)?  |^\.\.\. \[(\d+) lines truncated\] \.\.\.$", re.M)
 _SUMMARY_KEY = {"run": "command", "run_host": "command", "read_file": "file_path", "write_file": "file_path",
                 "edit_file": "file_path", "ls": "path", "glob": "pattern", "grep": "pattern", "lookup": "query"}
 
@@ -337,6 +341,9 @@ class Renderer:
     def _finish_call(self, result: dict) -> None:
         call, started = self._calls.pop(result["id"], ({"name": result.get("name") or "tool", "args": {}}, time.monotonic()))
         name, text = sanitize(call["name"]), sanitize(result["text"])
+        set_aside = _SET_ASIDE.match(text)
+        if set_aside:                     # the output as the preview shows it, and where the whole of it is
+            text = _NUMBERED.sub(lambda m: f"… {m[1]} lines …" if m[1] else "", set_aside[2])
         code = _EXIT.search(text)
         ok = bool(result["ok"]) and "error" not in call and not (code and code[1] != "0")
         took = f" {time.monotonic() - started:.1f} s"
@@ -346,6 +353,8 @@ class Renderer:
                              "  ", ("✔" if ok else "✘", colour), (took, self.look.dim), no_wrap=True, overflow="ellipsis")
         self._print(line)
         self._after_step = True
+        if set_aside:
+            self._print(self._under(f"the whole output is in {set_aside[1]}", self.look.dim))
         args = call["args"] if isinstance(call["args"], dict) else {}
         if "error" in call:
             self._print(self._under(sanitize(str(call["error"])), self.look.dim, wrap=True))
