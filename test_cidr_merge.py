@@ -111,11 +111,20 @@ def test_matches_address_set_randomly():
                         and a.network_address % 2 ** (33 - a.prefixlen) == 0)
 
 
+def _ranges(entries):
+    """Inclusive integer ranges of the input entries, via ipaddress."""
+    return [(int(n.network_address), int(n.broadcast_address))
+            for n in (ipaddress.ip_network(e, strict=False) for e in entries)]
+
+
+def _covered(probes, ranges):
+    return {p for p in probes if any(first <= p <= last for first, last in ranges)}
+
+
 def test_matches_address_set_full_space():
     random.seed(11)
-    stride = 997
-    probes = list(range(0, 1 << 32, stride))
-    for _ in range(40):
+    probes = list(range(0, 1 << 32, 997))
+    for _ in range(60):
         entries = []
         for _ in range(random.randint(1, 20)):
             addr = random.getrandbits(32)
@@ -124,11 +133,8 @@ def test_matches_address_set_full_space():
                 f"{addr >> 24}.{(addr >> 16) & 255}.{(addr >> 8) & 255}.{addr & 255}/{prefix}"
             )
         got = merge_cidrs(entries)
-        nets = [ipaddress.ip_network(b) for b in got]
-        expected = {p for p in probes
-                    if any(ipaddress.IPv4Address(p) in ipaddress.ip_network(e, strict=False)
-                           for e in entries)}
-        actual = {p for p in probes if any(ipaddress.IPv4Address(p) in n for n in nets)}
+        expected = _covered(probes, _ranges(entries))
+        actual = _covered(probes, _ranges(got))
         assert actual == expected
 
 

@@ -1,0 +1,94 @@
+import stat
+
+import pytest
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
+from tests.test_session import call, collect, config
+from vigil.compact import split
+from vigil.sandbox import sandbox_available
+from vigil.session import Session
+
+pytestmark = pytest.mark.skipif(not sandbox_available(), reason="bwrap is not installed")
+SUMMARY = "The engineer asked for X. Done so far: created a.txt. Open: nothing."
+
+
+def roles(request):
+    return [m["role"] for m in request["messages"]]
+
+
+def well_formed(request):
+    """Every tool result follows the assistant message that asked for it."""
+    asked = set()
+    for m in request["messages"]:
+        if m["role"] == "assistant":
+            asked |= {c["id"] for c in m.get("tool_calls") or []}
+        elif m["role"] == "tool" and m["tool_call_id"] not in asked:
+            return False
+    return True
+
+
+async def test_compact_replaces_the_older_part_with_a_summary_and_saves_the_full_text(mock_server, tmp_path):
+    srv = await mock_server([{"content": "first answer " + "a" * 4000}, {"content": "second answer " + "b" * 4000},
+                             {"content": "third answer"}, {"content": SUMMARY}, {"content": "after"}])
+    cfg = config(tmp_path, srv.url, context_tokens=4000, max_tokens=400)
+    async with Session.open(cfg) as s:
+        for text in ("first request", "second request", "third request"):
+            await collect(s.send(text))
+        done = await s.compact()
+        assert done and done["file"].startswith("/.vigil/history/")
+        asked = srv.requests[3]["messages"]
+        assert "first request" in asked[-1]["content"] and "second answer" in asked[-1]["content"] and "tools" not in srv.requests[3]
+        messages = await s.messages()
+        assert SUMMARY in messages[0].content and done["file"] in messages[0].content
+        assert [m.content for m in messages[1:]] == ["third request", "third answer"]
+        saved = cfg.state_dir / "artifacts" / "history" / done["file"].rsplit("/", 1)[1]
+        assert "a" * 4000 in saved.read_text() and stat.S_IMODE(saved.stat().st_mode) == 0o600
+        await collect(s.send("go on"))
+    last = srv.requests[4]["messages"]
+    assert roles(srv.requests[4]) == ["system", "user", "user", "assistant", "user"] and SUMMARY in last[1]["content"]
+
+
+async def test_nothing_is_compacted_when_the_conversation_is_short(mock_server, tmp_path):
+    srv = await mock_server([{"content": "hello"}])
+    async with Session.open(config(tmp_path, srv.url)) as s:
+        await collect(s.send("hi"))
+        assert await s.compact() is None and len(await s.messages()) == 2
+    assert len(srv.requests) == 1
+
+
+async def test_a_failed_summary_leaves_the_conversation_as_it_was(mock_server, tmp_path):
+    srv = await mock_server([{"content": "x" * 6000}, {"content": "y"}, {"status": 500, "error": "boom"}])
+    async with Session.open(config(tmp_path, srv.url, context_tokens=4000, max_tokens=400)) as s:
+        await collect(s.send("one"))
+        await collect(s.send("two"))
+        with pytest.raises(RuntimeError, match="summary"):
+            await s.compact()
+        assert [m.content[:3] for m in await s.messages()] == ["one", "xxx", "two", "y"]
+
+
+async def test_a_long_run_is_compacted_by_itself_before_the_context_overflows(mock_server, tmp_path):
+    big = {"prompt_tokens": 3100, "completion_tokens": 50}                  # above 75 % of 4000
+    loud = "python3 -c \"print('x' * 4000)\""
+    srv = await mock_server([call("run", command=loud), {**call("run", command=loud), "usage": big},
+                             {"content": SUMMARY}, {"content": "all done"}])
+    async with Session.open(config(tmp_path, srv.url, context_tokens=4000, max_tokens=400, check_ran_code=False)) as s:
+        events = await collect(s.send("please do the two steps, and do not touch /etc"))
+        messages = await s.messages()
+    marks = [e for e in events if e["type"] == "compaction"]
+    assert len(marks) == 1 and marks[0]["file"].startswith("/.vigil/history/") and marks[0]["after"] < marks[0]["before"]
+    assert SUMMARY not in "".join(e["text"] for e in events if e["type"] == "text_delta")
+    assert events[-1] == {"type": "done", "reason": "answer"} and messages[-1].content == "all done"
+    final = srv.requests[3]
+    assert well_formed(final) and SUMMARY in final["messages"][1]["content"]
+    assert "please do the two steps, and do not touch /etc" in final["messages"][1]["content"]        # the request, word for word
+    assert len(final["messages"]) < len(srv.requests[1]["messages"]) + 2
+
+
+def test_the_kept_part_never_starts_with_a_tool_result_and_something_is_always_evicted():
+    ai = AIMessage("", tool_calls=[{"id": "1", "name": "run", "args": {}}])
+    history = [HumanMessage("q" * 300), ai, ToolMessage("r" * 3000, tool_call_id="1"), AIMessage("answer"),
+               HumanMessage("next"), ai, ToolMessage("s" * 300, tool_call_id="1")]
+    assert split(history, keep_tokens=150) == 3          # as much of the end as fits
+    assert split(history, keep_tokens=105) == 5          # the tool result alone would fit, but not without its call
+    assert split(history, keep_tokens=10) == 5           # the last step is kept even when it is over the budget
+    assert split(history[:2], keep_tokens=10_000) is None

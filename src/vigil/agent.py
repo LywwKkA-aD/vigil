@@ -11,6 +11,7 @@ from langchain.agents.middleware import (AgentMiddleware, HumanInTheLoopMiddlewa
                                          ModelRetryMiddleware, ToolErrorMiddleware)
 
 from vigil.checks import RanCodeCheck, RequirementCheck
+from vigil.compact import Compaction
 from vigil.config import Config
 from vigil.hosttool import make_run, make_run_host
 from vigil.model import LocalChat, make_model
@@ -78,6 +79,7 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
             tool_token_limit_before_evict=4000),
         HumanInTheLoopMiddleware(gated, interrupt_mode="per_call"),
         ModelCallLimitMiddleware(run_limit=cfg.run_limit, exit_behavior="end"),
+        Compaction(cfg, model),
         ToolErrorMiddleware(_tool_error),
         RealPaths(workspace),
         ModelRetryMiddleware(max_retries=2, retry_on=(openai.APIConnectionError,), on_failure="error"),

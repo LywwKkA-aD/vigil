@@ -67,7 +67,7 @@ async def stream_events(agent, input: Any, config: dict, *, base_url: str = "") 
                             reason = "approval"
                             yield approval_event(pending)
                         continue
-                    if node.endswith(".before_agent"):         # these hooks only repair the stored history
+                    if node.endswith(".before_agent") or node.startswith("Compaction."):   # these only rewrite the stored history
                         continue
                     messages = update.get("messages") if isinstance(update, dict) else None
                     for msg in messages if isinstance(messages, list) else []:

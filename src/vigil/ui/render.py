@@ -208,6 +208,14 @@ class Renderer:
                 self._print(Text(f"◇ {len(event['items'])} requirements noted", style=self.look.dim))
         elif kind == "check":
             self._check(event)
+        elif kind == "compaction":
+            self._settle()
+            if event.get("error"):
+                self._print(Text("■ the context could not be compacted: " + sanitize(str(event["error"])), style=self.look.warn))
+            else:
+                self.status.context_used = event["after"]
+                self._print(Text(f"◇ context compacted: {event['before'] // 1000}K → {event['after'] // 1000}K tokens · "
+                                 f"the earlier part is in {sanitize(str(event['file']))}", style=self.look.dim))
         elif kind == "notice":
             self._settle()
             self._print(Text("■ " + sanitize(event["text"]), style=self.look.warn))

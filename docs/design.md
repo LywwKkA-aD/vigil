@@ -163,7 +163,8 @@ Measured on 2026-12-07 (addendum of `reports/cli-research-rag.md`):
 - Chat model: Strata, SC117 weights, MTP, `--kv int8`. Next to that embedding server all experts stay in VRAM up to a
   context of 196,608, but at 196,608 the engine already drops one of its own caches to fit; 180,224 leaves 774 MiB
   free, 163,840 leaves 963 MiB.
-- **Working context: 180,224** (my call; 163,840 if the launcher's guard refuses to start too often).
+- **Working context: 131,072** (the owner's decision on 2026-12-07: 131K with int8 next to the embedding server is
+  enough; it leaves 1.7 GiB of VRAM free). 180,224 was the builder's earlier call and still fits.
 - Start order is fixed: embedding server, one maximum-size warm-up request, then the chat server. A launcher script on
   the PC (`run/models.sh start|stop|status`, an extension of the existing `run/strata-daily.sh`) does this and keeps
   the existing guard: if the chat engine reports experts missing from VRAM, it stops and says so.
@@ -418,7 +419,7 @@ The project lives in `/path/to/vigil/`, its own local git repository, published 
 1. Access to the models through an SSH tunnel over netbird, not by listening on the netbird address.
 2. Writes inside the workspace and sandboxed commands run without approval; everything outside the sandbox asks every
    time.
-3. Working context 180,224 next to the embedding server (163,840 as the cautious alternative).
+3. ~~Working context 180,224~~ Decided by the owner: 131,072 next to the embedding server.
 4. First-version comfort features: resume, approvals that survive a restart, `/undo` and `/retry`, cancel, streaming,
    `/compact` and `/context`, the status line. Deferred: sub-agents, MCP, memory files, skills, hooks, a side-question
    command, approval modes.

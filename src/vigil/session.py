@@ -19,8 +19,10 @@ from langgraph.types import Command
 
 from vigil.agent import build_agent
 from vigil.checks import NOTE
+from vigil.compact import compact
 from vigil.config import Config
 from vigil.events import approval_event, stream_events
+from vigil.model import make_model
 
 KEEP_CHECKPOINTS = 10
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
@@ -247,6 +249,18 @@ class Session:
 
     def allow_command(self, command: str) -> None:
         self.allow.add((command, str(self.cfg.workspace)))
+
+    async def compact(self) -> dict | None:
+        """Replace the older part of the conversation by a summary now. None: there is nothing to replace."""
+        if await self.pending():
+            raise RuntimeError("an approval is waiting; answer it first")
+        done = await compact(await self.messages(), self._model or make_model(self.cfg), self.cfg, self.id)
+        if done is None:
+            return None
+        update, info = done
+        await self.agent.aupdate_state(self._config, {"messages": update})
+        self._write(info)
+        return info
 
     async def undo(self) -> bool:
         """Remove the last request and everything after it from the conversation. Files are not restored."""

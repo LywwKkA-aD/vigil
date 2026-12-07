@@ -9,6 +9,7 @@ HELP = """\
 /undo                    remove the last request and its answer from the conversation (files are not restored)
 /retry                   continue a stopped answer, or ask the last request again
 /context                 how full the context is
+/compact                 replace the older part of the conversation by a summary (happens by itself when the context fills up)
 /theme [name]            colours: ember, ember-light or terminal
 /new                     start a new session
 /resume [id]             list the sessions of this workspace, or continue one
@@ -17,8 +18,7 @@ HELP = """\
 
 Enter sends, Alt-Enter starts a new line. Esc or Ctrl-C stops a running answer."""
 
-NOT_YET = {"model": "/model is not available yet: start and stop the model server on the PC by hand for now.",
-           "compact": "/compact is not available yet."}
+NOT_YET = {"model": "/model is not available yet: start and stop the model server on the PC by hand for now."}
 
 
 def parse(line: str) -> tuple[str, str] | None:

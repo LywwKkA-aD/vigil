@@ -203,3 +203,12 @@ def test_an_empty_line_separates_the_steps_from_the_answer_that_follows_them():
     assert lines[lines.index("All good.") - 1] == "" and lines[0].startswith("● run true")
     out, _ = render([{"type": "text_delta", "text": "Just an answer.\n"}, {"type": "done", "reason": "answer"}])
     assert out.splitlines()[0].startswith("Just an answer.")
+
+
+def test_a_compaction_is_one_line_and_the_status_shows_the_smaller_context():
+    out, renderer = render([{"type": "usage", "prompt_tokens": 98_000, "completion_tokens": 500},
+                            {"type": "compaction", "before": 98_500, "after": 9_200, "file": "/.vigil/history/s-1.md", "replaced": 40}])
+    assert "context compacted: 98K → 9K tokens" in out and "/.vigil/history/s-1.md" in out
+    assert renderer.status.context_used == 9_200
+    out, _ = render([{"type": "compaction", "error": "the summary request failed: boom"}])
+    assert "could not be compacted" in out and "boom" in out

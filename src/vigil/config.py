@@ -26,7 +26,7 @@ class Config:
     top_p: float = 0.95
     top_k: int = 20
     max_tokens: int = 16000
-    context_tokens: int = 180224
+    context_tokens: int = 131072
     run_limit: int = 40                    # model calls per user request
     run_timeout: int = 120                 # seconds per command
     sandbox_memory_mb: int = 8192          # memory limit per sandboxed command (0: none); needs a systemd user session
@@ -35,6 +35,7 @@ class Config:
     check_ran_code: bool = True
     check_requirements: bool = False
     theme: str = "ember"
+    compact_at: float = 0.75
 
     @classmethod
     def load(cls, path: Path | None = None, **overrides) -> "Config":
@@ -51,6 +52,10 @@ class Config:
         cfg.state_dir = Path(cfg.state_dir)
         if cfg.engine not in ("strata", "llamacpp"):
             raise ValueError(f"engine must be 'strata' or 'llamacpp', got {cfg.engine!r}")
+        if not 0 < cfg.max_tokens < cfg.context_tokens:
+            raise ValueError(f"max_tokens ({cfg.max_tokens}) must be smaller than context_tokens ({cfg.context_tokens})")
+        if not 0.3 <= cfg.compact_at <= 0.95:
+            raise ValueError(f"compact_at must be between 0.3 and 0.95, got {cfg.compact_at!r}")
         if cfg.theme not in THEMES:
             raise ValueError(f"theme must be one of {', '.join(THEMES)}, got {cfg.theme!r}")
         if cfg.reasoning_effort not in EFFORTS:

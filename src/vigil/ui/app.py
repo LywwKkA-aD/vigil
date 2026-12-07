@@ -152,6 +152,14 @@ class App:
             done = await self.session.undo()
             self._say("removed the last request and its answer; files in the workspace are not restored" if done
                       else "there is nothing to undo")
+        elif name == "compact":
+            self._say("summarising the older part of the conversation…")
+            try:
+                done = await self.session.compact()
+            except RuntimeError as problem:
+                self._say(f"not compacted: {sanitize(str(problem))}", "warn")
+            else:
+                self.renderer.feed(done) if done else self._say("there is nothing to compact yet")
         elif name == "retry":
             await self._turn(self.session.retry())
         elif name == "context":

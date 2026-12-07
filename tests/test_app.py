@@ -42,7 +42,7 @@ async def test_a_whole_exchange_in_a_real_terminal(mock_server, tmp_path, launch
         {"content": "too late", "delay": 30},
     ])
     term = launch(srv.url)
-    await term.wait_for("ctx ━━━━━━━━ 0K/180K")
+    await term.wait_for("ctx ━━━━━━━━ 0K/131K")
 
     term.send("write the file on the host\r")
     screen = await term.wait_for("y = yes")
@@ -51,10 +51,12 @@ async def test_a_whole_exchange_in_a_real_terminal(mock_server, tmp_path, launch
     term.send("y\r")
     screen = await term.wait_for("The file is written.")
     assert (tmp_path / "ws" / "host.txt").read_text() == "from-host\n"
-    await term.wait_for("12K/180K")
+    await term.wait_for("12K/131K")
     screen = term.text()
     assert screen.count("● run_host echo from-host > host.txt") == 1 and "✔" in screen and "**" not in screen
 
+    term.send("/compact\r")
+    await term.wait_for("nothing to compact")
     term.send("/effort xhigh\r")
     await term.wait_for("qwen4 · xhigh ──")
 
@@ -79,7 +81,7 @@ async def test_a_whole_exchange_in_a_real_terminal(mock_server, tmp_path, launch
 async def test_continue_shows_where_the_session_stands(mock_server, tmp_path, launch):
     srv = await mock_server([{"content": "first answer"}])
     term = launch(srv.url)
-    await term.wait_for("0K/180K")
+    await term.wait_for("0K/131K")
     term.send("remember this request\r")
     await term.wait_for("first answer")
     term.send("\x04")
@@ -93,7 +95,7 @@ async def test_continue_shows_where_the_session_stands(mock_server, tmp_path, la
 
 async def test_model_server_down_is_reported_and_the_prompt_comes_back(tmp_path, launch):
     term = launch("http://127.0.0.1:9/v1")
-    await term.wait_for("0K/180K")
+    await term.wait_for("0K/131K")
     term.send("hello\r")
     await term.wait_for("model server is not reachable at http://127.0.0.1:9/v1")
     term.send("/help\r")
@@ -112,13 +114,13 @@ def test_without_a_terminal_the_program_says_what_to_use_instead(tmp_path):
 async def test_a_workspace_without_git_gets_a_warning_and_one_with_git_does_not(mock_server, tmp_path, launch):
     srv = await mock_server([])
     term = launch(srv.url)
-    await term.wait_for("0K/180K")
+    await term.wait_for("0K/131K")
     assert "not under git" in term.text()
     term.send("/quit\r")
     await term.wait_exit()
     (tmp_path / "ws" / ".git").mkdir()
     term = launch(srv.url)
-    await term.wait_for("0K/180K")
+    await term.wait_for("0K/131K")
     assert "not under git" not in term.text()
     term.send("/quit\r")
     await term.wait_exit()
