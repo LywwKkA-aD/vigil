@@ -654,6 +654,56 @@ async def test_the_input_line_works_again_after_the_shell_stops_and_continues_th
     await term.wait_for("answered", timeout=30)
 
 
+
+def _stopped(pid: int) -> bool:
+    return Path(f"/proc/{pid}/stat").read_text().split(")")[1].split()[0] == "T"
+
+
+async def test_a_stop_and_continue_while_the_program_ends_leaves_the_terminal_in_its_normal_mode(bad_server, launch, tmp_path):
+    """After the session vigil can still wait for a thread (a lookup cancelled while the embedding server was
+    silent). If the shell stops and continues it then, the terminal must stay in the normal mode it was given back."""
+    from vigil.config import Config
+    from tests.fakeembed import FakeEmbedServer
+    from tests.test_lookup import PSS, build_index
+
+    embed = FakeEmbedServer().start()
+    try:
+        build_index(Config.load(None, workspace=tmp_path, data_dir=tmp_path / "data"), {"pss.md": PSS}, embed.url)
+    finally:
+        embed.stop()
+
+    async def silent(reader, writer):           # takes the request and never answers
+        await reader.read()
+        writer.close()
+    quiet = await asyncio.start_server(silent, "127.0.0.1", 0)
+    srv = await bad_server([{"tool_calls": [{"id": "", "name": "lookup", "arguments": json.dumps({"query": "hostPath"})}]}])
+    term = launch(srv.url, "--set", f"data_dir={tmp_path / 'data'}",
+                  "--set", f"embed_url=http://127.0.0.1:{quiet.sockets[0].getsockname()[1]}/v1")
+    try:
+        await input_line(term)
+        term.send("which policy forbids hostPath?\r")
+        await term.wait_for("lookup hostPath")
+        term.send("\x1b")
+        await term.wait_for("cancelled")
+        await input_line(term)
+        term.send("/quit\r")
+        pid = term.process.pid
+        for _ in range(400):                     # the session is over: the terminal is in its normal mode again
+            if term.process.poll() is not None or termios.tcgetattr(term._master)[3] & termios.ICANON:
+                break
+            await asyncio.sleep(0.05)
+        if term.process.poll() is None:          # still ending: the shell stops it and lets it go on (Ctrl-Z, fg)
+            os.kill(pid, signal.SIGSTOP)
+            for _ in range(200):
+                if _stopped(pid):
+                    break
+                await asyncio.sleep(0.05)
+            os.kill(pid, signal.SIGCONT)
+        assert await term.wait_exit(60) == 0
+        assert termios.tcgetattr(term._master)[3] & termios.ICANON, "the program left its terminal in raw mode"
+    finally:
+        quiet.close()
+
 async def test_continue_picks_the_last_conversation_not_a_session_that_was_only_opened(mock_server, tmp_path):
     from vigil.config import Config
     from vigil.session import Session

@@ -457,7 +457,6 @@ class App:
 
         loop, me = asyncio.get_running_loop(), asyncio.current_task()
         loop.add_signal_handler(signal.SIGINT, self._interrupt)
-        loop.add_signal_handler(signal.SIGCONT, self._continued, [prompt, self._question])
         for sig in (signal.SIGTERM, signal.SIGHUP):
             loop.add_signal_handler(sig, me.cancel)
 
@@ -470,8 +469,14 @@ class App:
         # Raw mode for the whole session, not only while a prompt is open: Enter typed while vigil is busy stays
         # Enter, Ctrl-C is a key that a reader or the next prompt handles, and typed keys are not echoed into the
         # output.
+        # SIGCONT puts raw mode back only while the session runs: after it, the terminal stays in its normal mode
+        # even when the program is stopped and continued while it ends.
         with self._input.raw_mode():
-            return await self._session(prompt, history, me)
+            loop.add_signal_handler(signal.SIGCONT, self._continued, [prompt, self._question])
+            try:
+                return await self._session(prompt, history, me)
+            finally:
+                loop.remove_signal_handler(signal.SIGCONT)
 
     async def _session(self, prompt: PromptSession, history: _History, me: asyncio.Task) -> int:
         try:
