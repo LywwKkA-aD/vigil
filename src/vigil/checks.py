@@ -12,7 +12,7 @@ import re
 from typing import Any, NotRequired
 
 from langchain.agents.middleware import AgentMiddleware, AgentState, hook_config
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
 from vigil.budget import STEPS
 
@@ -21,6 +21,7 @@ SIDE = {"tags": ["nostream"]}                      # side requests are not part 
 _RUNNABLE = {"python", "py", "python3", "bash", "sh", "shell", "zsh", "sql", "jq", "awk", "sed", "go", "js",
              "javascript", "ts", "typescript", "ruby", "perl", "powershell", "ps1"}
 _FENCE = re.compile(r"^```([A-Za-z0-9_+-]*)", re.M)
+_NOT_CODE = (".md", ".markdown", ".txt", ".rst", ".adoc", ".csv", ".tsv", ".log")      # files there is nothing to run in
 
 RUN_IT = ("Before this answer is accepted: code was written or changed and has not been run since. Run it now with "
           "the run tool on your own test cases, including edge cases, fix what fails, then give the final answer again.")
@@ -66,8 +67,12 @@ class RanCodeCheck(AgentMiddleware):
         last = run[-1]
         if not _is_final(last) or _notes(run, "ran_code") or steps_left(state, self.limit) < 2:
             return None
-        calls = [c["name"] for m in run if isinstance(m, AIMessage) for c in m.tool_calls]
-        edits = [i for i, name in enumerate(calls) if name in ("write_file", "edit_file")]
+        # an edit that failed or was rejected changed nothing; a report or a data export is not code
+        undone = {m.tool_call_id for m in run if isinstance(m, ToolMessage) and m.status == "error"}
+        calls = [c for m in run if isinstance(m, AIMessage) for c in m.tool_calls]
+        edits = [i for i, c in enumerate(calls) if c["name"] in ("write_file", "edit_file") and c.get("id") not in undone
+                 and not str((c.get("args") or {}).get("file_path", "")).lower().endswith(_NOT_CODE)]
+        calls = [c["name"] for c in calls]
         runs = [i for i, name in enumerate(calls) if name in ("run", "run_host")]
         code_in_answer = any(lang.lower() in _RUNNABLE for lang in _FENCE.findall(_text(last)))
         stale_edit = bool(edits) and (not runs or runs[-1] < edits[-1])

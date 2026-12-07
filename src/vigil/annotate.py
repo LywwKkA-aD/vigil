@@ -16,7 +16,7 @@ from vigil.checks import _run_messages
 from vigil.config import Config
 from vigil.hints import hints
 from vigil.nearmiss import closest
-from vigil.outcome import clean, failed
+from vigil.outcome import clean, failed, ran_something
 from vigil.progress import progress_note
 from vigil.syntax import syntax_note
 from vigil.tested import copy_tested, tested_note
@@ -43,7 +43,9 @@ def _mark(call: dict, result: ToolMessage) -> dict:
     name, args = call.get("name"), call.get("args") or {}
     mark = {"call": _digest([name, args]), "same": _digest(result.content)}
     if name in COMMANDS:
-        mark["failed"], mark["clean"] = failed(result.content), clean(result.content)
+        command = args.get("command")
+        mark["failed"] = failed(result.content)
+        mark["clean"] = clean(result.content) and isinstance(command, str) and ran_something(command)
     if name in WRITERS and result.status != "error" and isinstance(args.get("file_path"), str):
         mark["wrote"] = virtual(args["file_path"])
     return mark

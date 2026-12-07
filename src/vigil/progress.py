@@ -14,10 +14,13 @@ KINDS = ("repeat", "failing")
 def progress_note(earlier: list[dict], now: dict) -> tuple[str, str] | None:
     """(kind, note) for the result marked `now`, or None. `earlier`: the marks of this request's earlier tool
     results, oldest first. A mark has "call" (name and arguments), "same" (the result's digest), "failed" (commands
-    only) and "notes" (the kinds of notes appended to it)."""
+    only), "wrote" (a file written or edited) and "notes" (the kinds of notes appended to it)."""
     if sum(kind in KINDS for mark in earlier for kind in mark.get("notes", ())) >= MOST:
         return None
-    if sum(mark.get("call") == now["call"] and mark.get("same") == now["same"] for mark in earlier) == 2:
+    # a file written or edited since (by another call) is a changed input: a test run again after each edit is no repeat
+    since = next((earlier[i + 1:] for i in range(len(earlier) - 1, -1, -1)
+                  if "wrote" in earlier[i] and earlier[i].get("call") != now["call"]), earlier)
+    if sum(mark.get("call") == now["call"] and mark.get("same") == now["same"] for mark in since) == 2:
         return "repeat", REPEAT
     if now.get("failed"):
         streak = 1
