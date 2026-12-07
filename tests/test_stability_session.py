@@ -200,3 +200,40 @@ async def test_an_approval_in_the_middle_of_a_run_does_not_restart_its_step_budg
         await collect(s.resume({waiting["id"]: {"type": "approve"}}))
     # five model calls, the last one possibly asked twice (once more without tools)
     assert len(srv.requests) <= 6, len(srv.requests)
+
+
+# ---- the requirement check
+
+
+async def test_the_requirement_check_does_not_send_a_pasted_text_that_was_set_aside_for_being_too_large(tmp_path):
+    from tests.mockserver import MockServer
+
+    class Small(MockServer):                    # a server whose context holds about 150,000 characters
+        async def _chat(self, reader, writer, req):
+            if len(json.dumps(req)) > 150_000:
+                self.requests.append(req)
+                return await self._json(writer, 400, {"error": {"message": "request exceeds the context window"}})
+            return await super()._chat(reader, writer, req)
+
+    srv = Small([{"content": '["count the failed logins"]'}, {"content": "3000 failed logins"},
+                 {"content": '[{"item": 1, "met": true}]'}])
+    await srv.start()
+    try:
+        log = "Dec  7 10:00:00 host sshd[123]: Failed password for root from 10.0.0.1 port 22\n" * 3000
+        async with Session.open(config(tmp_path, srv.url, check_requirements=True)) as s:
+            events = await collect(s.send("count the failed logins:\n" + log))
+    finally:
+        await srv.stop()
+    assert events[-1] == {"type": "done", "reason": "answer"}, [e for e in events if e["type"] in ("error", "done")]
+
+
+@pytest.mark.parametrize("failing", ["extract", "grade"])
+async def test_a_failed_side_request_of_the_requirement_check_does_not_fail_the_run(mock_server, tmp_path, failing):
+    broken = {"status": 500, "error": "side request failed"}
+    script = ([broken, {"content": "the answer"}] if failing == "extract"
+              else [{"content": '["use json"]'}, {"content": "the answer"}, broken])
+    srv = await mock_server(script)
+    async with Session.open(config(tmp_path, srv.url, check_requirements=True)) as s:
+        events = await collect(s.send("tell me"))
+    assert events[-1] == {"type": "done", "reason": "answer"}, [e for e in events if e["type"] in ("error", "done")]
+    assert {"type": "answer", "text": "the answer"} in events
