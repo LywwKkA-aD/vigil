@@ -43,6 +43,25 @@ def _valid(text: str) -> str:
         return text.encode("utf-8", "replace").decode("utf-8")
 
 
+class _History(FileHistory):
+    """The input line's history file. A line that cannot be saved (full disk, quota) must not break the input line:
+    the problem is kept to be said once, after the prompt."""
+
+    def __init__(self, filename: str) -> None:
+        super().__init__(filename)
+        self.problem: str | None = None
+        self._said = False
+
+    def store_string(self, string: str) -> None:
+        try:
+            super().store_string(string)
+        except OSError as problem:
+            if not self._said:
+                self._said = True
+                self.problem = (f"could not save the input history to {self.filename} ({problem.strerror or problem}); "
+                                "the disk may be full. vigil goes on without it")
+
+
 class App:
     def __init__(self, cfg: Config, session_id: str | None = None, continue_last: bool = False) -> None:
         self.cfg = cfg
@@ -315,7 +334,8 @@ class App:
 
         self._input = create_input()
         style = DynamicStyle(lambda: self.look.prompt)
-        prompt = PromptSession(self._input_line, history=FileHistory(str(history)), multiline=True, key_bindings=keys,
+        history = _History(str(history))
+        prompt = PromptSession(self._input_line, history=history, multiline=True, key_bindings=keys,
                                input=self._input, prompt_continuation="  ", bottom_toolbar=self._status_bar, style=style,
                                erase_when_done=True)
         self._question = PromptSession(input=self._input, style=style)
@@ -353,6 +373,9 @@ class App:
                 except EOFError:
                     return 0
                 interrupted = 0.0
+                if history.problem:
+                    self._say(sanitize(history.problem), "warn")
+                    history.problem = None
                 if not line:
                     continue
                 self.console.print()

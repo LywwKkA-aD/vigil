@@ -162,3 +162,20 @@ async def test_a_byte_that_is_not_utf8_does_not_end_the_program(mock_server, lau
     await input_line(term)
     term.send("/quit\r")
     assert await term.wait_exit() == 0
+
+
+async def test_a_full_disk_when_the_input_history_is_saved_shows_no_traceback(mock_server, tmp_path, launch):
+    srv = await mock_server([{"content": "first answer"}, {"content": "second answer"}])
+    limit = 2 * 1024 * 1024
+    (tmp_path / "state").mkdir(mode=0o700)
+    (tmp_path / "state" / "history").write_bytes(b"#" * limit)          # the history file reached the limit
+    term = launch(srv.url, controlling=False, prefix=("prlimit", f"--fsize={limit}", "--"))
+    await input_line(term)
+    term.send("hello\r")
+    await term.wait_for("first answer")
+    assert "Traceback" not in term.raw and "Press ENTER" not in term.raw
+    assert "could not save" in term.text()
+    await input_line(term)
+    term.send("again\r")
+    await term.wait_for("second answer")
+    assert term.text().count("could not save") == 1                       # said once, not at every request
