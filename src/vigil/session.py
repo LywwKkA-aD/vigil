@@ -22,6 +22,7 @@ from vigil.checks import NOTE
 from vigil.config import Config
 from vigil.events import approval_event, stream_events
 
+KEEP_CHECKPOINTS = 10
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 
 
@@ -87,6 +88,12 @@ class Session:
                 yield session
             finally:
                 session.cancel()
+                try:                                # give freed space back to the file system now and then
+                    free = await (await saver.conn.execute("PRAGMA freelist_count")).fetchone()
+                    if free and free[0] > 5000:
+                        await saver.conn.execute("VACUUM")
+                except Exception:                   # noqa: BLE001 - e.g. another instance holds the database
+                    pass
                 for extra in state.glob("checkpoints.sqlite*"):
                     os.chmod(extra, 0o600)
 
@@ -162,12 +169,27 @@ class Session:
             while (event := await queue.get()) is not None:
                 self._record(event)
                 yield event
+            await self._prune()
         finally:
             if not task.done():
                 task.cancel()
                 await asyncio.wait([task])
             self._task = None
             self._flush()
+
+    async def _prune(self) -> None:
+        """Keep only the newest checkpoints of this session. Each step stores the whole conversation again, so
+        without this the database grows about a hundred times faster than the conversation."""
+        newest = "SELECT checkpoint_id FROM checkpoints WHERE thread_id = ? ORDER BY checkpoint_id DESC LIMIT ?"
+        try:
+            async with self._saver.lock:
+                for table in ("writes", "checkpoints"):
+                    await self._saver.conn.execute(
+                        f"DELETE FROM {table} WHERE thread_id = ? AND checkpoint_id NOT IN ({newest})",
+                        (self.id, self.id, KEEP_CHECKPOINTS))
+                await self._saver.conn.commit()
+        except Exception as problem:       # noqa: BLE001 - housekeeping must never break a session
+            self._write({"type": "warning", "text": f"could not remove old checkpoints: {problem}"})
 
     def cancel(self) -> None:
         """Stop the running answer, if any. The stream then ends with done/cancelled."""
@@ -190,8 +212,8 @@ class Session:
         state = await self.agent.aget_state(self._config)
         messages = state.values.get("messages", [])
         requests = [m for m in messages if _is_request(m)]
-        if state.interrupts:
-            stream = self._failed("an approval is waiting for an answer; answer it or use /undo")
+        if state.interrupts:                       # e.g. an approved command was cancelled: ask for it again
+            stream = self._waiting([approval_event(i) for i in state.interrupts])
         elif not requests:
             stream = self._failed("there is nothing to retry")
         elif state.next:
@@ -202,6 +224,11 @@ class Session:
             await self.undo()
             stream = self.send(text if isinstance(text, str) else str(text))
         async for event in stream:
+            yield event
+
+    async def _waiting(self, requests: list[dict]) -> AsyncIterator[dict]:
+        for event in (*requests, {"type": "done", "reason": "approval"}):
+            self._record(event)
             yield event
 
     async def _failed(self, text: str) -> AsyncIterator[dict]:

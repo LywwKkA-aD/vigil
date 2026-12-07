@@ -321,3 +321,59 @@ async def test_repeated_broken_tool_calls_end_in_a_notice(mock_server, tmp_path)
     async with Session.open(config(tmp_path, srv.url)) as s:
         events = await collect(s.send("go"))
     assert events[-1]["reason"] == "stopped" and "broken tool call" in [e for e in events if e["type"] == "notice"][-1]["text"]
+
+
+async def cancel_when(session, path):
+    while not path.exists():
+        await asyncio.sleep(0.02)
+    session.cancel()
+
+
+async def test_retry_after_cancelling_a_command_runs_it_once_more_and_the_first_copy_is_gone(mock_server, tmp_path):
+    srv = await mock_server([call("run", command="echo start >> m; sleep 1; echo end >> m"), {"content": "done"}])
+    cfg = config(tmp_path, srv.url)
+    async with Session.open(cfg) as s:
+        stopper = asyncio.create_task(cancel_when(s, cfg.workspace / "m"))
+        events = await collect(s.send("go"))
+        await stopper
+        assert events[-1]["reason"] == "cancelled"
+        events = await collect(s.retry())
+        assert events[-1] == {"type": "done", "reason": "answer"}
+        await asyncio.sleep(1.2)
+        assert (cfg.workspace / "m").read_text() == "start\nstart\nend\n"
+
+
+async def test_retry_with_an_approval_waiting_asks_for_it_again(mock_server, tmp_path):
+    srv = await mock_server([call("run_host", command="touch started; sleep 1; touch finished"), {"content": "done"}])
+    cfg = config(tmp_path, srv.url)
+    async with Session.open(cfg) as s:
+        events = await collect(s.send("go"))
+        request = next(e for e in events if e["type"] == "approval_request")
+        stopper = asyncio.create_task(cancel_when(s, cfg.workspace / "started"))
+        events = await collect(s.resume({request["id"]: {"type": "approve"}}))
+        await stopper
+        assert events[-1]["reason"] == "cancelled" and not (cfg.workspace / "finished").exists()
+        events = await collect(s.retry())
+        assert kinds(events) == ["approval_request", "done"] and events[-1]["reason"] == "approval"
+        assert events[0]["args"] == request["args"]
+        events = await collect(s.resume({events[0]["id"]: {"type": "approve"}}))
+        assert events[-1] == {"type": "done", "reason": "answer"} and (cfg.workspace / "finished").exists()
+
+
+async def test_old_checkpoints_are_removed_so_the_database_does_not_grow_with_every_step(mock_server, tmp_path):
+    import sqlite3
+    steps = [call("run", command=f"echo step {i}") for i in range(12)]
+    srv = await mock_server(steps + [{"content": "first done"}, {"content": "second done"}])
+    cfg = config(tmp_path, srv.url)
+    async with Session.open(cfg) as s:
+        await collect(s.send("many steps"))
+        await collect(s.send("one more"))
+        sid = s.id
+    db = sqlite3.connect(cfg.state_dir / "checkpoints.sqlite")
+    rows = db.execute("SELECT count(*) FROM checkpoints WHERE thread_id = ?", (sid,)).fetchone()[0]
+    writes = db.execute("SELECT count(DISTINCT checkpoint_id) FROM writes WHERE thread_id = ?", (sid,)).fetchone()[0]
+    db.close()
+    assert rows <= 10 and writes <= 10
+    async with Session.open(cfg, session_id=sid) as s:
+        assert len(await s.messages()) == 28 and await s.undo()
+        assert len(await s.messages()) == 26
