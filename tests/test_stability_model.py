@@ -259,3 +259,26 @@ async def test_a_message_too_large_for_the_context_is_not_answered_with_advice_t
         text = next(e for e in events if e["type"] == "error")["text"]
         assert await s.compact() is None                    # there is nothing older to replace
     assert "/compact" not in text and "/undo" in text, text
+
+
+# ---- how the stream is put together
+
+async def test_two_calls_that_share_an_index_but_not_an_id_are_two_calls_not_one_glued_call(bad_server, tmp_path):
+    def piece(id_, path):
+        return chunk({"tool_calls": [{"index": 0, "id": id_, "type": "function",
+                                      "function": {"name": "ls", "arguments": json.dumps({"path": path})}}]})
+    srv = await bad_server([{"sse": [START, piece("a", "/"), piece("b", "/tmp"), chunk({}, "tool_calls"), DONE]},
+                            {"content": "listed"}])
+    [events] = await ask(config(tmp_path, srv.url), "list two folders")
+    calls = [e for e in events if e["type"] == "tool_call"]
+    assert [(c["name"], c["args"]) for c in calls] == [("ls", {"path": "/"}), ("ls", {"path": "/tmp"})]
+
+
+async def test_a_call_streamed_in_pieces_that_each_repeat_its_id_stays_one_call(bad_server, tmp_path):
+    def piece(**function):
+        return chunk({"tool_calls": [{"index": 0, "id": "same", "type": "function", "function": function}]})
+    srv = await bad_server([{"sse": [START, piece(name="ls", arguments='{"pa'), piece(arguments='th": "/"}'),
+                                     chunk({}, "tool_calls"), DONE]}, {"content": "listed"}])
+    [events] = await ask(config(tmp_path, srv.url), "list the folder")
+    calls = [e for e in events if e["type"] == "tool_call"]
+    assert [(c["name"], c["args"]) for c in calls] == [("ls", {"path": "/"})]

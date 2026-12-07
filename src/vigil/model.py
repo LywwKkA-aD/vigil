@@ -133,16 +133,22 @@ class LocalChat(ChatOpenAI):
         return generation
 
     async def _astream(self, *args: Any, **kwargs: Any):
-        calls: dict[int, dict] = {}
+        calls: list[tuple[int, dict]] = []      # (index, call) in the order the calls began
+        latest: dict[int, dict] = {}            # the call each index is adding to now
         async for generation in super()._astream(*args, **kwargs):
             for tc in getattr(generation.message, "tool_call_chunks", None) or []:
-                slot = calls.setdefault(tc.get("index") or 0, {"name": "", "args": "", "id": ""})
+                index, new_id = tc.get("index") or 0, tc.get("id") or ""
+                slot = latest.get(index)
+                # Some servers stream every parallel call under index 0: a piece with a name and a new id starts a call.
+                if slot is None or (new_id and slot["id"] and new_id != slot["id"] and tc.get("name")):
+                    slot = latest[index] = {"name": "", "args": "", "id": ""}
+                    calls.append((index, slot))
                 slot["name"] += tc.get("name") or ""
                 slot["args"] += tc.get("args") or ""
-                slot["id"] = slot["id"] or tc.get("id") or ""
+                slot["id"] = slot["id"] or new_id
             yield generation
         if calls:
-            ordered = [calls[i] for i in sorted(calls)]
+            ordered = [call for _, call in sorted(calls, key=lambda pair: pair[0])]
             yield ChatGenerationChunk(message=AIMessageChunk(content="", additional_kwargs={_RAW: json.dumps(ordered)}))
 
     async def ainvoke(self, input: Any, config: Any = None, **kwargs: Any) -> AIMessage:
