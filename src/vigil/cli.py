@@ -8,27 +8,34 @@ from pathlib import Path
 from vigil.config import Config, default_config_path, parse_overrides
 
 
-def _parser() -> argparse.ArgumentParser:
+def _common(inner: bool) -> argparse.ArgumentParser:
+    """The options every command takes. They may stand before or after the command name; a value given after it
+    must not wipe out one given before it (argparse does that with ordinary defaults)."""
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--workspace", metavar="DIR", help="the directory to work in (default: the current one)")
-    common.add_argument("--config", metavar="FILE", help="settings file (default: ~/.config/vigil/config.toml)")
-    common.add_argument("--set", dest="overrides", action="append", default=[], metavar="KEY=VALUE",
+    absent = {"default": argparse.SUPPRESS} if inner else {}
+    common.add_argument("--workspace", metavar="DIR", help="the directory to work in (default: the current one)", **absent)
+    common.add_argument("--config", metavar="FILE", help="settings file (default: ~/.config/vigil/config.toml)", **absent)
+    common.add_argument("--set", dest="more_overrides" if inner else "overrides", action="append", default=[], metavar="KEY=VALUE",
                         help="override one setting, e.g. --set reasoning_effort=xhigh")
-    parser = argparse.ArgumentParser(prog="vigil", parents=[common],
+    return common
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="vigil", parents=[_common(False)],
                                      description="A terminal agent for DevSecOps work on a local model.")
     parser.add_argument("-c", "--continue", dest="continue_last", action="store_true",
                         help="continue the last session of this workspace")
     parser.add_argument("--resume", metavar="ID", help="continue the session with this id")
     sub = parser.add_subparsers(dest="command")
-    run = sub.add_parser("run", parents=[common], help="run one request to its end without a terminal")
+    run = sub.add_parser("run", parents=[_common(True)], help="run one request to its end without a terminal")
     run.add_argument("--task", required=True, metavar="FILE", help="file with the request, or - for standard input")
     run.add_argument("--json", metavar="OUT", help="write the full result (answer, events, counts) to this file")
-    sub.add_parser("doctor", parents=[common], help="check that this machine is ready")
+    sub.add_parser("doctor", parents=[_common(True)], help="check that this machine is ready")
     return parser
 
 
 def _config(args) -> Config:
-    overrides = parse_overrides(args.overrides)
+    overrides = parse_overrides([*args.overrides, *getattr(args, "more_overrides", [])])
     if args.workspace:
         overrides["workspace"] = Path(args.workspace)
     return Config.load(Path(args.config) if args.config else default_config_path(), **overrides)

@@ -95,3 +95,17 @@ async def test_run_task_does_not_report_the_step_limit_message_as_the_answer(moc
     srv = await mock_server([call("run", command="echo 1"), call("run", command="echo 2")])
     result = await run_task(Config.load(None, workspace=tmp_path, base_url=srv.url, run_limit=1), "loop")
     assert result["answer"] == "" and "limit" in result["error"].lower() and not result["unreachable"]
+
+
+async def test_cli_options_before_the_subcommand_count_as_much_as_after_it(mock_server, tmp_path, capsys):
+    """`vigil --workspace DIR run ...` once ran in the current directory instead of DIR, without a word."""
+    srv = await mock_server([{"content": "ok"}])
+    ws = tmp_path / "elsewhere"
+    ws.mkdir()
+    task = tmp_path / "task.txt"
+    task.write_text("hi")
+    code = await cli("--workspace", str(ws), "--set", f"base_url={srv.url}", "--set", "top_k=33",
+                     "run", "--task", str(task), "--set", "reasoning_effort=off")
+    assert code == 0
+    assert str(ws) in srv.requests[0]["messages"][0]["content"]
+    assert srv.requests[0]["top_k"] == 33 and srv.requests[0]["reasoning_effort"] == "off"
