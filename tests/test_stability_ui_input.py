@@ -407,3 +407,39 @@ async def test_alt_enter_typed_during_an_answer_does_not_cancel_it(mock_server, 
     await term.wait_for("slow answer", timeout=30)
     assert "cancelled" not in term.text()
 
+
+# ---- Ctrl-C while the program starts
+
+@pytest.mark.skipif(shutil.which("ssh") is None, reason="ssh is not installed")
+async def test_ctrl_c_while_connecting_at_start_leaves_the_program(launch):
+    # a host that never answers, without any network: ssh waits on a local command
+    marker = f"sleep 121.{os.getpid()}"
+    term = launch(DOWN, "--set", "remote=nohost", "--set", "embed_url=",
+                  "--set", f"ssh_options=-F /dev/null -o ProxyCommand='{marker}'")
+    try:
+        await term.wait_for("connecting to nohost", timeout=30)
+        await asyncio.sleep(0.5)
+        term.send("\x03")
+        await term.wait_exit(timeout=60)
+        assert "cannot connect" not in term.text()        # it left because of Ctrl-C, not because ssh gave up
+    finally:
+        for pid in running(marker):                       # started by this test: do not leave it behind
+            os.kill(pid, signal.SIGKILL)
+
+
+async def test_ctrl_c_while_connecting_to_the_remote_machine_ends_the_program(tmp_path, launch):
+    marker = f"sleep 122.{os.getpid()}"
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "ssh").write_text(f"#!/bin/sh\nexec {marker}\n")          # a host that never answers
+    (fake / "ssh").chmod(0o755)
+    term = launch(DOWN, "--set", "remote=gpubox", env=environment(tmp_path, PATH=f"{fake}:{os.environ['PATH']}"))
+    try:
+        await term.wait_for("connecting to gpubox", timeout=30)
+        term.send("\x03")
+        assert await term.wait_exit(timeout=60) in (0, 1, 2, 130)
+        assert "cannot connect" not in term.text()
+    finally:
+        for pid in running(marker):                       # started by this test: do not leave it behind
+            os.kill(pid, signal.SIGKILL)
+

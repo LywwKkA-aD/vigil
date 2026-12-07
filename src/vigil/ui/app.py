@@ -401,8 +401,10 @@ class App:
         try:
             if self.tunnel.wanted:
                 self._say(f"connecting to {self.cfg.remote}…")
+            self._stop = me.cancel                  # Ctrl-C before the first prompt leaves
             await self.tunnel.start()
             await self._open(*self._first)
+            self._stop = None
             waiting = await self.session.pending()
             if waiting:
                 self._say("an approval was waiting when this session was closed:")
