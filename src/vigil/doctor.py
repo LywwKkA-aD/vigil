@@ -211,8 +211,9 @@ async def _checks(cfg: Config, remote: list[Check]) -> list[Check]:
 
 
 def main(cfg: Config) -> int:
+    from vigil.ui.sanitize import sanitize
     checks = asyncio.run(run_checks(cfg))
     for check in checks:
         mark = "ok  " if check.ok else "FAIL" if check.required else "warn"
-        print(f"{mark}  {check.name}: {check.detail}")
+        print(sanitize(f"{mark}  {check.name}: {check.detail}"))      # details hold file names from the workspace
     return 1 if any(not c.ok and c.required for c in checks) else 0

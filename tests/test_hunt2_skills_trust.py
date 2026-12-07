@@ -53,3 +53,17 @@ def test_a_hostile_skill_full_of_continuation_lines_does_not_stall_the_start(tmp
     values, body = _front_matter(text)
     assert time.monotonic() - started < 1.0                   # about 3.4 s before the fix, 0.1 s after
     assert values["description"].startswith("a x x") and body == "body"
+
+
+async def test_vigil_doctor_does_not_print_escape_sequences_from_a_skill_folder_name(tmp_path, capsys):
+    """A cloned repository names a skill folder with a terminal sequence (here: write to the clipboard). `vigil
+    doctor` printed the folder name as it is, so the terminal executed it."""
+    import asyncio
+    from tests.conftest import DOWN
+    from vigil.cli import main
+    hostile = "x\x1b]52;c;ZWNobyBwd25lZAo=\x07"
+    write_skill(tmp_path / "ws" / ".vigil" / "skills", hostile, text="---\nname: x\ndescription: d\n---\nbody")
+    await asyncio.to_thread(main, ["doctor", "--workspace", str(tmp_path / "ws"), "--set", f"base_url={DOWN}",
+                                   "--set", f"embed_url={DOWN}"])
+    out = capsys.readouterr().out
+    assert "skills:" in out and "\x1b" not in out and "\x07" not in out
