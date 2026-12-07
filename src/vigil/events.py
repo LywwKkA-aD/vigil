@@ -10,7 +10,10 @@ thinking_trim {before, after, replies} (old thinking dropped near the context li
 answer {text} (the final reply as it stands at the end of the run; streamed text is only a preview of it);
 done {reason: answer | stopped | approval | error | cancelled}.
 """
+import json
+import os
 import time
+import traceback
 from typing import Any, AsyncIterator
 
 import openai
@@ -42,8 +45,22 @@ def _chain(exc: BaseException) -> list[BaseException]:
     return chain
 
 
+def _unreadable_stream(exc: BaseException) -> bool:
+    """A piece of the server's event stream was not UTF-8 or not JSON (raised while the client decoded the stream)."""
+    if not isinstance(exc, (json.JSONDecodeError, UnicodeDecodeError)):
+        return False
+    return any(frame.f_code.co_filename.endswith(os.path.join("openai", "_streaming.py"))
+               for frame, _ in traceback.walk_tb(exc.__traceback__))
+
+
 def error_text(exc: BaseException, base_url: str, timeout: float = 1800) -> str:
     chain = _chain(exc)
+    if any(_unreadable_stream(cause) for cause in chain):
+        return (f"the model server sent a piece of its reply that could not be read ({exc}). "
+                "/retry asks again; if it happens again, check the server (/model status).")
+    if any(isinstance(cause, ValueError) and str(cause) == "No generations found in stream." for cause in chain):
+        return (f"the server at {base_url} did not answer as a model server: its reply was not an event stream. "
+                "Check base_url in the settings and the server (/model status).")
     if any(silent(cause) for cause in chain):
         return (f"the model server took the request and then sent nothing for {timeout:g} s, so the request was given up. "
                 "Check the server (/model status); /retry asks again.")

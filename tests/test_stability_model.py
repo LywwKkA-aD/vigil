@@ -198,3 +198,28 @@ async def test_a_server_that_breaks_off_every_reply_is_not_reported_as_unreachab
     [events] = await ask(config(tmp_path, srv.url), "hello")
     [error] = said(events, "error")
     assert len(srv.requests) == 3 and "not reachable" not in error, error
+
+
+async def test_a_broken_chunk_in_the_stream_is_reported_as_the_model_servers_fault(bad_server, tmp_path):
+    srv = await bad_server([{"sse": [START, b"data: {not json\n\n", DONE]}])
+    [events] = await ask(config(tmp_path, srv.url), "hello")
+    [error] = said(events, "error")
+    assert "model server" in error, error
+
+
+async def test_a_byte_that_is_not_utf8_in_the_stream_is_reported_as_the_model_servers_fault(bad_server, tmp_path):
+    bad = chunk({"content": "caf-"}).replace(b"caf-", b"caf\xff")
+    srv = await bad_server([{"sse": [START, bad, chunk({}, "stop"), DONE]}])
+    [events] = await ask(config(tmp_path, srv.url), "hello")
+    [error] = said(events, "error")
+    assert "model server" in error and "Error:" not in error, error
+
+
+async def test_a_reply_that_is_not_a_stream_is_reported_as_the_model_servers_fault(bad_server, tmp_path):
+    body = json.dumps({"id": "x", "object": "chat.completion", "created": 0, "model": "m", "choices": [
+        {"index": 0, "message": {"role": "assistant", "content": "plain"}, "finish_reason": "stop"}]}).encode()
+    srv = await bad_server([{"raw": b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n"
+                                    b"Connection: close\r\n\r\n%s" % (len(body), body)}])
+    [events] = await ask(config(tmp_path, srv.url), "hello")
+    [error] = said(events, "error")
+    assert "model server" in error, error
