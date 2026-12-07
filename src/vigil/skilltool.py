@@ -14,7 +14,8 @@ from vigil.reattach import NAMES, is_reattached
 
 TOOL = "skill"
 PINNED = "skill"                  # the NOTE value of a note that carries pinned skills
-SKILLS = "vigil_skills"           # additional_kwargs of that note: the names it carries
+SKILLS = "vigil_skills"           # additional_kwargs of that note: the names whose text it carries
+PINS = "vigil_pinned"             # additional_kwargs of that note: every name the engineer pinned (for retry)
 PREFIX = "skill "                 # names of re-attached skills: "skill <name>"
 
 DESCRIPTION = ("Load a skill from the Skills list: a procedure for one kind of work. Returns its text; follow it where "
@@ -22,7 +23,7 @@ DESCRIPTION = ("Load a skill from the Skills list: a procedure for one kind of w
 LOADED = "Skill {name} loaded. Follow it where it fits the request; the request wins where they differ."
 AGAIN = "Skill {name} is already loaded in this conversation; follow its text above. There is no need to load it again."
 UNKNOWN = 'There is no skill named "{name}". Skills: {names}.'
-PIN = "The engineer attached {what} to the request above. Follow it where it fits; the request wins where they differ."
+PIN = "The engineer attached {what} to the request above{where}. Follow {it} where it fits; the request wins where they differ."
 
 
 def block(skill) -> str:
@@ -43,6 +44,21 @@ def loaded(messages: list[AnyMessage]) -> list[str]:
                 if str(name).startswith(PREFIX):
                     names.setdefault(str(name)[len(PREFIX):], None)
     return list(names)
+
+
+def pin_note(skills: list, messages: list[AnyMessage]) -> HumanMessage:
+    """The note that follows a request the engineer pinned skills to. A body already in the conversation (`messages`)
+    is not repeated."""
+    names = [s.name for s in skills]
+    present = set(loaded(messages))
+    new = [s for s in skills if s.name not in present]
+    what = f"the skill {names[0]}" if len(names) == 1 else f"the skills {', '.join(names)}"
+    where = "; its text is already in this conversation" if not new else ""
+    if new and len(new) < len(names):
+        where = f"; the text of {', '.join(n for n in names if n in present)} is already in this conversation"
+    text = PIN.format(what=what, where=where, it="it" if len(names) == 1 else "them")
+    return HumanMessage("\n".join([text, *map(block, new)]),
+                        additional_kwargs={NOTE: PINNED, SKILLS: [s.name for s in new], PINS: names})
 
 
 def placeholder(m: AnyMessage) -> str | None:

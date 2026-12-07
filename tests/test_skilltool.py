@@ -203,3 +203,71 @@ async def test_after_a_compaction_a_reattached_skill_is_already_loaded_and_a_ski
     contents = [m.get("content") or "" for m in srv.requests[-1]["messages"]]
     attached = [c for c in contents if "--- skill verify-code ---" in c]
     assert len(attached) == 1 and "huge" in attached[0].rsplit("\n", 1)[1]
+
+
+# ---- pinning (/skill, --skill)
+
+PIN_LINE = ("The engineer attached the skill verify-code to the request above. Follow it where it fits; the request "
+            "wins where they differ.")
+
+
+async def test_a_pinned_skill_follows_the_request_as_one_marked_note(mock_server, tmp_path):
+    from vigil.checks import NOTE, _run_messages
+    write_skill(own_dir(), "verify-code", body=BODY)
+    srv = await mock_server([{"content": "done"}, {"content": "again"}])
+    async with Session.open(config(tmp_path, srv.url)) as s:
+        events = await collect(s.send("write a slug function", skills=["verify-code"]))
+        messages = await s.messages()
+        await collect(s.send("next"))
+    request, note = messages[0], messages[1]
+    assert request.content == "write a slug function" and not request.additional_kwargs
+    assert note.content == f'{PIN_LINE}\n<skill name="verify-code">\n{BODY}\n</skill>'
+    assert note.additional_kwargs == {NOTE: "skill", "vigil_skills": ["verify-code"], "vigil_pinned": ["verify-code"]}
+    assert _run_messages(messages)[0].content == "write a slug function"
+    assert [m["role"] for m in srv.requests[0]["messages"]] == ["system", "user", "user"]
+    assert sum(BODY in (m.get("content") or "") for m in srv.requests[1]["messages"]) == 1      # stored once
+    assert events[0] == {"type": "skills", "pinned": ["verify-code"], "hinted": []}
+
+
+async def test_the_skill_tool_says_already_loaded_for_a_pinned_skill(mock_server, tmp_path):
+    write_skill(own_dir(), "verify-code", body=BODY)
+    srv = await mock_server([load("verify-code"), {"content": "done"}])
+    async with Session.open(config(tmp_path, srv.url)) as s:
+        await collect(s.send("go", skills=["verify-code"]))
+    assert tool_results(srv.requests[1])[0].startswith("Skill verify-code is already loaded")
+
+
+async def test_pinning_a_skill_already_in_the_conversation_does_not_repeat_its_text(mock_server, tmp_path):
+    write_skill(own_dir(), "verify-code", body=BODY)
+    srv = await mock_server([{"content": "one"}, {"content": "two"}])
+    async with Session.open(config(tmp_path, srv.url)) as s:
+        await collect(s.send("first", skills=["verify-code"]))
+        await collect(s.send("second", skills=["verify-code"]))
+        note = (await s.messages())[-2]
+    assert sum(BODY in (m.get("content") or "") for m in srv.requests[1]["messages"]) == 1
+    assert note.content == ("The engineer attached the skill verify-code to the request above; its text is already in "
+                            "this conversation. Follow it where it fits; the request wins where they differ.")
+    assert note.additional_kwargs["vigil_skills"] == [] and note.additional_kwargs["vigil_pinned"] == ["verify-code"]
+
+
+async def test_undo_removes_the_request_with_its_note_and_retry_pins_the_skill_again(mock_server, tmp_path):
+    write_skill(own_dir(), "verify-code", body=BODY)
+    srv = await mock_server([{"content": "one"}, {"content": "two"}])
+    async with Session.open(config(tmp_path, srv.url)) as s:
+        await collect(s.send("first", skills=["verify-code"]))
+        await collect(s.retry())
+        messages = await s.messages()
+        assert [m.content for m in messages][0] == "first" and len(messages) == 3 and BODY in messages[1].content
+        assert await s.undo()
+        assert await s.messages() == []
+
+
+async def test_an_unknown_pinned_name_is_refused_before_anything_is_sent(mock_server, tmp_path):
+    write_skill(own_dir(), "verify-code", body=BODY)
+    srv = await mock_server([{"content": "one"}])
+    async with Session.open(config(tmp_path, srv.url)) as s:
+        assert s.unknown_skills(["verify-code", "nope"]) == ["nope"]
+        with pytest.raises(ValueError, match="no skill named nope"):
+            await collect(s.send("go", skills=["nope"]))
+        assert await s.messages() == []
+    assert srv.requests == []

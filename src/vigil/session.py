@@ -27,6 +27,7 @@ from vigil.config import Config
 from vigil.events import approval_event, stream_events
 from vigil.instructions import Found, add_to_frame, find
 from vigil import skills as skillset
+from vigil.skilltool import PINNED, PINS, pin_note
 from vigil.model import make_model
 from vigil.remote import RemoteError, Tunnel
 
@@ -238,9 +239,27 @@ class Session:
         if self._task and not self._task.done():
             self._task.cancel()
 
-    async def send(self, text: str) -> AsyncIterator[dict]:
+    def unknown_skills(self, names) -> list[str]:
+        """The names that are not in this session's catalogue."""
+        known = {f.name for f in self.frame.skills}
+        return [n for n in names if n not in known]
+
+    async def send(self, text: str, skills=()) -> AsyncIterator[dict]:
+        """`skills`: names of catalogue skills the engineer pinned to this request; their bodies follow it as a note."""
+        pinned = list(dict.fromkeys(n.strip().lower() for n in skills))
+        unknown = self.unknown_skills(pinned)
+        if unknown:
+            raise ValueError(f"no skill named {', '.join(unknown)} in this session")
+        messages: list = [HumanMessage(text)]
+        if pinned:
+            by_name = {f.name: f for f in self.frame.skills}
+            messages.append(pin_note([by_name[n] for n in pinned], await self.messages()))
         self._write({"type": "user", "text": text})
-        async for event in self._run({"messages": [HumanMessage(text)]}):
+        if pinned:
+            event = {"type": "skills", "pinned": pinned, "hinted": []}
+            self._record(event)
+            yield event
+        async for event in self._run({"messages": messages}):
             yield event
 
     async def resume(self, decisions: dict[str, dict]) -> AsyncIterator[dict]:
@@ -263,8 +282,11 @@ class Session:
             stream = self._run(None)
         else:
             text = requests[-1].content
+            after = messages[max(i for i, m in enumerate(messages) if m is requests[-1]) + 1:]
+            pinned = [n for m in after if isinstance(m, HumanMessage) and m.additional_kwargs.get(NOTE) == PINNED
+                      for n in m.additional_kwargs.get(PINS) or []]
             await self.undo()
-            stream = self.send(text if isinstance(text, str) else str(text))
+            stream = self.send(text if isinstance(text, str) else str(text), skills=pinned)
         async for event in stream:
             yield event
 
