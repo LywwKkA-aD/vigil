@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from vigil.config import tool_dir_problem
 from vigil.shell import ShellResult, run_command
 
 _SKIP_DIRS = {".git", "node_modules", ".venv", "__pycache__", ".tox", "target"}
@@ -26,7 +27,8 @@ def tool_dirs(setting: str) -> tuple[Path, ...]:
     by `:`. A directory that does not exist or cannot be entered is left out (os.path.isdir: Path.is_dir raises
     PermissionError, for example on the Homebrew prefix of another user)."""
     names = [str(HOMEBREW)] if setting == "auto" else [] if setting in ("", "off") else setting.split(":")
-    return tuple(Path(name) for name in names if name and os.path.isdir(name) and os.access(name, os.R_OK | os.X_OK))
+    return tuple(Path(name) for name in names if name and os.path.isdir(name) and os.access(name, os.R_OK | os.X_OK)
+                 and tool_dir_problem(name) is None)
 
 
 # Models write bash (arrays, here-strings, [[ ]], process substitution); a plain sh would fail on those.

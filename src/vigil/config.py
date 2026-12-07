@@ -129,6 +129,9 @@ class Config:
             raise ValueError(f"reasoning_effort must be one of {', '.join(EFFORTS)}, got {cfg.reasoning_effort!r}")
         if cfg.tool_dirs not in ("auto", "off", "") and not all(part.startswith("/") for part in cfg.tool_dirs.split(":")):
             raise ValueError(f"tool_dirs must be auto, off or absolute directories joined by ':', got {cfg.tool_dirs!r}")
+        for part in cfg.tool_dirs.split(":") if cfg.tool_dirs not in ("auto", "off", "") else ():
+            if problem := tool_dir_problem(part):
+                raise ValueError(f"tool_dirs: {problem}")
         if cfg.instructions not in INSTRUCTIONS:
             raise ValueError(f"instructions must be one of {', '.join(INSTRUCTIONS)}, got {cfg.instructions!r}")
         if cfg.prompt not in PROMPTS:
@@ -140,6 +143,22 @@ class Config:
         if cfg.skill_hints not in SKILL_HINTS:
             raise ValueError(f"skill_hints must be one of {', '.join(SKILL_HINTS)}, got {cfg.skill_hints!r}")
         return cfg
+
+
+# What the sandbox hides from commands (sandbox._HIDDEN), and the home folder: a tool directory that holds one of them
+# would show it again, ~/.ssh and the other projects' .env files included.
+_HIDDEN = ("/home", "/root", "/tmp", "/run")
+
+
+def tool_dir_problem(folder: str) -> str | None:
+    """Why `folder` cannot be a tool directory, or None."""
+    real = Path(os.path.realpath(folder))
+    hidden = [Path(os.path.realpath(Path.home())), *(Path(os.path.realpath(h)) for h in _HIDDEN)]
+    shown = next((h for h in hidden if h.is_relative_to(real)), None)
+    if shown is None:
+        return None
+    return (f"{folder} holds {shown}, which the sandbox keeps hidden (your home folder, ~/.ssh, other users' files); "
+            "name a folder that holds programs only, such as the Homebrew prefix")
 
 
 _KINDS = {bool: "true or false", int: "a whole number", float: "a number", str: "text in quotes",
