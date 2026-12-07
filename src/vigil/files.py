@@ -145,7 +145,9 @@ class WorkspaceFiles(FilesystemBackend):
                 text = handle.read().decode("utf-8", "surrogateescape")
             old = old_string.replace("\r\n", "\n").replace("\r", "\n")
             new = new_string.replace("\r\n", "\n").replace("\r", "\n")
-            tries = [(old.replace("\n", "\r\n"), new.replace("\n", "\r\n"))] if "\r\n" in text and "\n" in old else []
+            windows = "\r\n" in text and text.count("\n") == text.count("\r\n")      # every line ends in CRLF
+            crlf = "\r\n" in text and "\n" in old or windows and "\n" in new
+            tries = [(old.replace("\n", "\r\n"), new.replace("\n", "\r\n"))] if crlf else []
             for old, new in [*tries, (old, new)]:          # the file's CRLF first; LF parts of a mixed file next
                 result = perform_string_replacement(text, old, new, replace_all)
                 if not isinstance(result, str):

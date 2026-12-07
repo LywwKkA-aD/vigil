@@ -562,3 +562,14 @@ async def test_vigil_config_and_state_inside_the_workspace_are_read_only_to_comm
         [e async for e in s.send("go")]
     assert not (ws / "conf" / "vigil" / "instructions.md").exists() and not (ws / "conf" / "vigil" / "skills").exists()
     assert sorted(p.name for p in (ws / "state").iterdir() if p.name in ("trust.json", "trusted.json")) == []
+
+
+def test_lines_added_to_a_windows_file_by_a_one_line_edit_get_its_line_endings(tmp_path):
+    from vigil.files import WorkspaceFiles
+    files = WorkspaceFiles(tmp_path)
+    (tmp_path / "a.bat").write_bytes(b"@echo off\r\nset A=1\r\n")
+    assert files.edit("/a.bat", "set A=1", "set A=1\nset B=2").error is None
+    assert (tmp_path / "a.bat").read_bytes() == b"@echo off\r\nset A=1\r\nset B=2\r\n"
+    (tmp_path / "mixed.txt").write_bytes(b"one\r\ntwo\nthree\n")      # mixed: no way to tell, the text goes in as given
+    assert files.edit("/mixed.txt", "two", "2\n2b").error is None
+    assert (tmp_path / "mixed.txt").read_bytes() == b"one\r\n2\n2b\nthree\n"
