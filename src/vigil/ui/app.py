@@ -24,6 +24,7 @@ from prompt_toolkit.styles import DynamicStyle
 from rich.console import Console
 from rich.text import Text
 
+from vigil.compact import estimate
 from vigil.config import EFFORTS, THEMES, Config
 from vigil.remote import ACTIONS, RemoteError, Tunnel, models
 from vigil.sandbox import sandbox_available
@@ -102,8 +103,8 @@ class App:
         if self._stack is not None:
             await self._stack.aclose()
         self._stack, self.session, self._pinned = stack, session, []
-        self.status.context_used, self.status.tok_per_s, self.status.first_token_s = 0, None, None
         messages = await session.messages()
+        self.status.context_used, self.status.tok_per_s, self.status.first_token_s = estimate(messages), None, None
         if messages:
             requests = [m for m in messages if m.type == "human" and isinstance(m.content, str) and not m.additional_kwargs]
             last = sanitize(requests[-1].content).strip().partition("\n")[0][:80] if requests else ""
@@ -272,6 +273,7 @@ class App:
                 self._say(f"{', '.join(self._pinned)}: attached to your next request")
         elif name == "undo":
             done = await self.session.undo()
+            self.status.context_used = estimate(await self.session.messages())
             self._say("removed the last request and its answer; files in the workspace are not restored" if done
                       else "there is nothing to undo")
         elif name == "model":

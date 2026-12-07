@@ -516,3 +516,38 @@ async def test_resume_inside_the_program_shows_an_approval_that_was_waiting(mock
     await term.wait_for("done", timeout=30)
     assert not (tmp_path / "ws" / "host.txt").exists()
 
+
+async def test_a_continued_session_shows_how_full_its_context_is(mock_server, launch):
+    srv = await mock_server([{"content": "first answer", "usage": {"prompt_tokens": 90000, "completion_tokens": 345}}])
+    term = launch(srv.url, controlling=False)
+    await input_line(term)
+    term.send("a long piece of work\r")
+    await term.wait_for("90K/131K")
+    await input_line(term)
+    term.send("/quit\r")
+    await term.wait_exit()
+    term = launch(srv.url, "-c", controlling=False)
+    await term.wait_for("continuing", timeout=30)
+    await term.wait_for("90K/131K", timeout=30)
+
+
+async def test_the_context_gauge_of_a_continued_session_shows_its_size(mock_server, tmp_path, launch):
+    srv = await mock_server([{"content": "first answer", "usage": {"prompt_tokens": 12000, "completion_tokens": 345}},
+                             {"content": "second answer", "usage": {"prompt_tokens": 30000, "completion_tokens": 345}}])
+    term = launch(srv.url, controlling=False)
+    await input_line(term)
+    term.send("remember this request\r")
+    await term.wait_for(" 12K/131K")
+    term.send("\x04")
+    assert await term.wait_exit() == 0
+    term = launch(srv.url, "-c", controlling=False)
+    await term.wait_for("continuing", timeout=30)
+    await input_line(term)
+    assert " 0K/131K" not in term.text() and " 12K/131K" in term.text()
+    term.send("and more\r")
+    await term.wait_for(" 30K/131K")
+    await input_line(term)
+    term.send("/undo\r")                                 # the gauge goes back with the conversation
+    await term.wait_for("removed the last request")
+    await input_line(term)
+    assert " 12K/131K" in term.text().splitlines()[-1], term.text()
