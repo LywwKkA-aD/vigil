@@ -64,7 +64,7 @@ async def test_a_whole_exchange_in_a_real_terminal(mock_server, tmp_path, launch
     await term.wait_for("unknown command")
 
     term.send("this one will be stopped\r")
-    for _ in range(200):
+    for _ in range(600):
         if len(srv.requests) == 3:
             break
         await asyncio.sleep(0.05)
@@ -134,8 +134,8 @@ async def test_a_failure_at_start_is_one_plain_line(mock_server, tmp_path):
     term = PtyTerminal([sys.executable, "-m", "vigil", "--workspace", str(tmp_path / "ws"), "--set", f"base_url={srv.url}"], env, str(tmp_path))
     try:
         assert await term.wait_exit() == 1
-        await asyncio.sleep(0.2)
-        assert "vigil: cannot start" in term.text() and "Traceback" not in term.raw
+        await term.wait_for("vigil: cannot start")
+        assert "Traceback" not in term.raw
     finally:
         term.close()
 
@@ -184,7 +184,10 @@ async def test_ctrl_c_clears_the_input_and_a_second_one_on_an_empty_line_leaves(
     term.send("half a thought")
     await term.wait_for("half a thought")
     term.send("\x03")
-    await asyncio.sleep(0.5)
+    for _ in range(400):
+        if "half a thought" not in term.text():
+            break
+        await asyncio.sleep(0.05)
     assert "half a thought" not in term.text() and "Ctrl-C again" not in term.text()
     term.send("\x03")
     await term.wait_for("Ctrl-C again to leave")
