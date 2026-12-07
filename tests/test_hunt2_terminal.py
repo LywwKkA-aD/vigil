@@ -85,3 +85,39 @@ async def test_ctrl_z_while_an_answer_streams_stops_vigil_and_fg_lets_the_answer
         await term.wait_for("ENDED-0")
     finally:
         term.close()
+
+
+# ---- what the screen says after a stop
+
+async def test_a_command_stopped_while_it_runs_stays_on_the_screen_as_stopped(mock_server, launch):
+    """Esc while a sandboxed command runs: the command may have changed files before it was killed. The screen must
+    keep its line and say it was stopped, not only '■ cancelled' as if nothing had started."""
+    srv = await mock_server([call("run", command="sleep 30; echo done > out.txt"), {"content": "x"}])
+    term = launch(srv.url)
+    await input_line(term)
+    term.send("hello\r")
+    await term.wait_for("run sleep 30")
+    term.send("\x1b")
+    await term.wait_for("cancelled")
+    await input_line(term)
+    shown = term.text().split("› hello")[-1]
+    assert "run sleep 30; echo done > out.txt" in shown and "■ stopped" in shown, shown
+
+
+async def test_calls_left_at_a_stopped_question_are_not_shown_as_stopped_later(mock_server, launch):
+    srv = await mock_server([call("run_host", command="echo hi > host.txt"),
+                             {"content": "a long answer " * 20, "delay": 30}])
+    term = launch(srv.url)
+    await input_line(term)
+    term.send("do it on the host\r")
+    await term.wait_for("y = yes")
+    term.send("\x1b")
+    await term.wait_for("/retry asks again")
+    await input_line(term)
+    term.send("something else\r")
+    await requests_reach(srv, 2)
+    term.send("\x1b")
+    await term.wait_for("cancelled")
+    await input_line(term)
+    shown = term.text().split("› something else")[-1].split("─" * 20)[0]
+    assert "■ cancelled" in shown and "run_host" not in shown and "stopped" not in shown, shown

@@ -253,6 +253,7 @@ class App:
         """Ask the approvals; the stream that goes on with the run, or None when the engineer stopped at a question."""
         decisions = await self._ask(requests)
         if decisions is None:
+            self.renderer.drop_calls()
             self._say(STOPPED_AT_QUESTION, "warn")
             return None
         return self.session.resume(decisions)

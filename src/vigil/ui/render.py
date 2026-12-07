@@ -286,10 +286,25 @@ class Renderer:
             self._print(Text("✘ " + sanitize(event["text"]), style=self.look.err))
         elif kind == "done":
             self._settle()
+            if event.get("reason") != "approval":    # calls still open were cut off: they may have changed things
+                self._unfinished("stopped" if event.get("reason") == "cancelled" else "not finished")
             if event.get("reason") == "cancelled":
                 self._print(Text("■ cancelled", style=self.look.warn))
-                self._calls.clear()
             self.close()
+
+    def drop_calls(self) -> None:
+        """Forget the calls that waited for an approval the engineer did not give: none of them ran."""
+        self._calls.clear()
+
+    def _unfinished(self, word: str) -> None:
+        for call, started in self._calls.values():
+            name, took = sanitize(call["name"]), f" {time.monotonic() - started:.1f} s"
+            self._print(Text.assemble(("● ", self.look.warn), (name, self.look.strong), " ",
+                                      self._fit(summary(call["name"], call["args"]), len(name) + len(took) + len(word) + 8),
+                                      "  ", ("■ " + word, self.look.warn), (took, self.look.dim), no_wrap=True,
+                                      overflow="ellipsis"))
+            self._after_step = True
+        self._calls.clear()
 
     def _fit(self, text: str, taken: int) -> str:
         """Shorten text so that a line with `taken` other cells stays on one terminal line."""
