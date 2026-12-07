@@ -211,6 +211,18 @@ class App:
                     raise
                 raise _Stopped from None
 
+    def _continued(self, prompts: list[PromptSession]) -> None:
+        """SIGCONT: the shell stopped vigil and let it go on (kill -TSTP, then fg), and may have put the terminal
+        back in its normal mode, where Enter is a new line. Put raw mode back and draw the open prompt again."""
+        try:
+            self._input.raw_mode().__enter__()      # the mode vigil started with is put back when it ends
+        except termios.error:
+            pass
+        for prompt in prompts:
+            if prompt.app.is_running:
+                prompt.app.renderer.reset()
+                prompt.app.invalidate()
+
     def _interrupt(self) -> None:
         """SIGINT, from Ctrl-C in the terminal's normal mode or from outside."""
         if self._stop is not None:
@@ -445,6 +457,7 @@ class App:
 
         loop, me = asyncio.get_running_loop(), asyncio.current_task()
         loop.add_signal_handler(signal.SIGINT, self._interrupt)
+        loop.add_signal_handler(signal.SIGCONT, self._continued, [prompt, self._question])
         for sig in (signal.SIGTERM, signal.SIGHUP):
             loop.add_signal_handler(sig, me.cancel)
 

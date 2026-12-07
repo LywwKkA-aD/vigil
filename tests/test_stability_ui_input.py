@@ -624,3 +624,26 @@ async def test_keys_typed_while_an_answer_ends_wait_for_the_next_input_line(mock
     term.send("two\r")                                  # typed before the first answer is complete
     await term.wait_for("second answer", timeout=30)
     assert srv.requests[1]["messages"][-1]["content"] == "two"
+
+
+async def test_the_input_line_works_again_after_the_shell_stops_and_continues_the_program(mock_server, launch):
+    srv = await mock_server([{"content": "answered"}])
+    term = launch(srv.url)
+    await input_line(term)
+    pid = term.process.pid
+    os.kill(pid, signal.SIGSTOP)                 # what Ctrl-Z or kill -TSTP does to a job
+    for _ in range(200):
+        if Path(f"/proc/{pid}/stat").read_text().split(")")[1].split()[0] == "T":
+            break
+        await asyncio.sleep(0.05)
+    mode = termios.tcgetattr(term._master)       # an interactive shell takes the terminal back in its own (cooked) mode
+    mode[3] |= termios.ECHO | termios.ICANON | termios.ISIG
+    mode[0] |= termios.ICRNL
+    termios.tcsetattr(term._master, termios.TCSANOW, mode)
+    os.kill(pid, signal.SIGCONT)                 # fg
+    for _ in range(400):                         # the program puts its terminal mode back
+        if not termios.tcgetattr(term._master)[3] & termios.ICANON:
+            break
+        await asyncio.sleep(0.05)
+    term.send("hello\r")
+    await term.wait_for("answered", timeout=30)
