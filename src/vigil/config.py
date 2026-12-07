@@ -1,5 +1,6 @@
 """Settings: defaults from the design, then a TOML file, then explicit overrides."""
 import os
+import shlex
 import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -90,6 +91,10 @@ class Config:
         cfg.workspace = Path(cfg.workspace).expanduser().resolve()
         cfg.state_dir = Path(cfg.state_dir).expanduser()
         cfg.data_dir = Path(cfg.data_dir).expanduser()
+        try:
+            shlex.split(cfg.ssh_options)               # split the same way when ssh is started
+        except ValueError as problem:
+            raise ValueError(f"ssh_options: {problem}, in {cfg.ssh_options!r}") from None
         for key in ("base_url", "embed_url"):
             url = getattr(cfg, key)
             problem = _url_problem(url) if url or key == "base_url" else None     # an empty embed_url: no server

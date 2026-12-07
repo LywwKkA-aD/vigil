@@ -205,3 +205,11 @@ def test_every_number_with_a_range_is_checked(tmp_path, setting):
 def test_the_zero_values_that_mean_no_limit_or_same_port_are_accepted(tmp_path):
     cfg = Config.load(None, workspace=tmp_path, sandbox_memory_mb=0, sandbox_processes=0, remote_chat_port=0, temperature=0)
     assert cfg.sandbox_memory_mb == 0 and cfg.temperature == 0
+
+
+async def test_an_unbalanced_quote_in_ssh_options_is_one_line(tmp_path, task):
+    fake = _fake(tmp_path / "bin", "ssh", "exit 255\n")      # never a real connection
+    env = _env(tmp_path, PATH=f"{fake}:{os.environ['PATH']}")
+    code, _, err = await vigil(tmp_path, "run", "--task", str(task), "--set", "remote=gpubox", "--set", 'ssh_options=-o "Port 22',
+                               env=env)
+    assert "Traceback" not in err and code == 2 and "ssh_options" in err
