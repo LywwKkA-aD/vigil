@@ -411,3 +411,11 @@ async def test_the_same_call_id_in_two_turns_does_not_break_the_history_after_a_
         events = await collect(s.send("three"))
     assert [e for e in events if e["type"] in ("notice", "error")] == []
     assert events[-1] == {"type": "done", "reason": "answer"} and well_formed(srv.requests[3]["messages"])
+
+
+async def test_usage_reports_how_much_of_the_prompt_came_from_the_servers_cache(mock_server, tmp_path):
+    usage = {"prompt_tokens": 1000, "completion_tokens": 10, "prompt_tokens_details": {"cached_tokens": 970}}
+    srv = await mock_server([{"content": "ok", "usage": usage}])
+    async with Session.open(config(tmp_path, srv.url)) as s:
+        events = await collect(s.send("hi"))
+    assert next(e for e in events if e["type"] == "usage")["cached_tokens"] == 970

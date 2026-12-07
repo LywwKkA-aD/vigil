@@ -96,7 +96,7 @@ async def test_two_calls_and_nothing_else_in_the_answer_are_both_executed(mock_s
     text = ('<tool_call>{"name": "echo", "arguments": {"text": "one"}}</tool_call>\n'
             '<tool_call>{"name": "echo", "arguments": {"text": "two"}}</tool_call>\n')
     msgs, _ = await run(mock_server, tmp_path, [{"content": text}, {"content": "done"}])
-    assert ran == ["one", "two"] and msgs[-1].content == "done"
+    assert sorted(ran) == ["one", "two"] and msgs[-1].content == "done"      # the two run concurrently
 
 
 async def test_markup_in_the_middle_of_thinking_is_not_executed(mock_server, tmp_path):

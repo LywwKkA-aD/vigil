@@ -7,14 +7,14 @@ from deepagents.backends import CompositeBackend, FilesystemBackend
 from deepagents.middleware import FilesystemMiddleware, FilesystemPermission
 from deepagents.middleware.patch_tool_calls import PatchToolCallsMiddleware
 from langchain.agents import create_agent
-from langchain.agents.middleware import (HumanInTheLoopMiddleware, ModelCallLimitMiddleware, ModelRetryMiddleware,
-                                         ToolErrorMiddleware)
+from langchain.agents.middleware import (AgentMiddleware, HumanInTheLoopMiddleware, ModelCallLimitMiddleware,
+                                         ModelRetryMiddleware, ToolErrorMiddleware)
 
 from vigil.checks import RanCodeCheck, RequirementCheck
 from vigil.config import Config
 from vigil.hosttool import make_run, make_run_host
 from vigil.model import LocalChat, make_model
-from vigil.prompts import SYSTEM_PROMPT
+from vigil.prompts import system_prompt
 from vigil.repair import ToolCallRepair
 
 FILE_TOOLS = ["ls", "read_file", "write_file", "edit_file", "glob", "grep"]
@@ -24,6 +24,25 @@ PROTECTED = ["/.git/**", "/.env*", "/**/.env*"]
 def _tool_error(exc: Exception, request) -> str:
     """Every exception raised by a tool goes back to the model as an error result instead of ending the run."""
     return f"`{request.tool_call['name']}` failed: {type(exc).__name__}: {exc}"
+
+
+class RealPaths(AgentMiddleware):
+    """File tools call the workspace "/". Models also pass its real path (they see it in command output); accept it."""
+
+    def __init__(self, workspace: Path) -> None:
+        super().__init__()
+        self._root = str(workspace).rstrip("/")
+
+    async def awrap_tool_call(self, request, handler):
+        call = request.tool_call
+        args = call.get("args")
+        if call.get("name") in FILE_TOOLS and isinstance(args, dict):
+            changed = {key: "/" + value[len(self._root):].lstrip("/") for key, value in args.items()
+                       if key in ("file_path", "path") and isinstance(value, str)
+                       and (value == self._root or value.startswith(self._root + "/"))}
+            if changed:
+                request = request.override(tool_call={**call, "args": {**args, **changed}})
+        return await handler(request)
 
 
 def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
@@ -60,11 +79,12 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
         HumanInTheLoopMiddleware(gated, interrupt_mode="per_call"),
         ModelCallLimitMiddleware(run_limit=cfg.run_limit, exit_behavior="end"),
         ToolErrorMiddleware(_tool_error),
+        RealPaths(workspace),
         ModelRetryMiddleware(max_retries=2, retry_on=(openai.APIConnectionError,), on_failure="error"),
         *([RanCodeCheck()] if cfg.check_ran_code else []),
         *([RequirementCheck(model)] if cfg.check_requirements else []),
         *extra_middleware,
     ]
     tools = [make_run(cfg), make_run_host(cfg)]
-    return create_agent(model, tools, system_prompt=SYSTEM_PROMPT, middleware=middleware,
+    return create_agent(model, tools, system_prompt=system_prompt(workspace), middleware=middleware,
                         checkpointer=checkpointer)

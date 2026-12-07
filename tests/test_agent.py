@@ -155,3 +155,17 @@ async def test_run_timeout_setting_is_applied_to_sandboxed_commands(mock_server,
     _, _, _, srv = await start(mock_server, tmp_path, [call("run", command="sleep 20; echo late"), {"content": "done"}], run_timeout=1)
     result = srv.requests[1]["messages"][-1]["content"]
     assert "timed out after 1 s" in result and "late" not in result.replace("killed", "")
+
+
+async def test_system_prompt_says_where_the_workspace_is_for_commands_and_for_file_tools(mock_server, tmp_path):
+    _, _, _, srv = await start(mock_server, tmp_path, [{"content": "hi"}], check_ran_code=False)
+    system = srv.requests[0]["messages"][0]["content"]
+    assert str(tmp_path) in system and "relative" in system and "/.vigil/" in system
+
+
+async def test_file_tools_accept_the_real_path_of_the_workspace_as_well(mock_server, tmp_path):
+    (tmp_path / "notes.txt").write_text("alpha-bravo\n")
+    script = [call("read_file", file_path=str(tmp_path / "notes.txt")), call("ls", path=str(tmp_path)), {"content": "done"}]
+    _, _, _, srv = await start(mock_server, tmp_path, script, check_ran_code=False)
+    assert "alpha-bravo" in srv.requests[1]["messages"][-1]["content"]
+    assert "notes.txt" in srv.requests[2]["messages"][-1]["content"]

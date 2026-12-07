@@ -85,6 +85,7 @@ async def stream_events(agent, input: Any, config: dict, *, base_url: str = "") 
                                 out = used.get("output_tokens")
                                 seconds = now - first_token if first_token is not None else 0.0
                                 yield {"type": "usage", "prompt_tokens": used.get("input_tokens"), "completion_tokens": out,
+                                       "cached_tokens": (used.get("input_token_details") or {}).get("cache_read"),
                                        "tok_per_s": round(out / seconds, 1) if out and seconds > 0 else None,
                                        "first_token_s": round(first_token - call_started, 2) if first_token is not None else None}
                             for c in msg.tool_calls:
