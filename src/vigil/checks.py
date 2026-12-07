@@ -12,7 +12,7 @@ import re
 from typing import Any, NotRequired
 
 from langchain.agents.middleware import AgentMiddleware, AgentState, hook_config
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
 from vigil.budget import STEPS
 
@@ -66,8 +66,11 @@ class RanCodeCheck(AgentMiddleware):
         last = run[-1]
         if not _is_final(last) or _notes(run, "ran_code") or steps_left(state, self.limit) < 2:
             return None
-        calls = [c["name"] for m in run if isinstance(m, AIMessage) for c in m.tool_calls]
-        edits = [i for i, name in enumerate(calls) if name in ("write_file", "edit_file")]
+        # an edit that failed or was rejected changed nothing
+        undone = {m.tool_call_id for m in run if isinstance(m, ToolMessage) and m.status == "error"}
+        calls = [(c["name"], c.get("id")) for m in run if isinstance(m, AIMessage) for c in m.tool_calls]
+        edits = [i for i, (name, id_) in enumerate(calls) if name in ("write_file", "edit_file") and id_ not in undone]
+        calls = [name for name, _ in calls]
         runs = [i for i, name in enumerate(calls) if name in ("run", "run_host")]
         code_in_answer = any(lang.lower() in _RUNNABLE for lang in _FENCE.findall(_text(last)))
         stale_edit = bool(edits) and (not runs or runs[-1] < edits[-1])

@@ -1,0 +1,43 @@
+"""Second hunt: annotations of tool results and the answer checks."""
+import json
+
+import pytest
+from langchain_core.messages import HumanMessage, ToolMessage
+from langgraph.checkpoint.memory import InMemorySaver
+
+from vigil.agent import build_agent
+from vigil.config import Config
+from vigil.sandbox import sandbox_available
+
+needs_sandbox = pytest.mark.skipif(not sandbox_available(), reason="bwrap is not installed")
+_ids = iter(range(10**6))
+
+
+def call(name, **args):
+    return {"tool_calls": [{"id": f"id-{next(_ids)}", "name": name, "arguments": json.dumps(args)}]}
+
+
+async def ask(mock_server, tmp_path, script, request="go", **settings):
+    srv = await mock_server(script)
+    ws = tmp_path / "ws"
+    ws.mkdir(exist_ok=True)
+    cfg = Config.load(None, workspace=ws, base_url=srv.url, state_dir=tmp_path / "state", **settings)
+    agent = build_agent(cfg, InMemorySaver(), session_id="s1")
+    out = await agent.ainvoke({"messages": [HumanMessage(request)]}, {"configurable": {"thread_id": "t"}})
+    return out["messages"], srv
+
+
+def sent_back(srv):
+    return [m["content"] for r in srv.requests for m in r["messages"][-1:]
+            if m["role"] == "user" and m["content"].startswith("Before this answer is accepted")]
+
+
+@needs_sandbox
+async def test_an_edit_that_failed_is_not_code_that_was_changed(mock_server, tmp_path):
+    """The edit did not happen (its text was not found), so nothing was changed and nothing needs to be run."""
+    (tmp_path / "ws").mkdir()
+    (tmp_path / "ws" / "a.py").write_text("print(1)\n")
+    script = [call("edit_file", file_path="/a.py", old_string="print(7)", new_string="print(2)"),
+              {"content": "a.py does not contain print(7); I left it unchanged."}, {"content": "again"}]
+    messages, srv = await ask(mock_server, tmp_path, script, answer_checks=False)
+    assert sent_back(srv) == [] and len(srv.requests) == 2
