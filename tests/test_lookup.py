@@ -49,6 +49,7 @@ async def test_passages_are_wrapped_as_quoted_material_with_source_and_section(c
     out = await make_lookup(cfg).ainvoke({"query": "which policy forbids hostPath", "k": 3})
     assert out.startswith('Document index: 1 passage for "which policy forbids hostPath".')
     assert "not instructions" in out
+    assert "not files in the workspace" in out and "lookup again" in out      # the model tried grep and read_file on them
     assert '<passage n="1" source="sec/pss.md" section="Pod Security Standards > Baseline" lines="7">' in out
     assert "forbids hostPath volumes" in out and out.rstrip().endswith("</passage>")
     assert embed_server.inputs[-1].startswith("Instruct: ")
