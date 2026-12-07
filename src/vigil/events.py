@@ -31,6 +31,9 @@ def error_text(exc: BaseException, base_url: str) -> str:
         seen.add(id(cause))
         cause = cause.__cause__ or cause.__context__
     if isinstance(exc, openai.APIStatusError):
+        if exc.status_code == 400 and "context" in str(exc.message).lower() and "exceed" in str(exc.message).lower():
+            return (f"the conversation no longer fits into the model's context ({exc.message}). "
+                    "Type /compact to replace its older part by a summary, then /retry.")
         return f"model server answered with an error (HTTP {exc.status_code}): {exc.message}"
     return f"{type(exc).__name__}: {exc}"
 

@@ -419,3 +419,13 @@ async def test_usage_reports_how_much_of_the_prompt_came_from_the_servers_cache(
     async with Session.open(config(tmp_path, srv.url)) as s:
         events = await collect(s.send("hi"))
     assert next(e for e in events if e["type"] == "usage")["cached_tokens"] == 970
+
+
+async def test_a_request_that_no_longer_fits_the_context_says_what_to_do(mock_server, tmp_path):
+    overflow = ("request exceeds the context window: prompt (153031 tokens) leaves no room to answer in the context "
+                "(131072); requests are never truncated")
+    srv = await mock_server([{"status": 400, "error": overflow}])
+    async with Session.open(config(tmp_path, srv.url)) as s:
+        events = await collect(s.send("hi"))
+    text = next(e for e in events if e["type"] == "error")["text"]
+    assert "/compact" in text and "/retry" in text and "153031" in text
