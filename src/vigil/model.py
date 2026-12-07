@@ -1,4 +1,4 @@
-"""The model client: ChatOpenAI for a local OpenAI-compatible server, with three corrections.
+"""The model client: ChatOpenAI for a local OpenAI-compatible server, with these corrections.
 
 1. `reasoning_content` (the model's thinking) is kept in `additional_kwargs`; the stock client drops it. With
    `send_thinking` it is also sent back on later requests (see thinking.py).
@@ -8,8 +8,11 @@
    A reply the server broke off (finish_reason "abort", or a stream that ended without any finish_reason) is
    incomplete in the same way: its calls are not run and the reply is marked, so the run does not pass it off as
    a finished answer.
+4. A lone surrogate (a JSON escape such as "\\ud83d" with no partner) is replaced by U+FFFD wherever the server's
+   reply carries one. Such a string cannot be written as UTF-8: the log, the screen and every later request would fail.
 """
 import json
+import re
 import uuid
 from typing import Any
 
@@ -28,12 +31,26 @@ BROKEN_OFF = "the model server broke off the reply before it was complete (finis
 COMPLETE = ("stop", "tool_calls", "function_call")      # the finish reasons of a reply the server ended normally
 
 
+_LONE = re.compile("[\ud800-\udfff]")
+
+
+def clean(value: Any) -> Any:
+    """`value` with every lone surrogate in its strings replaced by U+FFFD (dicts and lists are walked)."""
+    if isinstance(value, str):
+        return value if value.isascii() else _LONE.sub("\ufffd", value)
+    if isinstance(value, dict):
+        return {key: clean(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [clean(item) for item in value]
+    return value
+
+
 def _strict_args(raw: str) -> tuple[dict | None, str | None]:
     """Parse raw tool-call arguments. Only a complete JSON object is accepted; an empty string means no arguments."""
     if not raw.strip():
         return {}, None
     try:
-        value = json.loads(raw)
+        value = clean(json.loads(raw))
     except json.JSONDecodeError as e:
         return None, f"arguments are not valid JSON ({e.msg} at position {e.pos})"
     if not isinstance(value, dict):
@@ -89,7 +106,7 @@ class LocalChat(ChatOpenAI):
 
     def _create_chat_result(self, response: Any, generation_info: dict | None = None):
         # Tool calls are taken out before the stock parser sees them and rebuilt strictly in finalize().
-        data = response if isinstance(response, dict) else response.model_dump()
+        data = clean(response if isinstance(response, dict) else response.model_dump())
         raw_per_choice = []
         for choice in data.get("choices") or []:
             message = choice.get("message") or {}
@@ -106,6 +123,7 @@ class LocalChat(ChatOpenAI):
         return result
 
     def _convert_chunk_to_generation_chunk(self, chunk: dict, default_chunk_class: type, base_generation_info: dict | None):
+        chunk = clean(chunk)
         generation = super()._convert_chunk_to_generation_chunk(chunk, default_chunk_class, base_generation_info)
         choices = chunk.get("choices") or []
         if generation is not None and choices:

@@ -150,3 +150,41 @@ async def test_tool_calls_of_a_reply_the_server_aborted_are_not_run(bad_server, 
     assert not marker.exists()
     [result] = [e for e in events if e["type"] == "tool_result"]
     assert not result["ok"] and "broke off" in result["text"], result
+
+
+# ---- text that cannot be written as UTF-8
+
+async def test_a_lone_surrogate_in_tool_arguments_does_not_break_the_turn(mock_server, tmp_path):
+    # the model wrote a JSON escape of half an emoji; json.loads turns it into a lone surrogate
+    srv = await mock_server([{"tool_calls": [{"id": "r", "name": "run", "arguments": '{"command": "echo \\ud83d done"}'}]},
+                             {"content": "ok"}])
+    async with Session.open(config(tmp_path, srv.url)) as s:
+        events = [e async for e in s.send("go")]
+    assert events[-1] == {"type": "done", "reason": "answer"}
+
+
+async def test_a_lone_surrogate_in_the_streamed_answer_does_not_break_the_turn(bad_server, tmp_path):
+    srv = await bad_server([{"sse": [START, b'data: {"id": "x", "created": 0, "model": "m", "object": "chat.completion.chunk", '
+                                           b'"choices": [{"index": 0, "delta": {"content": "half \\ud83d of it", '
+                                           b'"reasoning_content": "think \\udcff"}, "finish_reason": null}]}\n\n',
+                                     chunk({}, "stop"), DONE]}, {"content": "next"}])
+    first, second = await ask(config(tmp_path, srv.url), "go", "and then")
+    assert said(first, "answer") == ["half � of it"] and said(second, "answer") == ["next"], first
+
+
+async def test_a_file_name_that_is_not_utf8_can_be_read_after_glob_listed_it(mock_server, tmp_path, launch):
+    with open(os.path.join(os.fsencode(tmp_path / "ws"), b"report\xff.txt"), "wb") as f:
+        f.write(b"secret finding\n")
+    # glob shows the name as '/report\udcff.txt'; the model copies that into JSON, where \udcff is an escape
+    read = {"tool_calls": [{"id": "c2", "name": "read_file", "arguments": '{"file_path": "/report\\udcff.txt"}'}]}
+    srv = await mock_server([{"tool_calls": [{"id": "c1", "name": "glob", "arguments": json.dumps({"pattern": "*"})}]}, read,
+                             {"content": "There is one file."}])
+    term = launch(srv.url)
+    await term.wait_for("0K/131K", timeout=60)
+    term.send("what is here?\r")
+    for _ in range(1200):
+        if "There is one file." in term.text() or "internal error" in term.text():
+            break
+        await asyncio.sleep(0.05)
+    screen = term.text()
+    assert "internal error" not in screen and "There is one file." in screen, screen
