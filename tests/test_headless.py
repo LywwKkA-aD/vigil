@@ -53,6 +53,7 @@ async def test_cli_run_prints_the_answer_and_writes_the_json(mock_server, tmp_pa
     assert code == 0 and capsys.readouterr().out.strip() == "The answer is 4."
     saved = json.loads(out.read_text())
     assert saved["answer"] == "The answer is 4." and saved["model_calls"] == 2
+    assert out.stat().st_mode & 0o777 == 0o600            # it holds the whole conversation
     assert srv.requests[0]["top_k"] == 40 and srv.requests[0]["reasoning_effort"] == "xhigh"
     assert srv.requests[0]["messages"][-1]["content"] == "what is 2+2?"
 

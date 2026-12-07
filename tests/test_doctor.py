@@ -48,3 +48,14 @@ async def test_cli_doctor_prints_every_check_and_exits_1_on_failure(mock_server,
     code = await asyncio.to_thread(main, ["doctor", "--workspace", str(tmp_path), "--set", "base_url=http://127.0.0.1:9/v1"])
     out = capsys.readouterr().out
     assert code == 1 and "FAIL  model endpoint" in out and "not reachable" in out
+
+
+def test_doctor_asks_for_the_python_the_project_needs():
+    import re
+    import tomllib
+    from pathlib import Path
+
+    import vigil.doctor
+    needs = tomllib.loads((Path(__file__).parent.parent / "pyproject.toml").read_text())["project"]["requires-python"]
+    major, minor = map(int, re.fullmatch(r">=(\d+)\.(\d+)", needs).groups())
+    assert vigil.doctor.PYTHON == (major, minor)

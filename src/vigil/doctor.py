@@ -111,12 +111,15 @@ async def run_checks(cfg: Config) -> list[Check]:
         await tunnel.stop()
 
 
+PYTHON = (3, 13)        # the same floor as requires-python in pyproject.toml
+
+
 async def _checks(cfg: Config, remote: list[Check]) -> list[Check]:
     version = ".".join(map(str, sys.version_info[:3]))
     bwrap = shutil.which("bwrap")
     rg = shutil.which("rg")
     return [
-        Check("python", sys.version_info >= (3, 11), version),
+        Check("python", sys.version_info >= PYTHON, version if sys.version_info >= PYTHON else f"{version}; vigil needs {PYTHON[0]}.{PYTHON[1]} or newer"),
         Check("bwrap", bwrap is not None, bwrap or "not installed: install the bubblewrap package"),
         *await _sandbox_checks(),
         Check("rg", rg is not None, rg or "not installed: file search uses a slower built-in; install the ripgrep package", required=False),

@@ -2,6 +2,7 @@
 import argparse
 import asyncio
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -86,7 +87,10 @@ def _run(cfg: Config, args, stdin: str | None) -> int:
         return 2
     result = asyncio.run(run_task(cfg, text))
     if args.json:
-        Path(args.json).write_text(json.dumps(result, ensure_ascii=False, indent=1))
+        out = Path(args.json)
+        out.unlink(missing_ok=True)                          # a new file, so the mode below holds
+        with os.fdopen(os.open(out, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
+            f.write(json.dumps(result, ensure_ascii=False, indent=1))
     if result["answer"]:
         print(result["answer"])
     if result["error"]:
