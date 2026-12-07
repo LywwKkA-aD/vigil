@@ -452,3 +452,33 @@ async def test_a_session_cannot_be_opened_twice_at_once(mock_server, tmp_path):
                 pass
     async with Session.open(cfg, first.id) as again:     # free again once the first one is closed
         assert again.id == first.id
+
+
+async def test_a_session_log_that_cannot_be_written_does_not_cost_the_answer(mock_server, tmp_path):
+    # e.g. a full disk: the log is a record for the engineer, the conversation itself is in the checkpoints
+    srv = await mock_server([{"content": "first answer"}, {"content": "second answer"}])
+    async with Session.open(config(tmp_path, srv.url)) as s:
+        log = s._log_path
+        before = log.read_text()
+        log.chmod(0o400)
+        try:
+            first = await collect(s.send("one"))
+            second = await collect(s.send("two"))
+        finally:
+            log.chmod(0o600)
+        assert [e["text"] for e in first + second if e["type"] == "answer"] == ["first answer", "second answer"]
+        assert first[-1] == second[-1] == {"type": "done", "reason": "answer"}
+        assert log.read_text() == before
+        assert "session log" in s.log_problem and str(log) in s.log_problem and "Permission denied" in s.log_problem
+        s.log_problem = None
+        await collect(s.send("three"))                      # writable again: the log goes on, nothing to report
+        assert s.log_problem is None and '"text": "three"' in log.read_text()
+
+
+async def test_a_tool_result_that_is_not_valid_unicode_is_logged_and_does_not_end_the_run(mock_server, tmp_path):
+    srv = await mock_server([call("run", command="printf 'caf\\351 ok\\n'"), {"content": "done"}])
+    async with Session.open(config(tmp_path, srv.url)) as s:
+        events = await collect(s.send("go"))
+        s._write({"type": "note", "text": "lone \udc80 surrogate"})
+        assert events[-1] == {"type": "done", "reason": "answer"} and s.log_problem is None
+        assert "lone ? surrogate" in s._log_path.read_text(encoding="utf-8")

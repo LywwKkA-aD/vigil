@@ -6,8 +6,10 @@ they were, Windows line endings included. A write never opens a named pipe, sock
 file operation runs in a thread that the program does not wait for when it ends, so one that never returns (a hung
 network mount) cannot keep the program from exiting."""
 import asyncio
+import errno
 import os
 import stat
+import tempfile
 import threading
 from functools import partial
 from pathlib import Path
@@ -22,6 +24,9 @@ from deepagents.backends.utils import (_get_backend_read_file_type, check_empty_
 from vigil.textsearch import ripgrep
 
 
+# A larger file is not read whole by read_file or edit_file: its text would take several times its size in memory
+# (a log of gigabytes would end the program), and only a window of 2000 lines is shown anyway.
+MAX_TEXT_BYTES = 64 * 1024 * 1024
 _READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK        # a pipe made after the check does not block
 
 
@@ -52,6 +57,68 @@ async def detached(fn, *args, **kwargs):
 
     threading.Thread(target=work, name="vigil-file-tool", daemon=True).start()
     return await future
+
+
+def _in_place(target: Path, data: bytes) -> None:
+    with os.fdopen(os.open(target, os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW), "wb") as handle:
+        handle.write(data)
+
+
+def _replace(target: Path, data: bytes) -> None:
+    """Make `data` the content of the existing file `target`. The bytes go into a new file beside it first, so a full
+    disk leaves the old file whole. The new file then takes the old one's place with its mode, without a moment in
+    which the file is half written. A file that would not be the same file afterwards (it has a second name, or it
+    belongs to somebody else: a rename would cut the other name off and change the owner) is written in place
+    instead, once the new file has shown that the bytes fit. So is a file in a folder where no new file can be made."""
+    before = os.stat(target)
+    if not os.access(target, os.W_OK):                  # a rename would replace a file the engineer made read-only
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(target))
+    try:
+        fd, temporary = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".vigil-new", dir=target.parent)
+    except PermissionError:
+        return _in_place(target, data)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        if before.st_nlink > 1 or before.st_uid != os.geteuid():
+            os.unlink(temporary)                        # its space is free again for the write in place
+            return _in_place(target, data)
+        os.chmod(temporary, stat.S_IMODE(before.st_mode))
+        try:
+            os.replace(temporary, target)
+        except PermissionError:                         # e.g. a sticky folder
+            os.unlink(temporary)
+            return _in_place(target, data)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+
+
+def _not_a_file(target: Path, file_path: str) -> str:
+    """"Not found" only for what is not there: a folder read as a file must not look like a folder that is missing."""
+    if not os.path.lexists(target):
+        return f"File '{file_path}' not found"
+    kind = "a folder (list it with ls)" if target.is_dir() else "a named pipe, socket or device"
+    return f"'{file_path}' is not a regular file: it is {kind}"
+
+
+class _TooLarge(OSError):
+    def __str__(self) -> str:
+        return self.strerror
+
+
+def _read_bounded(target: Path) -> bytes:
+    """The bytes of a regular file, or an OSError that says why not (too large to read whole: what to do instead)."""
+    with os.fdopen(os.open(target, _READ_FLAGS), "rb") as handle:
+        size = os.fstat(handle.fileno()).st_size
+        if size > MAX_TEXT_BYTES:
+            raise _TooLarge(errno.EFBIG, f"the file is {_size(size)}, too large to read whole (the limit is "
+                                       f"{_size(MAX_TEXT_BYTES)}); look at parts of it with `run`: grep -n, "
+                                       f"sed -n '1000,1100p', head or tail")
+        return handle.read(MAX_TEXT_BYTES + 1)
 
 
 def _size(size: int) -> str:
@@ -89,9 +156,8 @@ class WorkspaceFiles(FilesystemBackend):
             return ReadResult(error=f"Error reading file '{file_path}': {problem}")
         try:
             if not target.is_file():
-                return ReadResult(error=f"File '{file_path}' not found")
-            with os.fdopen(os.open(target, _READ_FLAGS), "rb") as handle:
-                raw = handle.read()
+                return ReadResult(error=_not_a_file(target, file_path))
+            raw = _read_bounded(target)
         except OSError as problem:
             return ReadResult(error=f"Error reading file '{file_path}': {problem}")
         content = raw.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")   # as universal newlines
@@ -128,7 +194,13 @@ class WorkspaceFiles(FilesystemBackend):
         if mode is not None and not stat.S_ISREG(mode) and not stat.S_ISLNK(mode):
             return WriteResult(error=f"Error writing file '{file_path}': it is not a regular file (a named pipe, socket, "
                                      "device or directory); nothing was written")
-        return super().write(file_path, content)
+        if mode is None or stat.S_ISLNK(mode):
+            return super().write(file_path, content)          # a new file; a link is refused there in its own words
+        try:
+            _replace(target, content.encode("utf-8"))
+        except (OSError, UnicodeEncodeError) as problem:
+            return WriteResult(error=f"Error writing file '{file_path}': {problem}")
+        return WriteResult(path=file_path)
 
     def edit(self, file_path: str, old_string: str, new_string: str, replace_all: bool = False) -> EditResult:
         """The framework's edit read the file with universal newlines and wrote it back with LF only, so a one-line
@@ -140,9 +212,8 @@ class WorkspaceFiles(FilesystemBackend):
             return EditResult(error=f"Error editing file '{file_path}': {problem}")
         try:
             if not target.is_file():
-                return EditResult(error=f"Error: File '{file_path}' not found")
-            with os.fdopen(os.open(target, _READ_FLAGS), "rb") as handle:
-                text = handle.read().decode("utf-8", "surrogateescape")
+                return EditResult(error="Error: " + _not_a_file(target, file_path))
+            text = _read_bounded(target).decode("utf-8", "surrogateescape")
             old = old_string.replace("\r\n", "\n").replace("\r", "\n")
             new = new_string.replace("\r\n", "\n").replace("\r", "\n")
             windows = "\r\n" in text and text.count("\n") == text.count("\r\n")      # every line ends in CRLF
@@ -155,8 +226,9 @@ class WorkspaceFiles(FilesystemBackend):
             if isinstance(result, str):
                 return EditResult(error=result)
             changed, occurrences = result
-            with os.fdopen(os.open(target, os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW), "wb") as handle:
-                handle.write(changed.encode("utf-8", "surrogateescape"))
+            if os.path.islink(target):                    # replaced since it was read: not followed
+                return EditResult(error=f"Error editing file '{file_path}': it is a link")
+            _replace(target, changed.encode("utf-8", "surrogateescape"))
             return EditResult(path=file_path, occurrences=int(occurrences))
         except (OSError, UnicodeError) as problem:
             return EditResult(error=f"Error editing file '{file_path}': {problem}")

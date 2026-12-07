@@ -90,6 +90,7 @@ class Session:
         self._config = {"configurable": {"thread_id": session_id}, "recursion_limit": cfg.run_limit * 12 + 50}
         self._task: asyncio.Task | None = None
         self._buffer: tuple[str, list[str]] | None = None  # consecutive deltas, written to the log as one record
+        self.log_problem: str | None = None                # set when the log could not be written; shown once, then cleared
 
     @staticmethod
     def latest(cfg: Config) -> str | None:
@@ -202,8 +203,16 @@ class Session:
     # ---- log
 
     def _write(self, record: dict) -> None:
-        with self._log_path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), **record}, ensure_ascii=False, default=str) + "\n")
+        """One record of the session log. The log is the engineer's record; the conversation itself is in the
+        checkpoints, so a log that cannot be written (a full disk) never costs a run or its answer: the problem is
+        kept in `log_problem` for the caller to show once."""
+        line = json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), **record}, ensure_ascii=False, default=str) + "\n"
+        try:
+            with self._log_path.open("a", encoding="utf-8", errors="replace") as f:
+                f.write(line)
+        except OSError as problem:
+            self.log_problem = (f"could not write the session log {self._log_path} ({problem.strerror or problem}); the "
+                                "disk may be full. The conversation goes on, but this part will be missing from the log")
 
     def _flush(self) -> None:
         if self._buffer:
@@ -361,8 +370,13 @@ class Session:
             start, text, _ = found
             pinned = [n for m in messages[start:] if isinstance(m, HumanMessage) and m.additional_kwargs.get(NOTE) == PINNED
                       for n in m.additional_kwargs.get(PINS) or []]
-            await self._remove(messages, start)
-            stream = self.send(text, skills=pinned)
+            gone = self.unknown_skills(dict.fromkeys(pinned))
+            if gone:                               # checked before anything is removed: the request and answer stay
+                stream = self._failed(f"the last request had the skill {', '.join(gone)} attached, which this session "
+                                      "does not have (/skills lists its skills); type the request again")
+            else:
+                await self._remove(messages, start)
+                stream = self.send(text, skills=pinned)
         async for event in stream:
             yield event
 
@@ -391,7 +405,7 @@ class Session:
     async def compact(self) -> dict | None:
         """Replace the older part of the conversation by a summary now. None: there is nothing to replace."""
         if await self.pending():
-            raise RuntimeError("an approval is waiting; answer it first")
+            raise RuntimeError("an approval is waiting; /retry asks it again (or send a new request, which drops it)")
         try:
             await self._tunnel.ensure()                 # as before a request: a dropped connection is opened again
         except RemoteError as problem:

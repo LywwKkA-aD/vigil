@@ -119,6 +119,10 @@ def main(argv: list[str] | None = None, stdin: str | None = None) -> int:
 
 def _confirmed(question: str) -> bool:
     """A yes typed after the question was shown: keys typed ahead of it are dropped first."""
+    if sys.stdin is None:                                    # started with <&-: nobody can answer
+        print("vigil: nobody can answer the question: standard input is closed; give --yes to install without it",
+              file=sys.stderr)
+        return False
     if sys.stdin.isatty():
         import termios
         termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)
@@ -149,6 +153,9 @@ def _tools(cfg: Config, action: str, yes: bool) -> int:
         print(f"vigil: Homebrew is not installed. {toolbox.install_line(missing)[0].upper()}{toolbox.install_line(missing)[1:]}", file=sys.stderr)
         return 2
     print(f"This runs: {toolbox.install_line(missing)}")
+    if unseen := toolbox.unseen_prefix(cfg):
+        print(f"note: the sandbox does not show Homebrew's folder {unseen}, so commands would not find what it installs; "
+              f"add it to the setting tool_dirs (now {cfg.tool_dirs!r})")
     if not yes and not _confirmed("Install now? [y/N] "):
         return 1
     return toolbox.install(missing)
@@ -168,8 +175,26 @@ def _skills(cfg: Config) -> int:
     return 0
 
 
+def quiet_stdout() -> None:
+    """Send what is still to be printed to /dev/null: the reader of standard output has gone (a closed pipe)."""
+    try:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        os.close(devnull)
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
+def _is_terminal(stream) -> bool:
+    try:
+        return stream is not None and stream.isatty()
+    except (OSError, ValueError):
+        return False
+
+
 def _run(cfg: Config, args, stdin: str | None) -> int:
     from vigil.headless import run_task
+    from vigil.ui.sanitize import sanitize
     text, problem = _read_task(args.task, stdin)
     if problem:
         print(f"vigil: {problem}", file=sys.stderr)
@@ -188,10 +213,15 @@ def _run(cfg: Config, args, stdin: str | None) -> int:
     if hasattr(sys.stdout, "reconfigure"):                   # a locale that cannot show every character: the answer
         sys.stdout.reconfigure(errors="replace")             # is printed with ?, and --json keeps it whole
     if result["answer"]:
-        print(result["answer"])
+        answer = sanitize(result["answer"]) if _is_terminal(sys.stdout) else result["answer"]
+        try:
+            print(answer, flush=True)
+        except BrokenPipeError:                              # | head -1: the reader has what it wanted
+            quiet_stdout()
     code = 0
     if result["error"]:
-        print(f"vigil: {result['error']}", file=sys.stderr)
+        error = sanitize(result["error"]) if _is_terminal(sys.stderr) else result["error"]
+        print(f"vigil: {error}", file=sys.stderr)
         code = 2 if result["unreachable"] or result["session"] is None else 1     # 2: nothing was done
     if unwritten:
         print(unwritten, file=sys.stderr)

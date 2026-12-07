@@ -1,13 +1,16 @@
 """/trust and /untrust: the engineer reads what a workspace's instruction files and skills would add to the prompt and
 decides whether they become instructions and skills. The decision holds for exactly the content shown and takes effect in the next
 session, because a session's prompt never changes while it runs."""
+import os
+from pathlib import Path
+
 from rich.console import Console
 from rich.text import Text
 
 from vigil.config import Config
 from vigil import skills
 from vigil.instructions import WORKSPACE_FILES, find
-from vigil.trust import revoke, trust
+from vigil.trust import revoke_where, store_path, trust_all
 from vigil.ui.sanitize import sanitize, shorten_blanks
 from vigil.ui.theme import Look
 
@@ -48,8 +51,11 @@ def show(console: Console, files: list, cfg: Config, look: Look) -> None:
 
 def record(cfg: Config, files: list) -> str:
     """Trust exactly the content that was shown."""
-    for f in files:
-        trust(cfg, f.path, f.digest)
+    try:
+        trust_all(cfg, [(f.path, f.digest) for f in files])
+    except OSError as problem:
+        return (f"could not record the trust in {store_path(cfg)}: {problem.strerror or problem}; nothing was trusted "
+                "(free space or fix the state directory, then /trust again)")
     names = ", ".join(sanitize(f.shown) for f in files)
     note = ""
     if cfg.instructions != "all" and any(f.kind != "skill" for f in files):
@@ -61,8 +67,16 @@ def record(cfg: Config, files: list) -> str:
 
 
 def forget(cfg: Config) -> str:
-    revoked = [name for name in WORKSPACE_FILES if revoke(cfg, cfg.workspace / name)]
-    revoked += [f.shown for f in skills.find(cfg).files if f.source == "workspace" and revoke(cfg, f.path)]
+    """Withdraw every trust given in this workspace, also for files that are not on disk right now."""
+    files = {os.path.abspath(cfg.workspace / name): name for name in WORKSPACE_FILES}
+    folder = os.path.abspath(skills.workspace_dir(cfg)) + os.sep
+    try:
+        gone = revoke_where(cfg, lambda key: key in files or key.startswith(folder))
+    except OSError as problem:
+        return (f"could not change {store_path(cfg)}: {problem.strerror or problem}; nothing was withdrawn "
+                "(free space or fix the state directory, then /untrust again)")
+    revoked = [name for key, name in files.items() if key in gone]
+    revoked += sorted(skills._shown(Path(key).parent, cfg) for key in gone if key not in files)
     if not revoked:
         return "nothing in this workspace was trusted"
     return (f"{', '.join(revoked)} no longer trusted: this session keeps what it loaded at its start; "

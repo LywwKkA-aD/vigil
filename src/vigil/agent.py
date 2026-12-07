@@ -28,7 +28,7 @@ from vigil.hosttool import make_run, make_run_host, scratch
 from vigil.index.lookup import make_lookup
 from vigil.model import LocalChat, make_model, silent
 from vigil.prompts import system_prompt
-from vigil.sandbox import home_inside, kept_read_only
+from vigil.sandbox import home_inside, kept_read_only, tool_dirs
 from vigil.repair import ToolCallRepair
 from vigil.skilltool import make_skill_tool
 
@@ -143,7 +143,7 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
     if home is not None:
         prefix = "" if home == workspace else "/" + home.relative_to(workspace).as_posix()
         own = [f"{prefix}/.*", f"{prefix}/.*/**"]
-    for kept in kept_read_only(workspace, Path(cfg.state_dir)):
+    for kept in kept_read_only(workspace, Path(cfg.state_dir), tool_dirs(cfg.tool_dirs)):
         own += [f"/{kept.relative_to(workspace.resolve()).as_posix()}", f"/{kept.relative_to(workspace.resolve()).as_posix()}/**"]
     environment = any(section.startswith(ENVIRONMENT) for section in frame.sections)
     middleware = [

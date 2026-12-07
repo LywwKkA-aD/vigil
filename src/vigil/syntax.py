@@ -4,6 +4,7 @@ model's code is meant for the sandbox interpreter (Python 3.14, while vigil runs
 is never parsed inside the vigil process. It only parses (compile, bash -n, json, yaml, toml); nothing is run."""
 import json
 import os
+import re
 import shlex
 from pathlib import Path
 
@@ -14,6 +15,7 @@ MAX_BYTES = 1_000_000          # larger files are not checked
 TIMEOUT = 5                    # seconds
 LINE_CHARS = 200               # the quoted line is cut here
 _MARK = "vigil-syntax:"
+_COMMENTED = re.compile(r"(?:^|/)(?:tsconfig|jsconfig)[^/]*$|/\.vscode/|/\.devcontainer/")
 _KINDS = {".py": "py", ".json": "json", ".yaml": "yaml", ".yml": "yaml", ".toml": "toml", ".sh": "sh", ".bash": "sh"}
 
 # -I: the workspace is the current directory, and a json.py or yaml.py there must not be imported.
@@ -36,7 +38,8 @@ try:
         import tomllib
         tomllib.loads(data.decode('utf-8'))
     elif yaml is not None and b'{{' not in data:
-        for _ in yaml.safe_load_all(data.decode('utf-8')):
+        # composed, not constructed: custom tags (CloudFormation's !Ref, GitLab's !reference) are valid YAML
+        for _ in yaml.compose_all(data.decode('utf-8'), Loader=yaml.SafeLoader):
             pass
 except errors as e:
     mark = getattr(e, 'problem_mark', None)
@@ -81,6 +84,8 @@ async def syntax_note(cfg: Config, path: Path, seen: str, scratch: Path | None =
     on this machine, `seen` the same file as sandboxed commands see it (`scratch` is their /tmp). Any trouble with
     the check itself (no python3 in the sandbox, a timeout, a parser that runs out of memory) gives None."""
     kind = _KINDS.get(path.suffix.lower())
+    if kind == "json" and _COMMENTED.search(seen):        # JSON with comments by convention, as in deliverables
+        return None
     try:
         if kind is None or not path.is_file() or os.path.getsize(path) > MAX_BYTES:
             return None
