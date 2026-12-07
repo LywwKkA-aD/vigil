@@ -258,3 +258,117 @@ async def test_a_session_resumed_with_thinking_sent_back_is_not_sent_over_the_co
     sent = srv.requests[-1]["messages"]
     size = sum(len(str(m.get("content") or "")) + len(str(m.get("reasoning_content") or "")) for m in sent) // 3
     assert size < 30000, f"the request carried about {size} tokens into a 30000-token context"
+
+
+# ---- the remote tunnel and the checkpoint database, in a real terminal
+
+
+@pytest.fixture
+def launch(tmp_path):
+    terminals = []
+    (tmp_path / "ws").mkdir(exist_ok=True)
+
+    def start(url, *extra, env_extra=None):
+        env = {**os.environ, "VIGIL_STATE_DIR": str(tmp_path / "state"), "XDG_CONFIG_HOME": str(tmp_path / "cfg"),
+               "TERM": "xterm-256color", **(env_extra or {})}
+        env.pop("NO_COLOR", None)
+        term = PtyTerminal([sys.executable, "-m", "vigil", "--workspace", str(tmp_path / "ws"), "--set", f"base_url={url}", *extra],
+                           env, str(tmp_path))
+        terminals.append(term)
+        return term
+
+    yield start
+    for term in terminals:
+        term.close()
+
+
+FAKE_SSH = '''#!/usr/bin/env python3
+import asyncio, os, sys
+
+async def pipe(r, w):
+    try:
+        while data := await r.read(65536):
+            w.write(data)
+            await w.drain()
+    except Exception:
+        pass
+    finally:
+        w.close()
+
+async def main():
+    with open(os.environ["FAKE_SSH_PIDS"], "a") as f:
+        f.write(f"{os.getpid()}\\n")
+    for spec in [sys.argv[i + 1] for i, a in enumerate(sys.argv) if a == "-L"]:
+        _, here, _, there = spec.split(":")
+        async def handle(r, w, there=int(there)):
+            r2, w2 = await asyncio.open_connection("127.0.0.1", there)
+            await asyncio.gather(pipe(r, w2), pipe(r2, w))
+        await asyncio.start_server(handle, "127.0.0.1", int(here))
+    await asyncio.Event().wait()
+
+asyncio.run(main())
+'''
+
+
+def free_port():
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    try:                                       # a zombie that is not reaped yet counts as gone
+        return open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        return False
+
+
+@pytest.fixture
+def remote(tmp_path, mock_server):
+    """A fake `ssh` on PATH that forwards the ports locally; returns (base_url, extra args, env, file of the ssh pids).
+    Every fake ssh this test started and that still runs at the end is stopped."""
+    pids = tmp_path / "ssh-pids"
+
+    async def make(script):
+        srv = await mock_server(script)
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir(exist_ok=True)
+        (bin_dir / "ssh").write_text(FAKE_SSH.replace("#!/usr/bin/env python3", f"#!{sys.executable}"))
+        (bin_dir / "ssh").chmod(0o755)
+        args = ["--set", "remote=fakehost", "--set", f"remote_chat_port={srv.url.rsplit(':', 1)[1].split('/')[0]}",
+                "--set", f"embed_url=http://127.0.0.1:{free_port()}/v1", "--set", f"remote_embed_port={free_port()}"]
+        env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "FAKE_SSH_PIDS": str(pids)}
+        return f"http://127.0.0.1:{free_port()}/v1", args, env, pids
+
+    yield make
+    for pid in map(int, pids.read_text().split() if pids.exists() else []):
+        if alive(pid):
+            os.kill(pid, 9)
+
+
+async def wait_until(condition, timeout=20.0):
+    for _ in range(int(timeout / 0.05)):
+        if condition():
+            return True
+        await asyncio.sleep(0.05)
+    return condition()
+
+
+async def test_compact_reconnects_to_the_model_machine_like_a_request_does(remote, launch):
+    url, args, env, pids = await remote([{"content": "All checked."}, {"content": "REQUEST:\naudit\nDONE:\nnone"}])
+    term = launch(url, *args, "--set", "context_tokens=8000", "--set", "max_tokens=1000", env_extra=env)
+    await term.wait_for("0K/8K")
+    term.send(LONG.strip() + "\r")
+    await term.wait_for("All checked.")
+    first = int(pids.read_text().split()[0])
+    os.kill(first, 9)                                   # the connection dropped (laptop asleep, network change)
+    assert await wait_until(lambda: not alive(first))
+    term.send("/compact\r")
+    await term.wait_for("summarising")
+    assert await wait_until(lambda: "not compacted" in term.text() or "context compacted" in term.text())
+    assert "context compacted" in term.text(), term.text()[-400:]

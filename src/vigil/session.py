@@ -371,6 +371,10 @@ class Session:
         """Replace the older part of the conversation by a summary now. None: there is nothing to replace."""
         if await self.pending():
             raise RuntimeError("an approval is waiting; answer it first")
+        try:
+            await self._tunnel.ensure()                 # as before a request: a dropped connection is opened again
+        except RemoteError as problem:
+            raise RuntimeError(str(problem)) from problem
         done = await compact(await self.messages(), self._model or make_model(self.cfg), self.cfg, self.id,
                              self.frame.reattach)
         if done is None:
