@@ -377,6 +377,24 @@ findings.
    Target: at least 95 % of the previous prompt reused on every step.
 4. Whether the server stops generating when the connection is closed.
 
+**Stage 0 findings (2026-12-07, Strata 0.1.74, SC117, int8 KV, context 131,072, embedding server next to it).**
+
+- Tool calls come back in the standard OpenAI form, ids `call_<24 hex>`, also in the stream (name first, then the
+  arguments in pieces); `finish_reason` is `tool_calls`. A history that holds a call with `{}` arguments is accepted.
+- `max_tokens` is honoured; a reply cut by it, or by the end of the context, ends with `finish_reason: "length"`.
+- A request larger than the context is refused at once with HTTP 400, "request exceeds the context window: prompt
+  (N tokens) leaves no room to answer in the context (131072); requests are never truncated". vigil turns that into
+  advice to use `/compact` and `/retry`; normally its own compaction comes first.
+- The server stops generating when the connection is closed (its log: `disconnect, cancel=True`); the next request is
+  answered at once. A connection that is left half-open does not count as closed.
+- Across 21 tasks (312 model calls, 321 tool calls) no tool call arrived broken or was lost. In tasks of more than
+  five steps the server took 0.92-0.99 of the prompt from its cache at the median step.
+- While documents are being indexed (the embedding server works at full load) the chat model generates at 15-20
+  tokens/s instead of 115-125. Index when the model is not needed.
+- What the first runs showed about the agent itself, all fixed: the model writes bash, not sh; it keeps test data in
+  `/tmp` and expects to find it again; it passes real absolute paths to the file tools; it can spend a whole run on
+  side experiments and end without an answer (now the last step is always spent on the answer).
+
 **Stage 1. Core without the terminal, and the measurement.** Model client, repair, tools, sandbox, checks, headless
 runner. Before the first line of agent code: the second task set.
 
