@@ -97,6 +97,9 @@ def main(argv: list[str] | None = None, stdin: str | None = None) -> int:
         if args.resume not in {item["id"] for item in Session.listing(cfg)}:
             print(f"vigil: no session {args.resume!r} in this workspace; start vigil and type /resume to list them", file=sys.stderr)
             return 2
+    if sys.stdin is None or sys.stdout is None:              # started with a standard stream closed (<&-)
+        print("vigil: the terminal interface needs a terminal; for scripts use `vigil run --task FILE`", file=sys.stderr)
+        return 2
     from vigil.ui.app import main as terminal_main
     return terminal_main(cfg, session_id=args.resume, continue_last=args.continue_last)
 
@@ -117,10 +120,9 @@ def _skills(cfg: Config) -> int:
 
 def _run(cfg: Config, args, stdin: str | None) -> int:
     from vigil.headless import run_task
-    try:
-        text = (stdin if stdin is not None else sys.stdin.read()) if args.task == "-" else Path(args.task).read_text()
-    except OSError as problem:
-        print(f"vigil: cannot read the task: {problem}", file=sys.stderr)
+    text, problem = _read_task(args.task, stdin)
+    if problem:
+        print(f"vigil: {problem}", file=sys.stderr)
         return 2
     problem = _json_problem(Path(args.json)) if args.json else None
     if problem:                                              # found before any model work is spent on the run
@@ -140,6 +142,29 @@ def _run(cfg: Config, args, stdin: str | None) -> int:
             print(f"vigil: cannot write the result to {args.json}: {problem.strerror or problem}", file=sys.stderr)
             code = code or 1
     return code
+
+
+def _read_task(task: str, stdin: str | None) -> tuple[str, str | None]:
+    """The request and None, or "" and why there is none. Read as UTF-8 whatever the locale says: the locale's
+    encoding would garble the text without a word."""
+    try:
+        if task != "-":
+            data = Path(task).read_bytes()
+        elif stdin is not None:
+            data = stdin.encode("utf-8", "surrogateescape")
+        elif sys.stdin is None:
+            return "", "cannot read the task: standard input is closed"
+        else:
+            data = sys.stdin.buffer.read() if hasattr(sys.stdin, "buffer") else sys.stdin.read().encode()
+    except OSError as problem:
+        return "", f"cannot read the task: {problem}"
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return "", "cannot read the task: it is not UTF-8 text; convert it first, e.g. with iconv -t utf-8"
+    if not text.strip():
+        return "", "the task is empty; nothing was sent to the model"
+    return text, None
 
 
 def _json_problem(out: Path) -> str | None:

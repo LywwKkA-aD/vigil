@@ -213,3 +213,69 @@ async def test_an_unbalanced_quote_in_ssh_options_is_one_line(tmp_path, task):
     code, _, err = await vigil(tmp_path, "run", "--task", str(task), "--set", "remote=gpubox", "--set", 'ssh_options=-o "Port 22',
                                env=env)
     assert "Traceback" not in err and code == 2 and "ssh_options" in err
+
+
+# ---- the task of vigil run
+
+
+@pytest.mark.parametrize("source", ["file", "stdin"])
+async def test_a_task_file_that_is_not_utf8_is_one_line(mock_server, tmp_path, source):
+    srv = await mock_server([{"content": "ok"}])
+    task = tmp_path / "task.txt"
+    task.write_bytes(b"\xff\xfe check the firewall")
+    if source == "file":
+        code, _, err = await vigil(tmp_path, "run", "--task", str(task), url=srv.url)
+    else:
+        code, _, err = await vigil(tmp_path, "run", "--task", "-", stdin=task.read_bytes(), url=srv.url)
+    assert "Traceback" not in err and code == 2 and "task" in err and "UTF-8" in err and not srv.requests
+
+
+@pytest.mark.parametrize("content", [b"\n", b"", b"  \t\n\n"])
+async def test_an_empty_task_is_refused_without_asking_the_model(mock_server, tmp_path, content):
+    srv = await mock_server([{"content": "I need more details"}])
+    code, _, err = await vigil(tmp_path, "run", "--task", "-", stdin=content, url=srv.url)
+    assert code == 2 and not srv.requests and "empty" in err
+
+
+@pytest.mark.parametrize("argv", [[], ["run", "--task", "-"]])
+async def test_a_closed_standard_input_is_one_line(tmp_path, argv):
+    (tmp_path / "ws").mkdir()
+    process = await asyncio.create_subprocess_exec(
+        "/bin/sh", "-c", 'p="$0" u="$1" w="$2"; shift 2; exec "$p" -m vigil --set base_url="$u" --set embed_url="$u" '
+                        '--workspace "$w" "$@" <&-',
+        sys.executable, DOWN, str(tmp_path / "ws"), *argv,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=_env(tmp_path), cwd=tmp_path)
+    _, err = await asyncio.wait_for(process.communicate(), 120)
+    assert "Traceback" not in err.decode() and process.returncode == 2 and err.decode().count("\n") == 1
+
+
+# ---- a locale that is not UTF-8
+
+
+@pytest.fixture
+def latin1(tmp_path):
+    locales = tmp_path / "locales"
+    locales.mkdir()
+    made = subprocess.run(["localedef", "-i", "en_US", "-f", "ISO-8859-1", str(locales / "en_US.ISO-8859-1")],
+                          capture_output=True) if shutil.which("localedef") else None
+    if made is None or not (locales / "en_US.ISO-8859-1").exists():
+        pytest.skip("cannot make an ISO-8859-1 locale here")
+    return {"LOCPATH": str(locales), "LC_ALL": "en_US.ISO-8859-1", "LANG": None, "PYTHONUTF8": None,
+            "PYTHONIOENCODING": None}
+
+
+@pytest.mark.parametrize("source", ["file", "stdin"])
+async def test_a_task_file_is_read_as_utf8_whatever_the_locale(mock_server, tmp_path, latin1, source):
+    srv = await mock_server([{"content": "ok"}])
+    task = tmp_path / "task.txt"
+    task.write_text("Проверь правила firewall", encoding="utf-8")
+    argv = ["run", "--task", str(task)] if source == "file" else ["run", "--task", "-"]
+    await vigil(tmp_path, *argv, url=srv.url, env=_env(tmp_path, **latin1), stdin=task.read_bytes())
+    assert srv.requests[0]["messages"][-1]["content"] == "Проверь правила firewall"
+
+
+async def test_the_settings_file_is_read_as_utf8_whatever_the_locale(tmp_path, latin1):
+    settings = tmp_path / "config.toml"
+    settings.write_text('theme = "тема"\n', encoding="utf-8")
+    code, _, err = await vigil(tmp_path, "--config", str(settings), "skills", env=_env(tmp_path, **latin1))
+    assert code == 2 and "Traceback" not in err and "\\u0442\\u0435\\u043c\\u0430" in err   # escaped by stderr, not garbled
