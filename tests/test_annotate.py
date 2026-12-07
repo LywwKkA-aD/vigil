@@ -85,3 +85,11 @@ async def test_an_absolute_path_meant_for_the_workspace_gets_the_relative_path_h
     script = [call("write_file", file_path="/solution.py", content="print(1)\n"), call("run", command="python3 /solution.py")]
     results, _ = await go(mock_server, tmp_path, script)
     assert results[1].content.endswith('use relative paths such as ./solution.py. "/" in a command is the machine root.')
+
+
+async def test_an_edit_whose_text_is_not_found_gets_the_closest_lines_with_numbers(mock_server, tmp_path):
+    script = [call("write_file", file_path="/a.py", content="import os\n\ndef merge(a, b):\n    return a + b\n"),
+              call("edit_file", file_path="/a.py", old_string="def merge(a,b):", new_string="def merge(a, b, c):")]
+    results, _ = await go(mock_server, tmp_path, script)
+    assert results[1].status == "error"
+    assert results[1].content.endswith("\n\nClosest lines in /a.py, as read_file shows them:\n3  def merge(a, b):")

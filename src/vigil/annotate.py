@@ -12,9 +12,12 @@ from langchain_core.messages import ToolMessage
 
 from vigil.config import Config
 from vigil.hints import hints
+from vigil.nearmiss import closest
 from vigil.syntax import syntax_note
 
 WRITERS = ("write_file", "edit_file")
+MAX_BYTES = 1_000_000                       # larger files are not read for a note
+NEAR_MISS = "Closest lines in {path}, as read_file shows them:\n{lines}"
 
 
 def virtual(path: str) -> str:
@@ -47,6 +50,12 @@ class Annotations(AgentMiddleware):
             return None
         return real, ("/tmp/" + rest if root == self.scratch else str(real))
 
+    def _read(self, path: str) -> str | None:
+        where = self.locate(path)
+        if where is None or not where[0].is_file() or where[0].stat().st_size > MAX_BYTES:
+            return None
+        return where[0].read_text(encoding="utf-8", errors="replace")
+
     async def _notes(self, call: dict, result: ToolMessage) -> list[str]:
         name, args = call.get("name"), call.get("args") or {}
         notes: list[str] = []
@@ -54,6 +63,11 @@ class Annotations(AgentMiddleware):
             where = self.locate(args["file_path"])
             if where and (found := await syntax_note(self.cfg, where[0], where[1], self.scratch)):
                 notes.append(found)
+        if (name == "edit_file" and result.status == "error" and "String not found in file" in result.content
+                and isinstance(args.get("file_path"), str) and isinstance(args.get("old_string"), str)):
+            text = self._read(args["file_path"])
+            if text is not None and (lines := closest(text, args["old_string"])):
+                notes.append(NEAR_MISS.format(path=virtual(args["file_path"]), lines=lines))
         if name == "run" and isinstance(args.get("command"), str):
             notes += hints(args["command"], result.content, self.workspace, environment=self.environment)
         return notes
