@@ -1,0 +1,89 @@
+"""Tool-call repair: a broken or misplaced tool call never ends a turn silently.
+
+- A call the model wrote as text (`<tool_call>{...}</tool_call>`) in its answer, or in its thinking when there is
+  no answer at all, is promoted to a real call if it names a declared tool and has JSON-object arguments.
+- A reply whose only tool calls are invalid gets an error result for each and the model is asked again in the same
+  run. After `max_retries` broken replies in a row the run ends with a plain notice.
+"""
+import json
+import re
+import uuid
+from typing import Any
+
+from langchain.agents.middleware import AgentMiddleware, ModelResponse, hook_config
+from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages.tool import tool_call
+
+_MARKUP = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.S)
+NOTICE = ("Stopped: the model sent a broken tool call {n} times in a row and nothing was executed. "
+          "Send the request again or rephrase it.")
+
+
+def _declared(tools: list[Any]) -> set[str]:
+    names = set()
+    for t in tools or []:
+        name = t.get("name") or (t.get("function") or {}).get("name") if isinstance(t, dict) else getattr(t, "name", None)
+        if name:
+            names.add(name)
+    return names
+
+
+def _calls_in(text: str, names: set[str]) -> list[dict]:
+    found = []
+    for block in _MARKUP.findall(text or ""):
+        try:
+            data = json.loads(block)
+        except json.JSONDecodeError:
+            return []
+        if not isinstance(data, dict) or data.get("name") not in names or not isinstance(data.get("arguments"), dict):
+            return []
+        found.append(tool_call(name=data["name"], args=data["arguments"], id="call_" + uuid.uuid4().hex[:24]))
+    return found
+
+
+def _is_broken(msg: Any) -> bool:
+    return isinstance(msg, AIMessage) and bool(msg.invalid_tool_calls) and not msg.tool_calls
+
+
+class ToolCallRepair(AgentMiddleware):
+    def __init__(self, max_retries: int = 2) -> None:
+        super().__init__()
+        self.max_retries = max_retries
+
+    async def awrap_model_call(self, request, handler):
+        response = await handler(request)
+        messages = response.result if isinstance(response, ModelResponse) else [response]
+        names = _declared(request.tools)
+        for i, msg in enumerate(messages):
+            if not isinstance(msg, AIMessage) or msg.tool_calls or msg.invalid_tool_calls:
+                continue
+            content = msg.content if isinstance(msg.content, str) else ""
+            calls, source = _calls_in(content, names), "content"
+            if not calls and not content.strip():
+                calls, source = _calls_in(msg.additional_kwargs.get("reasoning_content") or "", names), "reasoning"
+            if calls:
+                messages[i] = msg.model_copy(update={
+                    "tool_calls": calls, "content": "" if source == "content" else msg.content,
+                    "additional_kwargs": {**msg.additional_kwargs, "repaired_from": source}})
+        return response
+
+    @hook_config(can_jump_to=["model"])
+    async def aafter_model(self, state, runtime):
+        messages = state["messages"]
+        last = messages[-1]
+        if not _is_broken(last):
+            return None
+        results = [ToolMessage(tool_call_id=c["id"], name=c.get("name") or "unknown", status="error",
+                               content=f"This tool call was not executed: {c.get('error') or 'invalid arguments'}. "
+                                       "Send the call again with complete JSON arguments.")
+                   for c in last.invalid_tool_calls]
+        broken_in_a_row = 0
+        for msg in reversed(messages):
+            if isinstance(msg, ToolMessage):
+                continue
+            if not _is_broken(msg):
+                break
+            broken_in_a_row += 1
+        if broken_in_a_row > self.max_retries:
+            return {"messages": [*results, AIMessage(content=NOTICE.format(n=broken_in_a_row), additional_kwargs={"vigil_notice": True})]}
+        return {"messages": results, "jump_to": "model"}
