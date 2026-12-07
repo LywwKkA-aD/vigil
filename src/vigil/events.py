@@ -93,6 +93,17 @@ def error_text(exc: BaseException, base_url: str, timeout: float = 1800, compact
     return f"{type(exc).__name__}: {exc}"
 
 
+def _updates(payload: dict):
+    """(node, update) pairs of one step. A node that made several writes in one step (the model node, when the
+    framework set a very large message aside while the model replied) reports them as a list: each one is an update."""
+    for node, update in payload.items():
+        if isinstance(update, list) and node != "__interrupt__":
+            for part in update:
+                yield node, part
+        else:
+            yield node, update
+
+
 async def _compactable(agent, config: dict, context_tokens: int | None) -> bool | None:
     """Whether /compact would find an older part to replace, judged as it judges (None: it could not be told)."""
     try:
@@ -132,7 +143,7 @@ async def stream_events(agent, input: Any, config: dict, *, base_url: str = "", 
                     stopped = stopped or payload["type"] == "notice"
                     yield payload
             else:
-                for node, update in payload.items():
+                for node, update in _updates(payload):
                     if node == "__interrupt__":
                         for pending in update:
                             reason = "approval"

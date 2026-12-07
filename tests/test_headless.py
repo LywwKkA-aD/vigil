@@ -165,3 +165,14 @@ async def test_cli_run_with_an_unknown_skill_says_so_and_sends_nothing(mock_serv
     code = await cli("run", "--task", "-", "--workspace", str(tmp_path), "--set", f"base_url={srv.url}",
                      "--skill", "nope", stdin="go")
     assert code == 1 and "no skill named nope" in capsys.readouterr().err and srv.requests == []
+
+
+async def test_a_reply_to_a_request_with_a_very_large_paste_is_still_the_answer(mock_server, tmp_path):
+    # The framework sets a very large message aside in the same step in which the model replies; that step then
+    # reports its changes as a list, and the reply in it must still be seen as the model's reply.
+    srv = await mock_server([{"content": "3000 failed logins", "usage": {"prompt_tokens": 900, "completion_tokens": 4}}])
+    log = "Dec  7 10:00:00 host sshd[123]: Failed password for root from 10.0.0.1 port 22\n" * 3000
+    result = await run_task(Config.load(None, workspace=tmp_path, state_dir=tmp_path / "state", base_url=srv.url),
+                            "count the failed logins:\n" + log)
+    assert result["error"] is None and result["answer"] == "3000 failed logins"
+    assert (result["model_calls"], result["usage"]["completion_tokens"]) == (1, 4)
