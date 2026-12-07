@@ -452,3 +452,34 @@ async def test_ctrl_c_while_the_program_loads_leaves_without_a_traceback(mock_se
     await term.wait_exit(30)
     await asyncio.sleep(0.2)
     assert "Traceback" not in term.raw and "KeyboardInterrupt" not in term.raw
+
+
+# ---- commands
+
+def test_a_command_is_one_line_and_its_name_is_not_case_sensitive():
+    from vigil.ui.commands import parse
+    assert parse("/undo\nwhy does undo not restore my files?") is None
+    assert parse("/Quit") == ("quit", "") and parse("/EFFORT high") == ("effort", "high")
+    assert parse("/resume  abc ") == ("resume", "abc") and parse("/etc/passwd") is None
+
+
+async def test_a_pasted_text_whose_first_line_is_a_command_is_not_run_as_that_command(mock_server, launch):
+    srv = await mock_server([{"content": "first answer"}, {"content": "second"}])
+    term = launch(srv.url)
+    await input_line(term)
+    term.send("hello\r")
+    await term.wait_for("first answer")
+    await input_line(term)
+    term.send(PASTE.format("/undo\nwhy does undo not restore my files?") + "\r")
+    await term.wait_for("second", timeout=30)
+    assert "removed the last request" not in term.text()
+
+
+async def test_a_command_typed_with_a_capital_is_not_sent_to_the_model(mock_server, launch):
+    srv = await mock_server([{"content": "an answer nobody asked for"}])
+    term = launch(srv.url)
+    await input_line(term)
+    term.send("/Quit\r")
+    assert await term.wait_exit(timeout=30) == 0
+    assert srv.requests == []
+
