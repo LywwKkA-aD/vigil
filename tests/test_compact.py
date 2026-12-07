@@ -92,3 +92,17 @@ def test_the_kept_part_never_starts_with_a_tool_result_and_something_is_always_e
     assert split(history, keep_tokens=105) == 5          # the tool result alone would fit, but not without its call
     assert split(history, keep_tokens=10) == 5           # the last step is kept even when it is over the budget
     assert split(history[:2], keep_tokens=10_000) is None
+
+
+def test_output_full_of_numbers_is_counted_as_the_many_tokens_it_is():
+    from vigil.compact import _size
+    numbers = "\n".join(str(i) for i in range(1, 2501))                # measured on the real model: about 10,000 tokens
+    assert _size(ToolMessage(numbers, tool_call_id="1")) >= 8000
+    prose = "The quick brown fox jumps over the lazy dog. " * 100       # about 1,000 tokens
+    assert 900 <= _size(ToolMessage(prose, tool_call_id="1")) <= 1700
+
+
+def test_a_part_too_small_to_be_worth_a_summary_is_not_replaced():
+    ai = AIMessage("", tool_calls=[{"id": "1", "name": "run", "args": {}}])
+    history = [HumanMessage("a short request"), ai, ToolMessage("r" * 30_000, tool_call_id="1")]
+    assert split(history, keep_tokens=500) is None        # only the request could be replaced: a summary would be longer

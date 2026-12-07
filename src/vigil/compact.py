@@ -19,6 +19,7 @@ SIDE = {"tags": ["nostream"]}          # the summary request is not part of the 
 KEEP = 0.2                             # share of the context that the recent messages may keep
 RESULT_CHARS = 2000                    # how much of one tool result the summariser sees
 REQUEST_CHARS = 8000
+WORTH = 1000                           # tokens: a smaller part is not replaced, its summary would not be shorter
 
 INSTRUCTIONS = """\
 You are compacting the working record of a terminal assistant that helps a DevSecOps engineer. The record below is
@@ -44,7 +45,11 @@ def _text(content) -> str:
 def _size(message: AnyMessage) -> int:
     """A cautious estimate of a message's size in tokens (the real count is only known for whole requests)."""
     calls = json.dumps(getattr(message, "tool_calls", None) or "", ensure_ascii=False) if isinstance(message, AIMessage) else ""
-    return (len(_text(message.content)) + len(calls)) // 3 + 4
+    text = _text(message.content) + calls
+    # Prose is about 3.5 characters per token. Digits and line breaks are close to one token each: `seq 1 2500`
+    # (11 K characters) was 10 K tokens on the real model, and a count by length alone made compaction miss it.
+    dense = sum(1 for c in text if c.isdigit() or c == "\n")
+    return (len(text) - dense) // 3 + (dense * 9) // 10 + 4
 
 
 def estimate(messages: list[AnyMessage]) -> int:
@@ -71,7 +76,9 @@ def split(messages: list[AnyMessage], keep_tokens: int) -> int | None:
             fitting = i
     start = fitting if fitting is not None else starts[-1]
     replaced = messages[:start]
-    return start if any(not m.additional_kwargs.get(SUMMARY) for m in replaced) else None
+    if sum(_size(m) for m in replaced) < WORTH or all(m.additional_kwargs.get(SUMMARY) for m in replaced):
+        return None
+    return start
 
 
 def _record(messages: list[AnyMessage], result_chars: int | None) -> str:
