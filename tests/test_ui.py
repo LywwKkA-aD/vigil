@@ -243,3 +243,9 @@ def test_a_format_cut_is_shown_with_the_text_that_was_removed_from_the_answer():
     out, _ = render([{"type": "check", "kind": "format", "demand": "block", "removed": ["Run it."]}])
     assert "only one code block" in out
 
+
+def test_problems_with_the_deliverable_files_are_listed():
+    out, _ = render([{"type": "check", "kind": "deliverables",
+                      "unmet": ["`report.json` does not exist", "/a.yaml does not parse as YAML (line 2)"]}])
+    assert "check: 2 problems with the requested or written files — sent back to the model" in out
+    assert "· `report.json` does not exist" in out and "· /a.yaml does not parse" in out

@@ -344,6 +344,12 @@ class Renderer:
                     self._print(Text("  · " + line, style=self.look.dim))
                 if len(lines) > 3:
                     self._print(Text("  · …", style=self.look.dim))
+        elif event.get("kind") == "deliverables":
+            count = len(unmet or [])
+            self._print(Text(f"◇ check: {count} problem{'' if count == 1 else 's'} with the requested or written files — "
+                             "sent back to the model", style=self.look.dim))
+            for item in unmet or []:
+                self._print(Text("  · " + sanitize(str(item)), style=self.look.dim))
         elif unmet is None:
             self._print(Text("◇ check: the checker gave no readable verdict", style=self.look.dim))
         elif not unmet:
