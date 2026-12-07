@@ -327,3 +327,15 @@ async def test_continue_before_run_continues_the_last_session_or_is_refused(mock
     await vigil(tmp_path, "run", "--task", str(task), url=srv.url)
     code, _, err = await vigil(tmp_path, *option, "run", "--task", str(task), url=srv.url)
     assert code == 2 and len(srv.requests) == 1 and "terminal interface" in err      # not a new session in silence
+
+
+@pytest.mark.parametrize("kind", ["directory", "dangling link"])
+async def test_a_default_settings_file_that_cannot_be_read_is_not_ignored_in_silence(tmp_path, kind):
+    settings = tmp_path / "cfg" / "vigil" / "config.toml"
+    settings.parent.mkdir(parents=True)
+    if kind == "directory":
+        settings.mkdir()
+    else:
+        settings.symlink_to(tmp_path / "moved.toml")
+    code, _, err = await vigil(tmp_path, "skills")
+    assert code == 2 and str(settings) in err and "Traceback" not in err

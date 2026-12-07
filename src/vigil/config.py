@@ -178,9 +178,10 @@ def _url_problem(url: str) -> str | None:
 
 
 def default_config_path() -> Path | None:
-    """`$XDG_CONFIG_HOME/vigil/config.toml` (or under ~/.config) if it exists."""
+    """`$XDG_CONFIG_HOME/vigil/config.toml` (or under ~/.config) if it exists. A directory or a dangling link there is
+    returned too, so that reading it fails with a message instead of the defaults being used in silence."""
     path = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "vigil" / "config.toml"
-    return path if path.is_file() else None
+    return path if path.exists() or path.is_symlink() else None
 
 
 def parse_overrides(pairs: list[str]) -> dict:
