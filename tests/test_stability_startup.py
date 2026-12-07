@@ -12,9 +12,6 @@ import pytest
 
 from tests.conftest import DOWN
 from vigil.config import Config
-from vigil.sandbox import sandbox_available
-
-needs_sandbox = pytest.mark.skipif(not sandbox_available(), reason="bwrap is not installed")
 
 
 def _env(tmp_path, **extra):

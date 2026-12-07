@@ -138,7 +138,8 @@ class Config:
         return cfg
 
 
-_KINDS = {bool: "true or false", int: "a whole number", float: "a number", str: "text in quotes", Path: "a path in quotes, not empty"}
+_KINDS = {bool: "true or false", int: "a whole number", float: "a number", str: "text in quotes",
+          Path: "a path in quotes, not empty"}
 
 
 def _typed(key: str, value):
