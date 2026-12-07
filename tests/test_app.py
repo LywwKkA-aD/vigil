@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import re
 import sys
 
 import pytest
@@ -10,6 +11,21 @@ from vigil.sandbox import sandbox_available
 
 pytestmark = pytest.mark.skipif(not sandbox_available(), reason="bwrap is not installed")
 BIG = {"prompt_tokens": 12000, "completion_tokens": 345}
+INPUT_LINE = re.compile(r"─ \S+ · \S+ ──$", re.M)     # the rule above the input line: only there while it waits for keys
+
+
+async def input_line(term, timeout=60.0):
+    """Wait until the input line is back, drawn whole with its status bar. Keys typed before that, while an answer
+    still ends, are dropped by design, so a test types only after it."""
+    deadline = asyncio.get_running_loop().time() + timeout
+    while True:
+        text = term.text()
+        lines = [line for line in text.splitlines() if line.strip()]
+        if INPUT_LINE.search(text) and lines and "ctx " in lines[-1]:
+            return
+        if asyncio.get_running_loop().time() > deadline:
+            raise AssertionError(f"the input line did not come back:\n{text}")
+        await asyncio.sleep(0.05)
 
 
 def call(name, **args):
@@ -71,6 +87,7 @@ async def test_a_whole_exchange_in_a_real_terminal(mock_server, tmp_path, launch
     assert len(srv.requests) == 3 and srv.requests[2]["reasoning_effort"] == "xhigh"
     term.send("\x1b")
     await term.wait_for("cancelled")
+    await input_line(term)
 
     term.send("/undo\r")
     await term.wait_for("removed")
@@ -84,6 +101,7 @@ async def test_continue_shows_where_the_session_stands(mock_server, tmp_path, la
     await term.wait_for("0K/131K")
     term.send("remember this request\r")
     await term.wait_for("first answer")
+    await input_line(term)
     term.send("\x04")
     assert await term.wait_exit() == 0
     term = launch(srv.url, "-c")
@@ -98,6 +116,7 @@ async def test_model_server_down_is_reported_and_the_prompt_comes_back(tmp_path,
     await term.wait_for("0K/131K")
     term.send("hello\r")
     await term.wait_for("model server is not reachable at http://127.0.0.1:9/v1")
+    await input_line(term)
     term.send("/help\r")
     await term.wait_for("/effort off|high|xhigh")
     term.send("/quit\r")
@@ -217,6 +236,7 @@ async def test_a_workspace_instruction_file_is_used_only_after_trust(mock_server
     assert "this workspace has AGENTS.md (0.1 KB); it is not loaded as instructions" in screen
     term.send("hello\r")
     await term.wait_for("first")
+    await input_line(term)
     assert "make check" not in srv.requests[0]["messages"][0]["content"]
 
     term.send("/trust\r")
@@ -226,6 +246,7 @@ async def test_a_workspace_instruction_file_is_used_only_after_trust(mock_server
     await term.wait_for("loaded from the next session")
     term.send("hello again\r")
     await term.wait_for("second")
+    await input_line(term)
     assert srv.requests[1]["messages"][0] == srv.requests[0]["messages"][0]       # this session's prompt is fixed
 
     term.send("/new\r")
@@ -271,11 +292,13 @@ async def test_skills_in_the_terminal_list_pin_and_trust(mock_server, tmp_path, 
     await term.wait_for("attached to your next request")
     term.send("restart it\r")
     await term.wait_for("answer-one")
+    await input_line(term)
     assert "skill attached: my-runbook" in term.text()
     assert [m["role"] for m in srv.requests[0]["messages"]] == ["system", "user", "user"]
     assert "1. Look first." in srv.requests[0]["messages"][2]["content"]
     term.send("and again\r")
     await term.wait_for("answer-two")
+    await input_line(term)
     assert [m["role"] for m in srv.requests[1]["messages"]][-1] == "user" and len(srv.requests[1]["messages"]) == 5
 
     term.send("/trust\r")
@@ -287,6 +310,7 @@ async def test_skills_in_the_terminal_list_pin_and_trust(mock_server, tmp_path, 
     await term.wait_for("team-deploy (workspace)")
     term.send("hello\r")
     await term.wait_for("answer-three")
+    await input_line(term)
     assert "- team-deploy: Deploy our way." in srv.requests[2]["messages"][0]["content"]
     term.send("/untrust\r")
     await term.wait_for("no longer trusted")
