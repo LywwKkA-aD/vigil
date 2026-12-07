@@ -3,12 +3,10 @@ test failed before its fix. Tests wait for a condition with a generous bound, ne
 import asyncio
 import contextlib
 import io
-import json
 import os
 import signal
 import sys
 import termios
-from pathlib import Path
 
 import pytest
 
@@ -24,22 +22,6 @@ from vigil.ui.app import App
 from vigil.ui.render import Renderer
 
 pytestmark = pytest.mark.skipif(not sandbox_available(), reason="bwrap is not installed")
-
-
-def children(pid):
-    out = []
-    for p in Path("/proc").iterdir():
-        if p.name.isdigit():
-            try:
-                if Path(p, "stat").read_text().split(")")[1].split()[1] == str(pid):
-                    out.append(int(p.name))
-            except OSError:
-                pass
-    return out
-
-
-def logs(tmp_path):
-    return [json.loads(l) for f in (tmp_path / "state" / "sessions").glob("*.jsonl") for l in f.read_text().splitlines()]
 
 
 # ---- Ctrl-Z: raw mode makes it a key; it must still stop vigil as a job of the shell, and fg must bring it back
@@ -144,11 +126,14 @@ async def test_ctrl_z_at_an_approval_question_and_fg_asks_it_once_more(mock_serv
             if "y = yes" in term.text().split("STOPPED-148")[-1]:
                 break
             await asyncio.sleep(0.05)
-        term.send("\x1b[A")                            # a key that changes nothing: the screen is drawn after fg
-        await asyncio.sleep(0.5)
+        term.send("y")                                  # typed after fg: the question takes it, and was drawn once
+        for _ in range(400):
+            if "model: y" in term.text().split("STOPPED-148")[-1]:
+                break
+            await asyncio.sleep(0.05)
         after_fg = term.text().split("STOPPED-148")[-1]
         assert after_fg.count("y = yes") == 1, term.text()
-        term.send("y\r")
+        term.send("\r")
         await term.wait_for("written", timeout=30)
         assert (tmp_path / "ws" / "host.txt").exists()
     finally:
