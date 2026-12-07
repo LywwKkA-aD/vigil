@@ -105,14 +105,15 @@ def _home_guard(workspace: Path) -> list[str]:
     return args
 
 
-def kept_read_only(workspace: Path, state_dir: Path | None = None) -> list[Path]:
+def kept_read_only(workspace: Path, state_dir: Path | None = None, tools: tuple[Path, ...] = ()) -> list[Path]:
     """What no command or file tool may change although it lies in the workspace: vigil's own instructions, skills and
-    trust records (its config folder and state folder), and, when the workspace holds the home folder, what the home's
+    trust records (its config folder and state folder), the tool directories (programs the engineer also runs outside
+    the sandbox), and, when the workspace holds the home folder, what the home's
     dot-files and dot-folders lead to when they are links (dot-files kept in ~/dotfiles, as stow does)."""
     workspace = Path(workspace).resolve()
     config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "vigil"
     default_state = Path(os.environ.get("VIGIL_STATE_DIR") or Path.home() / ".local/state/vigil")
-    candidates = [config, default_state, *([state_dir] if state_dir else [])]
+    candidates = [config, default_state, *([state_dir] if state_dir else []), *tools]
     home = home_inside(workspace)
     if home is not None:
         try:
@@ -128,9 +129,9 @@ def kept_read_only(workspace: Path, state_dir: Path | None = None) -> list[Path]
     return kept
 
 
-def _protections(workspace: Path, state_dir: Path | None = None) -> list[str]:
+def _protections(workspace: Path, state_dir: Path | None = None, tools: tuple[Path, ...] = ()) -> list[str]:
     args: list[str] = _home_guard(workspace)
-    for path in kept_read_only(workspace, state_dir):             # before the .env hiding below, which must stay on top
+    for path in kept_read_only(workspace, state_dir, tools):             # before the .env hiding below, which must stay on top
         args += ["--ro-bind", str(path), str(path)]
     covered: set[str] = set()
     for root, dirs, files in os.walk(workspace):
@@ -192,7 +193,7 @@ def sandbox_argv(workspace: Path, command: str, *, memory_mb: int = 0, processes
         "--tmpfs", "/run", "--tmpfs", "/home", "--tmpfs", "/root",
         *[arg for folder in tools for arg in ("--ro-bind", str(folder), str(folder))],      # also after the tmpfs mounts
         "--bind", ws, ws, "--chdir", ws,              # after the tmpfs mounts: a workspace under /home or /tmp stays visible
-        *_protections(workspace, state_dir),
+        *_protections(workspace, state_dir, tools),
         "--clearenv", "--setenv", "PATH", path, "--setenv", "HOME", ws, "--setenv", "LANG", "C.UTF-8",
         "--", SHELL, "-c", _WRAPPER, SHELL, command]
 
