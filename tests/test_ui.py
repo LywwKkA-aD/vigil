@@ -217,3 +217,16 @@ def test_a_compaction_is_one_line_and_the_status_shows_the_smaller_context():
 @pytest.mark.parametrize("hidden", ["​", "‎", "‏", " ", " ", "⁠", "﻿", "؜"])
 def test_invisible_and_line_separator_characters_are_removed(hidden):
     assert sanitize(f"rm{hidden} -rf") == "rm -rf"
+
+
+def test_the_final_answer_is_not_printed_twice_but_shown_when_a_check_changed_it():
+    shown = [{"type": "text_delta", "text": "The answer is 4.\n"}, {"type": "usage", "prompt_tokens": 10, "completion_tokens": 5}]
+    out, _ = render([*shown, {"type": "answer", "text": "The answer is 4.\n"}, {"type": "done", "reason": "answer"}])
+    assert out.count("The answer is 4.") == 1
+    out, _ = render([*shown, {"type": "answer", "text": '{"answer": 4}'}, {"type": "done", "reason": "answer"}])
+    assert "final answer" in out and out.index('{"answer": 4}') > out.index("The answer is 4.")
+
+
+def test_a_thinking_trim_is_one_line_and_the_status_shows_the_smaller_context():
+    out, renderer = render([{"type": "thinking_trim", "before": 98_500, "after": 60_200, "replies": 12}])
+    assert "thinking of 12 earlier steps dropped: 98K → 60K tokens" in out and renderer.status.context_used == 60_200

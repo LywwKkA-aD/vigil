@@ -33,7 +33,7 @@ async def go(mock_server, tmp_path, script, make_checks, request="write it"):
 
 
 def ran_code(model):
-    return [RanCodeCheck()]
+    return [RanCodeCheck(Config.run_limit)]
 
 
 async def test_code_answer_that_was_never_run_is_sent_back_once(mock_server, tmp_path):
@@ -63,7 +63,7 @@ async def test_plain_answer_and_json_block_are_not_sent_back(mock_server, tmp_pa
 
 
 def requirements(model):
-    return [RequirementCheck(model)]
+    return [RequirementCheck(model, Config.run_limit)]
 
 
 EXTRACT = {"content": 'Requirements:\n["must not import ipaddress", "one function named merge"]'}
@@ -115,3 +115,9 @@ async def test_side_requests_do_not_carry_the_conversation_or_tools(mock_server,
 async def test_ran_code_check_reports_itself_as_an_event(mock_server, tmp_path):
     _, _, events = await go(mock_server, tmp_path, [{"content": CODE_ANSWER}, {"content": CODE_ANSWER}], ran_code)
     assert events == [{"type": "check", "kind": "ran_code", "unmet": ["code was not run after it was written or changed"]}]
+
+
+async def test_requirements_are_not_graded_when_no_call_is_left_to_fix_them(mock_server, tmp_path):
+    msgs, srv, _ = await go(mock_server, tmp_path, [EXTRACT, {"content": "v1"}, ONE_UNMET],
+                            lambda model: [RequirementCheck(model, 1)])
+    assert msgs[-1].content == "v1" and len(srv.requests) == 2          # extraction and the answer; no grading

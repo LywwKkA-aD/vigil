@@ -9,7 +9,7 @@ def test_defaults_match_the_design(tmp_path):
     cfg = Config.load(None, workspace=tmp_path)
     assert cfg.base_url == "http://127.0.0.1:8091/v1"
     assert (cfg.reasoning_effort, cfg.temperature, cfg.top_p, cfg.top_k) == ("high", 0.6, 0.95, 20)
-    assert cfg.context_tokens == 131072 and cfg.run_limit == 40 and cfg.run_timeout == 120
+    assert cfg.context_tokens == 131072 and cfg.run_limit == 150 and cfg.run_timeout == 120
     assert cfg.engine == "strata" and cfg.ask_writes is False
     assert cfg.check_ran_code is True and cfg.check_requirements is False
     assert cfg.workspace == tmp_path
@@ -80,3 +80,10 @@ def test_index_settings_have_defaults_and_the_data_dir_comes_from_the_environmen
 def test_tests_never_use_the_real_data_dir():
     import os
     assert "VIGIL_DATA_DIR" in os.environ and "state-default" not in os.environ["VIGIL_DATA_DIR"]
+
+
+def test_thinking_is_sent_back_by_default_and_can_be_switched_off(tmp_path):
+    assert Config.load(None, workspace=tmp_path).send_thinking == "all"
+    assert Config.load(None, workspace=tmp_path, send_thinking="off").send_thinking == "off"
+    with pytest.raises(ValueError, match="send_thinking"):
+        Config.load(None, workspace=tmp_path, send_thinking="tail")

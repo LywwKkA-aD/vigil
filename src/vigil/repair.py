@@ -34,16 +34,28 @@ def _declared(tools: list[Any]) -> set[str]:
     return names
 
 
-def _calls_in(text: str, names: set[str], *, whole: bool) -> list[dict]:
-    """Calls written as markup at the very end of the text. `whole`: there must be nothing else in the text.
-    Markup that is quoted, or followed by more text, is never a call."""
-    text = (text or "").strip()
+def _trailing(text: str) -> tuple[list[re.Match], int]:
+    """The run of markup blocks that ends the (stripped) text, and where that run starts."""
     blocks, end = [], len(text)
-    for block in reversed(list(_MARKUP.finditer(text))):       # the run of blocks that ends the text
+    for block in reversed(list(_MARKUP.finditer(text))):
         if text[block.end():end].strip():
             break
         blocks.insert(0, block)
         end = block.start()
+    return blocks, end
+
+
+def without_trailing_calls(text: str) -> str:
+    """The text without the markup blocks at its end: what is left of a thinking whose calls were promoted."""
+    text = (text or "").strip()
+    return text[:_trailing(text)[1]].rstrip()
+
+
+def _calls_in(text: str, names: set[str], *, whole: bool) -> list[dict]:
+    """Calls written as markup at the very end of the text. `whole`: there must be nothing else in the text.
+    Markup that is quoted, or followed by more text, is never a call."""
+    text = (text or "").strip()
+    blocks, end = _trailing(text)
     if not blocks or (whole and text[:end].strip()):
         return []
     found = []

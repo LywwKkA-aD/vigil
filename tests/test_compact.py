@@ -106,3 +106,47 @@ def test_a_part_too_small_to_be_worth_a_summary_is_not_replaced():
     ai = AIMessage("", tool_calls=[{"id": "1", "name": "run", "args": {}}])
     history = [HumanMessage("a short request"), ai, ToolMessage("r" * 30_000, tool_call_id="1")]
     assert split(history, keep_tokens=500) is None        # only the request could be replaced: a summary would be longer
+
+
+def test_thinking_that_is_sent_back_counts_in_the_size_and_the_estimate():
+    from vigil.compact import _size, estimate
+    plain = AIMessage("", tool_calls=[{"id": "1", "name": "run", "args": {}}])
+    thought = plain.model_copy(update={"additional_kwargs": {"reasoning_content": "I weigh the options. " * 300}})
+    assert _size(thought) >= _size(plain) + 1500
+    assert _size(thought, thinking=False) == _size(plain)                  # send_thinking = off: it is not sent
+    history = [HumanMessage("go"), thought, ToolMessage("ok", tool_call_id="1")]
+    assert estimate(history) >= 1500 and estimate(history, thinking=False) < 100
+
+
+def thought(text: str, n: int, **kw) -> AIMessage:
+    return AIMessage(text, id=f"ai-{n}", additional_kwargs={"reasoning_content": "t" * 3000},
+                     tool_calls=[{"id": f"c{n}", "name": "ls", "args": {}}],
+                     usage_metadata={"input_tokens": 100 * n, "output_tokens": 50, "total_tokens": 100 * n + 50}, **kw)
+
+
+def test_the_thinking_trim_drops_the_oldest_thinking_first_and_keeps_the_last_two():
+    from vigil.compact import _size, trim_thinking
+    history = [HumanMessage("go", id="h")]
+    for n in range(1, 6):
+        history += [thought("", n), ToolMessage("ok", tool_call_id=f"c{n}", id=f"t{n}")]
+    total = sum(_size(m) for m in history)                          # about 5 x 1000 tokens of thinking
+    update, dropped = trim_thinking(history, target=total - 1500)   # two replies' thinking has to go
+    assert dropped == 2 and {m.id for m in update} == {"ai-1", "ai-2", "ai-3", "ai-4", "ai-5"}
+    by_id = {m.id: m for m in update}
+    assert [bool(by_id[f"ai-{n}"].additional_kwargs.get("reasoning_content")) for n in range(1, 6)] == [False, False, True, True, True]
+    assert all(m.usage_metadata is None for m in update)            # the server's counts describe the old requests
+    assert trim_thinking(history, target=total - 4000) is None      # the last two keep theirs, so this cannot be reached
+
+
+async def test_near_the_context_limit_old_thinking_is_dropped_in_one_batch_without_a_summary(mock_server, tmp_path):
+    big = {"prompt_tokens": 6100, "completion_tokens": 50}                  # above 75 % of 8000
+    step = lambda: {**call("ls", path="/"), "reasoning": "r" * 4500}       # about 1500 tokens of thinking each
+    srv = await mock_server([step(), step(), {**step(), "usage": big}, {"content": "all done"}])
+    async with Session.open(config(tmp_path, srv.url, context_tokens=8000, max_tokens=400, check_ran_code=False)) as s:
+        events = await collect(s.send("go"))
+    trims = [e for e in events if e["type"] == "thinking_trim"]
+    assert len(srv.requests) == 4 and not [e for e in events if e["type"] == "compaction"]
+    assert len(trims) == 1 and trims[0]["replies"] == 1 and trims[0]["after"] <= 4000 < 6000 <= trims[0]["before"]
+    sent = [m.get("reasoning_content") for m in srv.requests[3]["messages"] if m["role"] == "assistant"]
+    assert sent == [None, "r" * 4500, "r" * 4500]
+    assert events[-1] == {"type": "done", "reason": "answer"}

@@ -1,13 +1,20 @@
 """The step budget of a run. The framework stops a run after `run_limit` model calls, and a run stopped that way has
-no answer. So the model is told when three quarters of the steps are used, and the last step is spent on the answer:
-the model is asked to answer from what it has, and if it still asks for a tool, it is asked once more without tools.
-The reminders go into the request only, not into the stored conversation."""
+no answer. Long tasks need many calls, so the notes stay neutral and rare: every 25 calls a checkpoint asks what the
+request still needs (no hurry: a "finish up" note once made the model rewrite a working solution), 5 calls before the
+end the model is told to settle on a tested version, and the last step is spent on the answer: the model is asked to
+answer from what it has, and if it still asks for a tool, it is asked once more without tools.
+The notes go into the request only, not into the stored conversation."""
 from langchain.agents.middleware import AgentMiddleware
 from langchain.agents.middleware.types import ModelResponse
 from langchain_core.messages import AIMessage, HumanMessage
 
-NUDGE = ("[Step budget] {used} of {limit} model calls of this run are used. Finish only what the answer depends on, "
-         "and give the final answer within the next {left} calls.")
+EVERY = 25                 # model calls between two checkpoints
+NEAR_LEFT = 5              # calls left (this one included) when the end is announced
+CHECKPOINT = ("[Step budget] {used} of {limit} model calls used. Say in one line what the request still needs; "
+              "continue with it, or give the final answer if nothing is left.")
+NEAR = (f"[Step budget] {NEAR_LEFT} model calls are left in this run, this one included. Write the final version of what the "
+        "request asks for, run your tests once, then give the final answer. Do not start rewriting anything that "
+        "already passes.")
 LAST = ("[Step budget] This is the last step of this run: you cannot use tools any more. Give the final answer now from "
         "what you have established. Keep exactly the output format the request asked for: if it asked for only JSON, "
         "only code or one word, output only that and nothing else. Only when the request set no format, add one line "
@@ -46,7 +53,11 @@ class StepBudget(AgentMiddleware):
             if not _wants_tools(response):
                 return response
             return _without_calls(await handler(final.override(tools=[])))
-        if self.limit >= 8 and used == int(self.limit * 0.75):
-            note = NUDGE.format(used=used, limit=self.limit, left=self.limit - used)
-            return await handler(request.override(messages=[*request.messages, HumanMessage(note)]))
+        note = None
+        if used == self.limit - NEAR_LEFT:
+            note = NEAR
+        elif used and used % EVERY == 0 and used < self.limit - NEAR_LEFT:
+            note = CHECKPOINT.format(used=used, limit=self.limit)
+        if note:
+            request = request.override(messages=[*request.messages, HumanMessage(note)])
         return await handler(request)

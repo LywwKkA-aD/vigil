@@ -12,7 +12,7 @@ from langchain.agents.middleware import (AgentMiddleware, HumanInTheLoopMiddlewa
 
 from vigil.budget import StepBudget
 from vigil.checks import RanCodeCheck, RequirementCheck
-from vigil.compact import Compaction
+from vigil.compact import Compaction, ThinkingSent
 from vigil.config import Config
 from vigil.frame import Frame, make_frame
 from vigil.hosttool import make_run, make_run_host, scratch
@@ -95,8 +95,10 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
         # likely still working on it, and a second copy would only wait behind the first.
         ModelRetryMiddleware(max_retries=2, on_failure="error",
                              retry_on=lambda exc: isinstance(exc, openai.APIConnectionError) and not silent(exc)),
-        *([RanCodeCheck()] if cfg.check_ran_code else []),
-        *([RequirementCheck(model)] if cfg.check_requirements else []),
+        *([ThinkingSent()] if cfg.send_thinking == "all" else []),     # inside the retry: one report per request sent
+        # checks that may send an answer back: after ModelCallLimitMiddleware, see checks.steps_left
+        *([RanCodeCheck(cfg.run_limit)] if cfg.check_ran_code else []),
+        *([RequirementCheck(model, cfg.run_limit)] if cfg.check_requirements else []),
         *extra_middleware,
     ]
     tools = [make_run(cfg), *([make_run_host(cfg)] if frame.run_host else []), *([make_lookup(cfg)] if frame.lookup else [])]
