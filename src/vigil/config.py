@@ -99,8 +99,19 @@ class Config:
             raise ValueError(f"engine must be 'strata' or 'llamacpp', got {cfg.engine!r}")
         if not 0 < cfg.max_tokens < cfg.context_tokens:
             raise ValueError(f"max_tokens ({cfg.max_tokens}) must be smaller than context_tokens ({cfg.context_tokens})")
-        if cfg.request_timeout <= 0:
-            raise ValueError(f"request_timeout must be positive, got {cfg.request_timeout!r}")
+        for key in ("request_timeout", "run_timeout", "run_limit"):
+            if getattr(cfg, key) <= 0:
+                raise ValueError(f"{key} must be positive, got {getattr(cfg, key)!r}")
+        for key in ("sandbox_memory_mb", "sandbox_processes"):
+            if getattr(cfg, key) < 0:
+                raise ValueError(f"{key} must be 0 (no limit) or more, got {getattr(cfg, key)!r}")
+        for key in ("remote_chat_port", "remote_embed_port"):
+            if not 0 <= getattr(cfg, key) <= 65535:
+                raise ValueError(f"{key} must be between 0 (the port of the URL) and 65535, got {getattr(cfg, key)!r}")
+        if not cfg.temperature >= 0:
+            raise ValueError(f"temperature must be 0 or more, got {cfg.temperature!r}")
+        if not 0 < cfg.top_p <= 1:
+            raise ValueError(f"top_p must be more than 0 and at most 1, got {cfg.top_p!r}")
         if not 0.3 <= cfg.compact_at <= 0.95:
             raise ValueError(f"compact_at must be between 0.3 and 0.95, got {cfg.compact_at!r}")
         if cfg.theme not in THEMES:

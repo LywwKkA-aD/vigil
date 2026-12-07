@@ -186,3 +186,22 @@ def test_a_malformed_embed_url_is_refused_and_an_empty_one_is_kept(tmp_path, val
     with pytest.raises(ValueError, match="embed_url"):
         Config.load(None, workspace=tmp_path, embed_url=value)
     assert Config.load(None, workspace=tmp_path, embed_url="").embed_url == ""
+
+
+@pytest.mark.parametrize("setting", ["run_timeout=0", "sandbox_memory_mb=-1"])
+async def test_a_setting_out_of_its_range_is_refused_at_start(tmp_path, task, setting):
+    code, _, err = await vigil(tmp_path, "run", "--task", str(task), "--set", setting)
+    assert code == 2 and setting.partition("=")[0] in err
+
+
+@pytest.mark.parametrize("setting", [{"run_timeout": -5}, {"run_limit": 0}, {"sandbox_processes": -1}, {"remote_chat_port": 70000},
+                                     {"remote_embed_port": -1}, {"temperature": -0.1}, {"temperature": float("nan")},
+                                     {"top_p": 0.0}, {"top_p": 1.5}])
+def test_every_number_with_a_range_is_checked(tmp_path, setting):
+    with pytest.raises(ValueError, match=next(iter(setting))):
+        Config.load(None, workspace=tmp_path, **setting)
+
+
+def test_the_zero_values_that_mean_no_limit_or_same_port_are_accepted(tmp_path):
+    cfg = Config.load(None, workspace=tmp_path, sandbox_memory_mb=0, sandbox_processes=0, remote_chat_port=0, temperature=0)
+    assert cfg.sandbox_memory_mb == 0 and cfg.temperature == 0
