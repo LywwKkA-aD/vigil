@@ -442,7 +442,8 @@ async def test_ctrl_c_while_connecting_to_the_remote_machine_ends_the_program(tm
     fake.mkdir()
     (fake / "ssh").write_text(f"#!/bin/sh\nexec {marker}\n")          # a host that never answers
     (fake / "ssh").chmod(0o755)
-    term = launch(DOWN, "--set", "remote=gpubox", env=environment(tmp_path, PATH=f"{fake}:{os.environ['PATH']}"))
+    term = launch(DOWN, "--set", "remote=gpubox", env=environment(tmp_path, PATH=f"{fake}:{os.environ['PATH']}"),
+                  controlling=False)                  # Ctrl-C is a key here, never SIGINT
     try:
         await term.wait_for("connecting to gpubox", timeout=30)
         term.send("\x03")

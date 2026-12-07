@@ -136,19 +136,37 @@ class App:
         except (termios.error, OSError, ValueError):
             pass
 
-    def _keep_typed_keys(self) -> None:
-        """Keys typed while vigil was busy with the terminal in its normal mode (starting, a command) wait for the
-        input line. That mode turns Enter into Ctrl-J, which the input line takes as a new line: give them back
-        as Enter."""
+    def _read_typed_keys(self) -> list[KeyPress]:
         presses: list[KeyPress] = []
-        with self._input.raw_mode():
-            for _ in range(256):                    # a bound: at most 256 reads of 1 KB
-                more = self._input.read_keys()
-                if not more:
-                    break
-                presses += more
-            presses += self._input.flush_keys()
-        store_typeahead(self._input, [KeyPress(Keys.ControlM, "\r") if p.key == Keys.ControlJ else p for p in presses])
+        for _ in range(256):                        # a bound: at most 256 reads of 1 KB
+            more = self._input.read_keys()
+            if not more:
+                break
+            presses += more
+        return presses + self._input.flush_keys()
+
+    @contextmanager
+    def _starting(self, leave: Callable[[], None]):
+        """While the program starts, Ctrl-C (or SIGINT) leaves, and other keys wait for the first prompt. Keys
+        typed before the terminal was put in raw mode had their Enter turned into Ctrl-J, which the input line takes
+        as a new line: give it back as Enter."""
+        kept: list[KeyPress] = []
+
+        def take(presses: list[KeyPress]) -> None:
+            for press in presses:
+                if press.key == Keys.ControlC:
+                    leave()
+                else:
+                    kept.append(KeyPress(Keys.ControlM, "\r") if press.key == Keys.ControlJ else press)
+
+        before, self._stop = self._stop, leave
+        try:
+            with self._input.attach(lambda: take(self._read_typed_keys())):
+                yield
+            take(self._read_typed_keys())
+        finally:
+            self._stop = before
+            store_typeahead(self._input, kept)
 
     async def _question_line(self, message) -> str:
         """Ask the engineer a question. Only keys typed after it is shown can answer it."""
@@ -429,18 +447,23 @@ class App:
             self._say("this workspace is not under git: the model can change files here and nothing can bring them back", "warn")
         if not sandbox_available():
             self._say("bwrap is not installed, so the run tool cannot work; install the bubblewrap package", "err")
+        # Raw mode for the whole session, not only while a prompt is open: Enter typed while vigil is busy stays
+        # Enter, Ctrl-C is a key that a reader or the next prompt handles, and typed keys are not echoed into the
+        # output.
+        with self._input.raw_mode():
+            return await self._session(prompt, history, me)
+
+    async def _session(self, prompt: PromptSession, history: _History, me: asyncio.Task) -> int:
         try:
-            if self.tunnel.wanted:
-                self._say(f"connecting to {self.cfg.remote}…")
-            self._stop = me.cancel                  # Ctrl-C before the first prompt leaves
-            await self.tunnel.start()
-            await self._open(*self._first)
-            self._stop = None
+            with self._starting(me.cancel):
+                if self.tunnel.wanted:
+                    self._say(f"connecting to {self.cfg.remote}…")
+                await self.tunnel.start()
+                await self._open(*self._first)
             await self._waiting()
             interrupted = 0.0
             while True:
                 try:
-                    self._keep_typed_keys()
                     line = _valid(await prompt.prompt_async(handle_sigint=False)).strip()
                 except KeyboardInterrupt:
                     if time.monotonic() - interrupted < 3:
