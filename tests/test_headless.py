@@ -69,7 +69,7 @@ async def test_cli_run_exits_with_2_and_a_plain_message_when_the_model_is_unreac
     code = await cli("run", "--task", str(task), "--workspace", str(tmp_path), "--set", "base_url=http://127.0.0.1:9/v1")
     captured = capsys.readouterr()
     assert code == 2 and captured.out == ""
-    assert captured.err.strip() == "vigil: model server is not reachable at http://127.0.0.1:9/v1; start it with /model start"
+    assert captured.err.strip() == "vigil: model server is not reachable at http://127.0.0.1:9/v1; check that it is running"
 
 
 async def test_cli_refuses_an_unknown_setting(tmp_path, capsys):
@@ -80,3 +80,18 @@ async def test_cli_refuses_an_unknown_setting(tmp_path, capsys):
 def test_module_entry_point_shows_help():
     done = subprocess.run([sys.executable, "-m", "vigil", "--help"], capture_output=True, text=True, timeout=60)
     assert done.returncode == 0 and "run" in done.stdout and "doctor" in done.stdout
+
+
+async def test_cli_run_exits_with_1_when_the_run_was_stopped_and_still_prints_what_there_is(mock_server, tmp_path, capsys):
+    srv = await mock_server([{"content": "The first half of", "finish_reason": "length"}])
+    out = tmp_path / "out.json"
+    code = await cli("run", "--task", "-", "--workspace", str(tmp_path), "--json", str(out), "--set", f"base_url={srv.url}", stdin="explain")
+    captured = capsys.readouterr()
+    assert code == 1 and captured.out.strip() == "The first half of" and "max_tokens" in captured.err
+    assert "max_tokens" in json.loads(out.read_text())["error"]
+
+
+async def test_run_task_does_not_report_the_step_limit_message_as_the_answer(mock_server, tmp_path):
+    srv = await mock_server([call("run", command="echo 1"), call("run", command="echo 2")])
+    result = await run_task(Config.load(None, workspace=tmp_path, base_url=srv.url, run_limit=1), "loop")
+    assert result["answer"] == "" and "limit" in result["error"].lower() and not result["unreachable"]

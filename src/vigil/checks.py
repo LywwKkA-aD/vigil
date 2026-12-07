@@ -35,7 +35,8 @@ def _notes(run: list, kind: str) -> int:
 
 
 def _is_final(msg: Any) -> bool:
-    return isinstance(msg, AIMessage) and not msg.tool_calls and not msg.invalid_tool_calls and not msg.additional_kwargs.get("vigil_notice")
+    return (isinstance(msg, AIMessage) and not msg.tool_calls and not msg.invalid_tool_calls
+            and not msg.additional_kwargs.get("vigil_notice") and not msg.additional_kwargs.get("vigil_cut_off"))
 
 
 def _text(msg: Any) -> str:

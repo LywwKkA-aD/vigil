@@ -21,6 +21,10 @@ NOTICE = ("Stopped: the model sent a broken tool call {n} times in a row and not
           "Send the request again or rephrase it.")
 
 
+CUT_OFF = ("The reply was cut off: it reached the max_tokens limit before it was complete. Ask for a shorter answer, "
+           "lower the thinking level with /effort, or raise max_tokens in the settings.")
+
+
 def _declared(tools: list[Any]) -> set[str]:
     names = set()
     for t in tools or []:
@@ -84,6 +88,9 @@ class ToolCallRepair(AgentMiddleware):
     async def aafter_model(self, state, runtime):
         messages = state["messages"]
         last = messages[-1]
+        if isinstance(last, AIMessage) and last.additional_kwargs.get("vigil_cut_off"):
+            runtime.stream_writer({"type": "notice", "text": CUT_OFF})
+            return None
         if not _is_broken(last):
             return None
         results = [ToolMessage(tool_call_id=c["id"], name=c.get("name") or "unknown", status="error",

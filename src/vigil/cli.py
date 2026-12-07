@@ -64,8 +64,9 @@ def _run(cfg: Config, args, stdin: str | None) -> int:
     result = asyncio.run(run_task(cfg, text))
     if args.json:
         Path(args.json).write_text(json.dumps(result, ensure_ascii=False, indent=1))
+    if result["answer"]:
+        print(result["answer"])
     if result["error"]:
         print(f"vigil: {result['error']}", file=sys.stderr)
         return 2 if result["unreachable"] else 1
-    print(result["answer"])
     return 0

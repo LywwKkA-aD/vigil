@@ -139,6 +139,9 @@ class Renderer:
                 self._print(Text(f"◇ {len(event['items'])} requirements noted", style="dim"))
         elif kind == "check":
             self._check(event)
+        elif kind == "notice":
+            self._settle()
+            self._print(Text("■ " + sanitize(event["text"]), style="yellow"))
         elif kind == "error":
             self._settle()
             self._print(Text("✘ " + sanitize(event["text"]), style="red"))

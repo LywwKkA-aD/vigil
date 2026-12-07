@@ -24,7 +24,7 @@ async def test_endpoint_down_fails_that_check_and_the_others_still_report(tmp_pa
     cfg = Config.load(None, workspace=tmp_path, state_dir=tmp_path / "state", base_url="http://127.0.0.1:9/v1")
     checks = by_name(await run_checks(cfg))
     assert not checks["model endpoint"].ok
-    assert checks["model endpoint"].detail == "model server is not reachable at http://127.0.0.1:9/v1; start it with /model start"
+    assert checks["model endpoint"].detail == "model server is not reachable at http://127.0.0.1:9/v1; check that it is running"
     assert checks["python"].ok and checks["bwrap"].ok and checks["state directory"].ok and len(checks) == 10
 
 

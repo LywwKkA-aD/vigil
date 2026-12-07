@@ -2,7 +2,8 @@
 
 Event types: thinking_delta, text_delta {text}; tool_call {id, name, args[, error]}; tool_result {id, name, text, ok};
 approval_request {id, name, args}; requirements {items}; check {kind, unmet}; usage {prompt_tokens,
-completion_tokens, tok_per_s, first_token_s}; error {text}; done {reason: answer | approval | error | cancelled}.
+completion_tokens, tok_per_s, first_token_s}; notice {text} (the run stopped short of an answer); error {text};
+done {reason: answer | stopped | approval | error | cancelled}.
 """
 import time
 from typing import Any, AsyncIterator
@@ -10,7 +11,7 @@ from typing import Any, AsyncIterator
 import openai
 from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 
-UNREACHABLE = "model server is not reachable at {url}; start it with /model start"
+UNREACHABLE = "model server is not reachable at {url}; check that it is running"
 
 
 def _text(content: Any) -> str:
@@ -39,6 +40,7 @@ async def stream_events(agent, input: Any, config: dict, *, base_url: str = "") 
     call_started = time.monotonic()        # when the current model call was sent
     first_token: float | None = None       # when its first piece arrived
     text_streamed = False
+    stopped = False                        # the run ended on a notice (cut off, step limit, broken calls), not an answer
     try:
         async for mode, payload in agent.astream(input, config, stream_mode=["messages", "updates", "custom"]):
             if mode == "messages":
@@ -56,6 +58,7 @@ async def stream_events(agent, input: Any, config: dict, *, base_url: str = "") 
                     yield {"type": "text_delta", "text": text}
             elif mode == "custom":
                 if isinstance(payload, dict) and isinstance(payload.get("type"), str):
+                    stopped = stopped or payload["type"] == "notice"
                     yield payload
             else:
                 for node, update in payload.items():
@@ -68,7 +71,12 @@ async def stream_events(agent, input: Any, config: dict, *, base_url: str = "") 
                     for msg in messages if isinstance(messages, list) else []:
                         if isinstance(msg, AIMessage):
                             now = time.monotonic()
-                            if _text(msg.content) and not text_streamed:      # a message a middleware wrote, not the model
+                            if node != "model":                               # a stop message a middleware wrote
+                                if _text(msg.content):
+                                    stopped = True
+                                    yield {"type": "notice", "text": _text(msg.content)}
+                                continue
+                            if _text(msg.content) and not text_streamed:
                                 yield {"type": "text_delta", "text": _text(msg.content)}
                             if node == "model":
                                 used = msg.usage_metadata or {}
@@ -89,7 +97,7 @@ async def stream_events(agent, input: Any, config: dict, *, base_url: str = "") 
     except Exception as exc:       # noqa: BLE001 - every failure of a run becomes one plain event
         reason = "error"
         yield {"type": "error", "text": error_text(exc, base_url)}
-    yield {"type": "done", "reason": reason}
+    yield {"type": "done", "reason": "stopped" if stopped and reason == "answer" else reason}
 
 
 def approval_event(pending) -> dict:

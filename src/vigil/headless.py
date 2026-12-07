@@ -1,8 +1,6 @@
 """Run one request to its end without a terminal: for scripts, measurements and CI."""
 import time
 
-from langchain_core.messages import AIMessage
-
 from vigil.config import Config
 from vigil.events import UNREACHABLE
 from vigil.session import Session
@@ -26,7 +24,8 @@ def coalesce(events: list[dict]) -> list[dict]:
 
 
 async def run_task(cfg: Config, text: str) -> dict:
-    """Returns {answer, error, events, model_calls, tool_calls, wall_s, usage, session, unreachable}."""
+    """Returns {answer, error, events, model_calls, tool_calls, wall_s, usage, session, unreachable}.
+    `error` is set when the run failed or stopped short of an answer (cut off, step limit, broken tool calls)."""
     started = time.monotonic()
     events: list[dict] = []
     async with Session.open(cfg) as session:
@@ -38,15 +37,17 @@ async def run_task(cfg: Config, text: str) -> dict:
             if not waiting or round_events[-1].get("reason") != "approval":
                 break
             stream = session.resume({e["id"]: {"type": "reject", "message": NO_TERMINAL} for e in waiting})
-        messages = await session.messages()
         session_id = session.id
     errors = [e["text"] for e in events if e["type"] == "error"]
-    last = messages[-1] if messages else None
-    answer = last.content if isinstance(last, AIMessage) and isinstance(last.content, str) and not errors else ""
+    notices = [e["text"] for e in events if e["type"] == "notice"]
+    joined = coalesce(events)
+    # The answer is the model's text after its last tool step; stop messages and errors are not answers.
+    last_step = max((i for i, e in enumerate(joined) if e["type"] in ("tool_call", "tool_result")), default=-1)
+    texts = [e["text"] for e in joined[last_step + 1:] if e["type"] == "text"]
     usage = [e for e in events if e["type"] == "usage"]
     return {
-        "answer": answer,
-        "error": errors[-1] if errors else None,
+        "answer": "" if errors else "".join(texts),
+        "error": (errors or notices or [None])[-1],
         "unreachable": bool(errors) and errors[-1] == UNREACHABLE.format(url=cfg.base_url),
         "session": session_id,
         "model_calls": len(usage),
@@ -54,5 +55,5 @@ async def run_task(cfg: Config, text: str) -> dict:
         "wall_s": round(time.monotonic() - started, 2),
         "usage": {"prompt_tokens": max((u["prompt_tokens"] or 0 for u in usage), default=0),
                   "completion_tokens": sum(u["completion_tokens"] or 0 for u in usage)},
-        "events": coalesce(events),
+        "events": joined,
     }

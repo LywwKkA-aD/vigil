@@ -93,7 +93,7 @@ def test_thinking_text_is_shown_when_switched_on():
 
 
 def test_error_and_cancel_are_reported_plainly():
-    out, _ = render([{"type": "error", "text": "model server is not reachable at http://127.0.0.1:8091/v1; start it with /model start"},
+    out, _ = render([{"type": "error", "text": "model server is not reachable at http://127.0.0.1:8091/v1; check that it is running"},
                      {"type": "done", "reason": "error"}])
     assert "✘ model server is not reachable" in out
     out, _ = render([{"type": "text_delta", "text": "half an ans"}, {"type": "done", "reason": "cancelled"}])
@@ -174,3 +174,10 @@ def test_a_long_command_is_shortened_so_the_mark_stays_on_the_same_line():
                      {"type": "done", "reason": "answer"}])
     line = next(l for l in out.splitlines() if l.startswith("● run python3 merge.py"))
     assert "…" in line and "✔" in line and len(line) <= 100
+
+
+def test_a_notice_is_shown_as_a_stop_not_as_part_of_the_answer():
+    out, _ = render([{"type": "text_delta", "text": "The first half of"},
+                     {"type": "notice", "text": "The reply was cut off: it reached the max_tokens limit."},
+                     {"type": "done", "reason": "stopped"}])
+    assert "The first half of" in out and "■ The reply was cut off" in out

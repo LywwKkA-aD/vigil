@@ -151,7 +151,7 @@ async def test_model_server_down_gives_one_plain_error_and_retry_continues(tmp_p
     await probe.stop()
     async with Session.open(config(tmp_path, url)) as s:
         events = await collect(s.send("hello"))
-        assert events == [{"type": "error", "text": f"model server is not reachable at {url}; start it with /model start"},
+        assert events == [{"type": "error", "text": f"model server is not reachable at {url}; check that it is running"},
                           {"type": "done", "reason": "error"}]
         srv = MockServer([{"content": "back again"}], port=port)
         await srv.start()
@@ -296,3 +296,28 @@ async def test_cancel_kills_an_approved_host_command_and_closing_does_not_wait_f
     assert time.monotonic() - began < 3
     await asyncio.sleep(4.2 - (time.monotonic() - began))
     assert not (cfg.workspace / "late").exists()
+
+
+async def test_answer_cut_off_by_max_tokens_is_reported_not_passed_off_as_complete(mock_server, tmp_path):
+    srv = await mock_server([{"content": "The first half of", "reasoning": "long thinking", "finish_reason": "length"}])
+    async with Session.open(config(tmp_path, srv.url)) as s:
+        events = await collect(s.send("explain"))
+    assert kinds(events) == ["usage", "notice", "done"] and events[-1]["reason"] == "stopped"
+    assert "max_tokens" in events[-2]["text"] and len(srv.requests) == 1
+
+
+async def test_reaching_the_step_limit_is_a_notice_not_an_answer(mock_server, tmp_path):
+    srv = await mock_server([call("run", command="echo 1"), call("run", command="echo 2"), call("run", command="echo 3")])
+    async with Session.open(config(tmp_path, srv.url, run_limit=2)) as s:
+        events = await collect(s.send("loop"))
+    assert events[-1] == {"type": "done", "reason": "stopped"}
+    assert "limit" in next(e for e in events if e["type"] == "notice")["text"].lower()
+    assert not [e for e in events if e["type"] == "text_delta"]
+
+
+async def test_repeated_broken_tool_calls_end_in_a_notice(mock_server, tmp_path):
+    broken = {"tool_calls": [{"id": "b", "name": "run", "arguments": '{"command": "ec'}]}
+    srv = await mock_server([broken, broken, broken])
+    async with Session.open(config(tmp_path, srv.url)) as s:
+        events = await collect(s.send("go"))
+    assert events[-1]["reason"] == "stopped" and "broken tool call" in [e for e in events if e["type"] == "notice"][-1]["text"]
