@@ -249,3 +249,28 @@ def test_an_edit_keeps_line_endings_and_bytes_that_are_not_utf8_and_matches_text
     assert files.edit("/mixed.txt", "two\nthree", "2\n3").error is None
     assert (tmp_path / "mixed.txt").read_bytes() == b"one\r\n2\n3\n"
     assert "not found" in files.edit("/missing.txt", "a", "b").error
+
+
+async def test_a_log_line_with_a_byte_that_is_not_utf8_is_still_readable_and_found(mock_server, tmp_path):
+    srv = await mock_server([call("read_file", file_path="/auth.log"),
+                             call("grep", id="g", pattern="203.0.113", output_mode="content"), {"content": "ok"}])
+    cfg = config(tmp_path, srv.url)
+    (cfg.workspace / "auth.log").write_bytes(b"sshd[1]: Failed password for invalid user \xff\xfeadm from 203.0.113.5\n"
+                                             b"sshd[1]: Failed password for root from 203.0.113.6\n")
+    async with Session.open(cfg) as s:
+        [e async for e in s.send("which addresses failed?")]
+    read, grep = srv.requests[1]["messages"][-1]["content"], srv.requests[2]["messages"][-1]["content"]
+    assert "203.0.113.5" in read and "203.0.113.6" in read, read
+    assert "203.0.113.5" in grep, grep
+
+
+def test_grep_finds_lines_and_files_whose_bytes_are_not_utf8(tmp_path):
+    from vigil.files import WorkspaceFiles
+    (tmp_path / "logs").mkdir()
+    (tmp_path / "logs" / b"web-\xe9t\xe9.log".decode("utf-8", "surrogateescape")).write_bytes(b"GET /\xff\xfe 198.51.100.7\n")
+    (tmp_path / "logs" / "plain.log").write_text("no match here\nfrom 198.51.100.8\n")
+    found = WorkspaceFiles(tmp_path).grep("198.51.100", "/logs")
+    assert found.error is None
+    shown = sorted((m["path"], m["line"], m["text"]) for m in found.matches)
+    assert shown == [("/logs/plain.log", 2, "from 198.51.100.8"), ("/logs/web-\ufffdt\ufffd.log", 1, "GET /\ufffd\ufffd 198.51.100.7")]
+    assert WorkspaceFiles(tmp_path).grep("198.51.100", "/logs", max_count=1).truncated

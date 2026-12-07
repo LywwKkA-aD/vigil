@@ -1,6 +1,7 @@
 """The file tools' view of a folder: the framework's file system backend with the changes a long, unattended
 session needs. Images, audio, video and PDFs are not loaded: the model reads text only, and their bytes would be
-sent again with every later request. An edit changes only the text it replaces: the other bytes of the file stay as
+sent again with every later request. Text that is not UTF-8 (raw bytes in an auth log) is read and found with
+replacement characters instead of failing the whole file. An edit changes only the text it replaces: the other bytes of the file stay as
 they were, Windows line endings included. A write never opens a named pipe, socket or device (it would wait for a reader forever), and every
 file operation runs in a thread that the program does not wait for when it ends, so one that never returns (a hung
 network mount) cannot keep the program from exiting."""
@@ -9,11 +10,16 @@ import os
 import stat
 import threading
 from functools import partial
+from pathlib import Path
 
 from deepagents.backends import FilesystemBackend
-from deepagents.backends.protocol import (ASYNC_GREP_TIMEOUT, EditResult, GrepResult, ReadResult, WriteResult,
+from deepagents.backends.filesystem import _resolve_ripgrep_path
+from deepagents.backends.protocol import (ASYNC_GREP_TIMEOUT, EditResult, FileData, GrepResult, ReadResult, WriteResult,
                                           _apply_grep_max_count)
-from deepagents.backends.utils import _get_backend_read_file_type, perform_string_replacement
+from deepagents.backends.utils import (_get_backend_read_file_type, check_empty_content, perform_string_replacement,
+                                       slice_read_response)
+
+from vigil.textsearch import ripgrep
 
 
 _READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK        # a pipe made after the check does not block
@@ -66,7 +72,7 @@ class WorkspaceFiles(FilesystemBackend):
     def read(self, file_path: str, offset: int = 0, limit: int = 2000) -> ReadResult:
         kind = _get_backend_read_file_type(file_path)
         if kind == "text":
-            return super().read(file_path, offset, limit)
+            return self._read_text(file_path, offset, limit)
         try:
             size = os.stat(self._resolve_path(file_path)).st_size
         except (OSError, RuntimeError, ValueError):
@@ -75,6 +81,41 @@ class WorkspaceFiles(FilesystemBackend):
         return ReadResult(error=f"'{file_path}' is {what} ({_size(size)}), not text; it was not loaded, because this model "
                                 "reads text only. Look at it with `run` instead (e.g. `file`, `strings`, or `pdftotext` "
                                 "if installed).")
+
+    def _read_text(self, file_path: str, offset: int, limit: int) -> ReadResult:
+        try:
+            target = self._resolve_path(file_path)
+        except (OSError, RuntimeError) as problem:
+            return ReadResult(error=f"Error reading file '{file_path}': {problem}")
+        try:
+            if not target.is_file():
+                return ReadResult(error=f"File '{file_path}' not found")
+            with os.fdopen(os.open(target, _READ_FLAGS), "rb") as handle:
+                raw = handle.read()
+        except OSError as problem:
+            return ReadResult(error=f"Error reading file '{file_path}': {problem}")
+        content = raw.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")   # as universal newlines
+        empty = check_empty_content(content)
+        if empty:
+            return ReadResult(file_data=FileData(content=empty, encoding="utf-8"))
+        return slice_read_response(FileData(content=content, encoding="utf-8"), offset, limit)
+
+    def _ripgrep_search(self, pattern: str, base_full: Path, include_glob: str | None, max_count: int | None = None):
+        rg = _resolve_ripgrep_path()
+        if rg is None:
+            return None, False
+        root = base_full.resolve()
+
+        def virtual(found: Path) -> str | None:
+            path = found if found.is_absolute() else base_full / found
+            try:
+                path.resolve().relative_to(root)                  # a link that leads out of the search is left out
+                shown = self._to_virtual_path(path)
+            except (ValueError, OSError, RuntimeError):
+                return None
+            return shown.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+
+        return ripgrep(rg, pattern, base_full, include_glob, max_count, virtual)
 
     def write(self, file_path: str, content: str) -> WriteResult:
         try:
