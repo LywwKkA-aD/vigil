@@ -1,6 +1,6 @@
-"""What is decided once, when a session starts, and then stays the same for its whole life: which tools exist and
-the extra sections of the system prompt. The model server caches the prompt prefix, so nothing here may change
-between two requests of a session; whatever changes later goes into messages instead."""
+"""What is decided once, when a session starts, and then stays the same for its whole life: which tools exist, which
+rules text the system prompt has, and its extra sections. The model server caches the prompt prefix, so nothing here may
+change between two requests of a session; whatever changes later goes into messages instead."""
 from dataclasses import dataclass, replace
 
 from vigil.config import Config
@@ -15,12 +15,15 @@ class Frame:
     run_host: bool = True                # somebody can approve a command outside the sandbox
     sections: tuple[str, ...] = ()       # blocks of text that follow the rules, in this order
     reattach: tuple = ()                 # providers of text attached again after a compaction (vigil.reattach)
+    prompt: str = "v2"                   # the rules text: Config.prompt
+    thinking: bool = True                # the model's earlier thinking is sent back to it (Config.send_thinking)
 
 
 def make_frame(cfg: Config, *, interactive: bool = True) -> Frame:
     """`interactive`: an engineer sits at a terminal and can approve commands. Without documents in the index the
     model is not offered lookup: every call would only answer that the index is empty."""
-    return Frame(lookup=has_documents(index_path(cfg)), run_host=interactive)
+    return Frame(lookup=has_documents(index_path(cfg)), run_host=interactive, prompt=cfg.prompt,
+                 thinking=cfg.send_thinking == "all")
 
 
 async def probed_frame(cfg: Config, *, interactive: bool = True) -> Frame:
