@@ -19,13 +19,15 @@ import sqlite_vec
 
 from vigil.index.chunks import CHUNKER_VERSION, SUPPORTED, read_document
 from vigil.index.embed import EmbedError, Embedder
-from vigil.index.idents import extract
+from vigil.index.idents import IDENTS_VERSION, extract
 
 SCHEMA_VERSION = 1
 RRF_K = 60
 CANDIDATES = 50                  # per channel, before fusion
+MAX_IDENT_CHUNKS = 500           # an "identifier" found in more chunks than this is left to keyword search
 MAX_FILE_BYTES = 30 * 1024 * 1024
 COMMIT_EVERY = 50                # files per transaction while syncing
+CONTENT_VERSION = CHUNKER_VERSION * 1000 + IDENTS_VERSION      # stored per document; a change re-processes it
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -121,6 +123,8 @@ class Index:
             self.db.enable_load_extension(True)
             sqlite_vec.load(self.db)
             self.db.enable_load_extension(False)
+            if self.db.execute("SELECT count(*) FROM sqlite_master").fetchone()[0] == 0:
+                self.db.execute("PRAGMA auto_vacuum=INCREMENTAL")       # only possible before the first table
             self.db.execute("PRAGMA journal_mode=WAL")
             self.db.execute("PRAGMA synchronous=NORMAL")
             self.db.execute("PRAGMA foreign_keys=ON")
@@ -198,7 +202,13 @@ class Index:
             for doc_id in ids:
                 self._delete_document(doc_id)
             self.db.execute("DELETE FROM sources WHERE name = ?", (name,))
+        self._give_back_space()
         return len(ids)
+
+    def _give_back_space(self) -> None:
+        """Return the pages of deleted chunks to the file system (indexes made before this need a VACUUM)."""
+        self.db.execute("PRAGMA incremental_vacuum").fetchall()      # each row is one page freed
+        self.db.commit()
 
     # ------------------------------------------------------------ indexing
 
@@ -242,11 +252,11 @@ class Index:
             doc_id = existing[0]
             reuse = self._delete_chunks(doc_id)
             self.db.execute("UPDATE documents SET title = ?, sha256 = ?, size = ?, mtime_ns = ?, chunker = ? WHERE id = ?",
-                            (document.title, _sha(data), stat.st_size, stat.st_mtime_ns, CHUNKER_VERSION, doc_id))
+                            (document.title, _sha(data), stat.st_size, stat.st_mtime_ns, CONTENT_VERSION, doc_id))
         else:
             doc_id = self.db.execute(
                 "INSERT INTO documents(source, path, title, sha256, size, mtime_ns, chunker) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (source, rel, document.title, _sha(data), stat.st_size, stat.st_mtime_ns, CHUNKER_VERSION)).lastrowid
+                (source, rel, document.title, _sha(data), stat.st_size, stat.st_mtime_ns, CONTENT_VERSION)).lastrowid
         has_vec = self._has_vectors()
         for order, chunk in enumerate(document.chunks):
             sha = _sha(embed_input(chunk.header, chunk.text).encode())
@@ -283,14 +293,14 @@ class Index:
                 existing = known.get(rel)
                 try:
                     stat = path.stat()
-                    if existing and existing[2] == stat.st_size and existing[3] == stat.st_mtime_ns and existing[4] == CHUNKER_VERSION:
+                    if existing and existing[2] == stat.st_size and existing[3] == stat.st_mtime_ns and existing[4] == CONTENT_VERSION:
                         report.unchanged += 1
                         continue
                     if stat.st_size > MAX_FILE_BYTES:
                         report.skipped.append((rel, f"larger than {MAX_FILE_BYTES // (1024 * 1024)} MB"))
                         continue
                     data = path.read_bytes()
-                    if existing and existing[1] == _sha(data) and existing[4] == CHUNKER_VERSION:
+                    if existing and existing[1] == _sha(data) and existing[4] == CONTENT_VERSION:
                         self.db.execute("UPDATE documents SET size = ?, mtime_ns = ? WHERE id = ?",
                                         (stat.st_size, stat.st_mtime_ns, existing[0]))
                         report.unchanged += 1
@@ -326,6 +336,8 @@ class Index:
                     self._delete_document(doc_id)
                     report.removed += 1
             self.db.commit()
+            if report.changed or report.removed:
+                self._give_back_space()
         except BaseException:
             self.db.rollback()
             raise
@@ -376,16 +388,22 @@ class Index:
     def chunk_count(self) -> int:
         return self.db.execute("SELECT count(*) FROM chunks").fetchone()[0]
 
-    def keyword(self, query: str, n: int = CANDIDATES) -> list[int]:
+    @staticmethod
+    def _fts_query(query: str) -> str:
+        """Every word as a quoted term, OR-ed; identifiers with punctuation also as a phrase ("t1003 001")."""
         words = [w for w in re.findall(r"\w+", query.lower()) if w not in _STOP]
         terms = list(dict.fromkeys(words))[:32]
         phrases = [" ".join(re.findall(r"\w+", token)) for token in extract(query) if len(re.findall(r"\w+", token)) > 1]
-        parts = [f'"{t}"' for t in terms] + [f'"{p}"' for p in dict.fromkeys(phrases)]
-        if not parts:
+        return " OR ".join([f'"{t}"' for t in terms] + [f'"{p}"' for p in dict.fromkeys(phrases)])
+
+    def keyword(self, query: str, n: int = CANDIDATES, among: list[int] | None = None) -> list[int]:
+        match = self._fts_query(query)
+        if not match:
             return []
+        restrict = f" AND rowid IN ({','.join('?' * len(among))})" if among else ""
         try:
-            rows = self.db.execute("SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ? ORDER BY bm25(chunks_fts, 2.0, 1.0) "
-                                   "LIMIT ?", (" OR ".join(parts), n)).fetchall()
+            rows = self.db.execute(f"SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ?{restrict} "
+                                   "ORDER BY bm25(chunks_fts, 2.0, 1.0) LIMIT ?", [match, *(among or []), n]).fetchall()
         except sqlite3.OperationalError:
             return []
         return [r[0] for r in rows]
@@ -396,8 +414,9 @@ class Index:
         if not candidates:
             return []
         marks = ",".join("?" * len(candidates))
-        df = dict(self.db.execute(f"SELECT token, count(*) FROM idents WHERE token IN ({marks}) GROUP BY token",
-                                  list(candidates)).fetchall())
+        df = {token: count for token, count in self.db.execute(
+            f"SELECT token, count(*) FROM idents WHERE token IN ({marks}) GROUP BY token", list(candidates))
+            if count <= MAX_IDENT_CHUNKS}
         if not df:
             return []
         total = max(self.chunk_count(), 1)
@@ -407,7 +426,9 @@ class Index:
             for chunk_id, in_header in self.db.execute(
                     "SELECT chunk_id, in_header FROM idents WHERE token = ? LIMIT 5000", (token,)):
                 scores[chunk_id] = scores.get(chunk_id, 0.0) + weight * (2.0 if in_header else 1.0)
-        ranked = sorted(scores.items(), key=lambda item: (-item[1], item[0]))
+        # Chunks with the same identifiers tie; the other words of the query decide between them.
+        order = {chunk_id: i for i, chunk_id in enumerate(self.keyword(query, n=len(scores), among=list(scores)))}
+        ranked = sorted(scores.items(), key=lambda item: (-item[1], order.get(item[0], len(order)), item[0]))
         return [chunk_id for chunk_id, _ in ranked[:n]]
 
     def vector(self, vector: list[float], n: int = CANDIDATES) -> list[int]:
@@ -430,13 +451,21 @@ class Index:
 MODES = ("hybrid", "vector", "keyword", "ident", "lexical")
 
 
-def fuse(rankings: dict[str, list[int]], k: int = RRF_K) -> list[tuple[int, float, dict[str, int]]]:
-    """Reciprocal rank fusion: score = sum over channels of 1 / (k + rank)."""
+def latin_share(query: str) -> float:
+    """Share of the query's words written in ASCII. Keyword search cannot match Russian words against English text."""
+    words = re.findall(r"\w+", query)
+    return sum(w.isascii() for w in words) / len(words) if words else 1.0
+
+
+def fuse(rankings: dict[str, list[int]], k: int = RRF_K, weights: dict[str, float] | None = None
+         ) -> list[tuple[int, float, dict[str, int]]]:
+    """Reciprocal rank fusion: score = sum over channels of weight / (k + rank); weights default to 1."""
     scores: dict[int, float] = {}
     seen_in: dict[int, dict[str, int]] = {}
     for channel, ids in rankings.items():
+        weight = (weights or {}).get(channel, 1.0)
         for rank, chunk_id in enumerate(ids, start=1):
-            scores[chunk_id] = scores.get(chunk_id, 0.0) + 1.0 / (k + rank)
+            scores[chunk_id] = scores.get(chunk_id, 0.0) + weight / (k + rank)
             seen_in.setdefault(chunk_id, {})[channel] = rank
     ordered = sorted(scores.items(), key=lambda item: (-item[1], item[0]))
     return [(chunk_id, score, seen_in[chunk_id]) for chunk_id, score in ordered]
@@ -465,7 +494,7 @@ def search(index: Index | None, query: str, k: int, embedder: Embedder | None, m
         rankings["keyword"] = index.keyword(query)
     if mode in ("hybrid", "ident", "lexical"):
         rankings["ident"] = index.identifiers(query)
-    fused = fuse(rankings)[:k]
+    fused = fuse(rankings, weights={"keyword": latin_share(query)})[:k]
     found = index.hits([chunk_id for chunk_id, _, _ in fused])
     for chunk_id, score, channels in fused:
         hit = found.get(chunk_id)

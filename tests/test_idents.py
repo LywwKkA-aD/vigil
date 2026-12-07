@@ -21,3 +21,10 @@ def test_flags_keys_and_names_of_code():
 def test_ordinary_words_numbers_and_urls_are_not_identifiers():
     found = extract("The quick brown fox, version 1.2.3, e.g. this. Visit https://example.org/a/b for more - or -- not.")
     assert found == set() or found <= {"example.org"}
+
+
+def test_cloud_control_and_finding_identifiers():
+    text = ("SEC01-BP01 says to separate workloads; MCSB DP-3 and IM-1; Security Hub control IAM.6 and EC2.19; "
+            "finding UnauthorizedAccess:IAMUser/InstanceCredentialExfiltration.OutsideAWS.")
+    assert {"sec01-bp01", "dp-3", "im-1", "iam.6", "ec2.19",
+            "unauthorizedaccess:iamuser/instancecredentialexfiltration.outsideaws"} <= extract(text)

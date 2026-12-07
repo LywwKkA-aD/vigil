@@ -156,3 +156,15 @@ def test_each_option_of_a_man_page_becomes_its_own_section():
     assert "\n### PermitRootLogin\n" in md and "\n### PermitTTY\n" in md
     assert "### The file contains" not in md and "### More text" not in md
     assert "Specifies whether root can log in" in md
+
+
+def test_an_option_right_under_a_section_heading_is_a_section_too():
+    page = ("SYSTEMD.EXEC(5)        systemd.exec        SYSTEMD.EXEC(5)\n\nSECURITY\n       NoNewPrivileges=\n"
+            "           Takes a boolean argument.\n")
+    assert "\n### NoNewPrivileges=\n" in fc.man_to_markdown(page, "systemd.exec", "5")
+
+
+def test_the_whole_guide_in_one_page_is_not_fetched():
+    text = ("- [All](https://docs.aws.amazon.com/g/latest/ug/full.md)\n"
+            "- [A](https://docs.aws.amazon.com/g/latest/ug/a.md)\n")
+    assert fc.llms_links(text, "https://docs.aws.amazon.com/g/latest/ug/") == [("A", "https://docs.aws.amazon.com/g/latest/ug/a.md")]

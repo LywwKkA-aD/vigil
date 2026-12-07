@@ -11,10 +11,13 @@ _CAMEL = re.compile(r"\b[a-z][a-z0-9]*(?:[A-Z][a-z0-9]*)+\b")                   
 _PASCAL = re.compile(r"\b[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+)+\b")                           # AssumeRole, NetworkPolicy
 _UPPER_SNAKE = re.compile(r"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b")                          # CAP_SYS_ADMIN
 _LOWER_SNAKE = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")                          # ip_forward
+_CONTROL = re.compile(r"\b(?:[A-Z]{2,6}\d{2}-BP\d{2}|[A-Z]{2,3}-\d{1,2}|[A-Z][A-Za-z0-9]{1,14}\.\d{1,3})\b")  # SEC01-BP01, DP-3, IAM.6
+_FINDING = re.compile(r"\b[A-Z][A-Za-z]+:[A-Za-z0-9]+/[A-Za-z0-9.!-]*[A-Za-z0-9]")       # GuardDuty finding types
 _PATH = re.compile(r"(?<![\w.:/~-])(?:/[\w.@+-]+){2,}")                                  # /etc/shadow
-_SIMPLE = (_SECURITY_IDS, _FLAG, _ACTION, _CAMEL, _PASCAL, _UPPER_SNAKE, _LOWER_SNAKE)
+_SIMPLE = (_SECURITY_IDS, _FLAG, _ACTION, _CAMEL, _PASCAL, _UPPER_SNAKE, _LOWER_SNAKE, _CONTROL, _FINDING)
 
 MAX_LENGTH = 80
+IDENTS_VERSION = 2               # raise when the patterns change: stored documents are processed again
 
 
 def extract(text: str) -> set[str]:

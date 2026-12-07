@@ -234,3 +234,57 @@ def test_a_damaged_index_file_is_a_plain_problem(tmp_path):
     path.write_bytes(b"this is not a database" * 100)
     with pytest.raises(IndexProblem, match="cannot be read"):
         Index(path)
+
+
+def test_a_new_chunker_or_identifier_version_reprocesses_files_and_keeps_vectors(index, corpus, embed_server, monkeypatch):
+    import vigil.index.store as store
+    index.add_source("sec", corpus)
+    index.sync("sec")
+    with Embedder(embed_server.url, "fake") as embedder:
+        index.embed_pending(embedder)
+        before = len(embed_server.inputs)
+        monkeypatch.setattr(store, "CONTENT_VERSION", store.CONTENT_VERSION + 1)
+        assert index.sync("sec").changed == 4
+        index.embed_pending(embedder)
+    assert len(embed_server.inputs) == before                          # same chunk texts: vectors reused
+
+
+def test_space_of_removed_documents_is_given_back(index, corpus, embed_server):
+    (corpus / "big.md").write_text("# Big\n\n" + "\n\n".join(f"paragraph {i} " + "x" * 2000 for i in range(300)))
+    index.add_source("sec", corpus)
+    index.sync("sec")
+    with Embedder(embed_server.url, "fake") as embedder:
+        index.embed_pending(embedder)
+    index.remove_source("sec")
+    assert index.db.execute("PRAGMA freelist_count").fetchone()[0] < 10
+
+
+def test_identifier_ties_are_broken_by_the_other_words_of_the_query(index, tmp_path):
+    root = tmp_path / "ties"
+    root.mkdir()
+    for i in range(5):
+        (root / f"other{i}.md").write_text(f"# Other {i}\n\nSet runAsNonRoot here for unrelated reason number {i}.\n")
+    (root / "target.md").write_text("# Target\n\nThe restricted profile requires runAsNonRoot for every container.\n")
+    index.add_source("ties", root)
+    index.sync("ties")
+    assert index.hits(index.identifiers("runAsNonRoot restricted profile")[:1])
+    first = index.hits(index.identifiers("runAsNonRoot restricted profile")[:1])
+    assert [h.path for h in first.values()] == ["target.md"]
+
+
+def test_identifiers_found_almost_everywhere_are_left_to_keyword_search(index, corpus, monkeypatch):
+    import vigil.index.store as store
+    index.add_source("sec", corpus)
+    index.sync("sec")
+    assert index.identifiers("hostPath")
+    monkeypatch.setattr(store, "MAX_IDENT_CHUNKS", 0)
+    assert index.identifiers("hostPath") == []
+
+
+def test_keyword_weight_follows_the_share_of_latin_words():
+    from vigil.index.store import fuse, latin_share
+    assert latin_share("How to encrypt secrets in etcd") == 1.0
+    assert latin_share("Как зашифровать секреты Kubernetes в etcd?") == pytest.approx(2 / 6)
+    assert latin_share("Что делает --unshare-all") == pytest.approx(2 / 4)
+    fused = fuse({"vector": [1, 2], "keyword": [2, 1]}, weights={"keyword": 0.2})
+    assert [chunk_id for chunk_id, _, _ in fused] == [1, 2]

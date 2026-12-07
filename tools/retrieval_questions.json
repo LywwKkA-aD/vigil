@@ -1,0 +1,1127 @@
+[
+ {
+  "id": 1,
+  "q": "T1003.001",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "attack/techniques/T1003.001.md"
+  ]
+ },
+ {
+  "id": 2,
+  "q": "How is T1003.001 detected? Which Sysmon event codes matter?",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "attack/techniques/T1003.001.md#DET"
+  ]
+ },
+ {
+  "id": 3,
+  "q": "Which mitigations does ATT&CK list for T1110.003?",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "attack/techniques/T1110.003.md"
+  ]
+ },
+ {
+  "id": 4,
+  "q": "What is technique T1548.001?",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "attack/techniques/T1548.001.md"
+  ]
+ },
+ {
+  "id": 5,
+  "q": "T1611 escape to host detection on Linux",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "attack/techniques/T1611.md"
+  ]
+ },
+ {
+  "id": 6,
+  "q": "T1552.001 credentials in files",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "attack/techniques/T1552.001.md"
+  ]
+ },
+ {
+  "id": 7,
+  "q": "T1053.003 cron persistence",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "attack/techniques/T1053.003.md"
+  ]
+ },
+ {
+  "id": 8,
+  "q": "What does T1098.004 cover?",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "attack/techniques/T1098.004.md"
+  ]
+ },
+ {
+  "id": 9,
+  "q": "T1070.006",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "attack/techniques/T1070.006.md"
+  ]
+ },
+ {
+  "id": 10,
+  "q": "T1609 container administration command",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "attack/techniques/T1609.md"
+  ]
+ },
+ {
+  "id": 11,
+  "q": "M1026 Privileged Account Management",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "attack/mitigations/M1026.md"
+  ]
+ },
+ {
+  "id": 12,
+  "q": "T1556.003 pluggable authentication modules",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "attack/techniques/T1556.003.md"
+  ]
+ },
+ {
+  "id": 13,
+  "q": "T1574.006 LD_PRELOAD hijacking",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "attack/techniques/T1574.006.md"
+  ]
+ },
+ {
+  "id": 14,
+  "q": "T1078.004 cloud accounts",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "attack/techniques/T1078.004.md"
+  ]
+ },
+ {
+  "id": 15,
+  "q": "DET0363",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "attack/techniques/T1003.001.md#DET0363"
+  ]
+ },
+ {
+  "id": 16,
+  "q": "CWE-79",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "cwe/CWE-79.md"
+  ]
+ },
+ {
+  "id": 17,
+  "q": "What are the potential mitigations for CWE-89?",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "cwe/CWE-89.md"
+  ]
+ },
+ {
+  "id": 18,
+  "q": "CWE-22 path traversal",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "cwe/CWE-22.md"
+  ]
+ },
+ {
+  "id": 19,
+  "q": "CWE-78 OS command injection",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "cwe/CWE-78.md"
+  ]
+ },
+ {
+  "id": 20,
+  "q": "CWE-502",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "cwe/CWE-502.md"
+  ]
+ },
+ {
+  "id": 21,
+  "q": "CWE-918 server-side request forgery",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "cwe/CWE-918.md"
+  ]
+ },
+ {
+  "id": 22,
+  "q": "CWE-798 hard-coded credentials",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "cwe/CWE-798.md"
+  ]
+ },
+ {
+  "id": 23,
+  "q": "CWE-352",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "cwe/CWE-352.md"
+  ]
+ },
+ {
+  "id": 24,
+  "q": "What does --unshare-all do in bwrap?",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "man/man1/bwrap.1.md#--unshare-all"
+  ]
+ },
+ {
+  "id": 25,
+  "q": "bwrap --die-with-parent",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "man/man1/bwrap.1.md#--die-with-parent"
+  ]
+ },
+ {
+  "id": 26,
+  "q": "sshd_config PermitRootLogin prohibit-password",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "man/man5/sshd_config.5.md#PermitRootLogin"
+  ]
+ },
+ {
+  "id": 27,
+  "q": "ssh ProxyJump option",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "man/man1/ssh.1.md",
+   "man/man5/ssh_config.5.md#ProxyJump"
+  ]
+ },
+ {
+  "id": 28,
+  "q": "systemd NoNewPrivileges",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "man/man5/systemd.exec.5.md#NoNewPrivileges"
+  ]
+ },
+ {
+  "id": 29,
+  "q": "ProtectSystem=strict",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "man/man5/systemd.exec.5.md#ProtectSystem"
+  ]
+ },
+ {
+  "id": 30,
+  "q": "iptables conntrack --ctstate",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "man/man8/iptables-extensions.8.md"
+  ]
+ },
+ {
+  "id": 31,
+  "q": "tcpdump -w write packets to a file",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "man/man8/tcpdump.8.md"
+  ]
+ },
+ {
+  "id": 32,
+  "q": "find -perm -4000 setuid files",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "man/man1/find.1.md"
+  ]
+ },
+ {
+  "id": 33,
+  "q": "ss -tlnp listening sockets with process",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "man/man8/ss.8.md"
+  ]
+ },
+ {
+  "id": 34,
+  "q": "journalctl --since",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "man/man1/journalctl.1.md"
+  ]
+ },
+ {
+  "id": 35,
+  "q": "nsenter --target",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "man/man1/nsenter.1.md"
+  ]
+ },
+ {
+  "id": 36,
+  "q": "pam_faillock unlock_time",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "man/man8/pam_faillock.8.md",
+   "man/man5/faillock.conf.5.md"
+  ]
+ },
+ {
+  "id": 37,
+  "q": "MaxAuthTries",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "man/man5/sshd_config.5.md#MaxAuthTries"
+  ]
+ },
+ {
+  "id": 38,
+  "q": "hostPath volumes in the Pod Security Standards Baseline",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "k8s/concepts/security/pod-security-standards.md"
+  ]
+ },
+ {
+  "id": 39,
+  "q": "allowPrivilegeEscalation in the restricted profile",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "k8s/concepts/security/pod-security-standards.md",
+   "k8s/tasks/configure-pod-container/security-context.md"
+  ]
+ },
+ {
+  "id": 40,
+  "q": "runAsNonRoot",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "k8s/tasks/configure-pod-container/security-context.md",
+   "k8s/concepts/security/pod-security-standards.md"
+  ]
+ },
+ {
+  "id": 41,
+  "q": "kubelet --anonymous-auth default",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "k8s/reference/command-line-tools-reference/kubelet.md"
+  ]
+ },
+ {
+  "id": 42,
+  "q": "EncryptionConfiguration aescbc provider",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "k8s/tasks/administer-cluster/encrypt-data.md",
+   "k8s/tasks/administer-cluster/kms-provider.md"
+  ]
+ },
+ {
+  "id": 43,
+  "q": "pod-security.kubernetes.io/enforce label",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "k8s/concepts/security/pod-security-admission.md",
+   "k8s/tasks/configure-pod-container/enforce-standards-namespace-labels.md",
+   "k8s/tutorials/security/ns-level-pss.md"
+  ]
+ },
+ {
+  "id": 44,
+  "q": "automountServiceAccountToken: false",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "k8s/tasks/configure-pod-container/configure-service-account.md",
+   "k8s/concepts/security/service-accounts.md",
+   "k8s/reference/access-authn-authz/service-accounts-admin.md"
+  ]
+ },
+ {
+  "id": 45,
+  "q": "seccompProfile type RuntimeDefault",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "k8s/tutorials/security/seccomp.md",
+   "k8s/concepts/security/linux-kernel-security-constraints.md",
+   "k8s/tasks/configure-pod-container/security-context.md",
+   "k8s/concepts/security/pod-security-standards.md"
+  ]
+ },
+ {
+  "id": 46,
+  "q": "kube-apiserver --audit-policy-file",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "k8s/tasks/debug/debug-cluster/audit.md",
+   "k8s/reference/command-line-tools-reference/kube-apiserver.md"
+  ]
+ },
+ {
+  "id": 47,
+  "q": "RBAC escalate verb",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "k8s/concepts/security/rbac-good-practices.md#Escalate verb"
+  ]
+ },
+ {
+  "id": 48,
+  "q": "How do I deny all ingress traffic to pods in a namespace by default?",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "k8s/concepts/services-networking/network-policies.md"
+  ]
+ },
+ {
+  "id": 49,
+  "q": "Good practices for keeping Kubernetes Secrets safe",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "k8s/concepts/security/secrets-good-practices.md"
+  ]
+ },
+ {
+  "id": 50,
+  "q": "Which RBAC permissions let a user escalate privileges in a cluster?",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "k8s/concepts/security/rbac-good-practices.md"
+  ]
+ },
+ {
+  "id": 51,
+  "q": "How do I enforce a pod security level for a whole namespace?",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "k8s/concepts/security/pod-security-admission.md",
+   "k8s/tasks/configure-pod-container/enforce-standards-namespace-labels.md",
+   "k8s/tutorials/security/ns-level-pss.md"
+  ]
+ },
+ {
+  "id": 52,
+  "q": "How to encrypt Secret data at rest in etcd",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "k8s/tasks/administer-cluster/encrypt-data.md",
+   "k8s/tasks/administer-cluster/kms-provider.md"
+  ]
+ },
+ {
+  "id": 53,
+  "q": "Risks of bypassing the API server through the kubelet API or etcd",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "k8s/concepts/security/api-server-bypass-risks.md"
+  ]
+ },
+ {
+  "id": 54,
+  "q": "How to restrict the system calls a container can make",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "k8s/tutorials/security/seccomp.md",
+   "k8s/concepts/security/linux-kernel-security-constraints.md",
+   "k8s/tasks/configure-pod-container/security-context.md"
+  ]
+ },
+ {
+  "id": 55,
+  "q": "An adversary reads the memory of the Windows credential subsystem process to steal passwords",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "attack/techniques/T1003.001.md"
+  ]
+ },
+ {
+  "id": 56,
+  "q": "Attackers abuse cached sudo credentials to run commands as root",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "attack/techniques/T1548.003.md"
+  ]
+ },
+ {
+  "id": 57,
+  "q": "Breaking out of a container to the underlying host",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "attack/techniques/T1611.md"
+  ]
+ },
+ {
+  "id": 58,
+  "q": "Trying one common password against many accounts",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "attack/techniques/T1110.003.md"
+  ]
+ },
+ {
+  "id": 59,
+  "q": "Backdooring the Linux authentication modules to accept a master password",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "attack/techniques/T1556.003.md"
+  ]
+ },
+ {
+  "id": 60,
+  "q": "Scheduling a Kubernetes CronJob for persistence",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "attack/techniques/T1053.007.md"
+  ]
+ },
+ {
+  "id": 61,
+  "q": "Clearing shell command history to hide activity",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "attack/techniques/T1070.003.md"
+  ]
+ },
+ {
+  "id": 62,
+  "q": "Which algorithm and parameters should be used to hash passwords?",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "owasp/Password_Storage_Cheat_Sheet.md"
+  ]
+ },
+ {
+  "id": 63,
+  "q": "Why should the Docker daemon socket not be exposed to containers?",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "owasp/Docker_Security_Cheat_Sheet.md#Do not expose the Docker daemon socket"
+  ]
+ },
+ {
+  "id": 64,
+  "q": "How to prevent cross-site request forgery with tokens",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "owasp/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.md"
+  ]
+ },
+ {
+  "id": 65,
+  "q": "Risk of accepting a JWT signed with the none algorithm",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "owasp/JSON_Web_Token_Cheat_Sheet.md"
+  ]
+ },
+ {
+  "id": 66,
+  "q": "Defending against server-side request forgery",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "owasp/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.md",
+   "cwe/CWE-918.md"
+  ]
+ },
+ {
+  "id": 67,
+  "q": "Disable external entity resolution in XML parsers",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "owasp/XML_External_Entity_Prevention_Cheat_Sheet.md"
+  ]
+ },
+ {
+  "id": 68,
+  "q": "How long and how random should session identifiers be?",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "owasp/Session_Management_Cheat_Sheet.md"
+  ]
+ },
+ {
+  "id": 69,
+  "q": "Using nonces in a Content Security Policy",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "owasp/Content_Security_Policy_Cheat_Sheet.md"
+  ]
+ },
+ {
+  "id": 70,
+  "q": "Is deserializing untrusted data dangerous, and how is it done safely?",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "owasp/Deserialization_Cheat_Sheet.md",
+   "cwe/CWE-502.md"
+  ]
+ },
+ {
+  "id": 71,
+  "q": "Recommended max-age for Strict-Transport-Security",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "owasp/HTTP_Strict_Transport_Security_Cheat_Sheet.md",
+   "owasp/HTTP_Headers_Cheat_Sheet.md"
+  ]
+ },
+ {
+  "id": 72,
+  "q": "Как обнаружить дамп памяти процесса LSASS?",
+  "lang": "ru",
+  "kind": "concept",
+  "gold": [
+   "attack/techniques/T1003.001.md"
+  ]
+ },
+ {
+  "id": 73,
+  "q": "Что делает опция --unshare-all в bwrap?",
+  "lang": "ru",
+  "kind": "ident",
+  "gold": [
+   "man/man1/bwrap.1.md#--unshare-all"
+  ]
+ },
+ {
+  "id": 74,
+  "q": "Как запретить вход root по SSH?",
+  "lang": "ru",
+  "kind": "concept",
+  "gold": [
+   "man/man5/sshd_config.5.md#PermitRootLogin"
+  ]
+ },
+ {
+  "id": 75,
+  "q": "Какой алгоритм использовать для хранения паролей?",
+  "lang": "ru",
+  "kind": "concept",
+  "gold": [
+   "owasp/Password_Storage_Cheat_Sheet.md"
+  ]
+ },
+ {
+  "id": 76,
+  "q": "Как запретить весь входящий трафик к подам по умолчанию?",
+  "lang": "ru",
+  "kind": "concept",
+  "gold": [
+   "k8s/concepts/services-networking/network-policies.md"
+  ]
+ },
+ {
+  "id": 77,
+  "q": "Как зашифровать секреты Kubernetes в etcd?",
+  "lang": "ru",
+  "kind": "concept",
+  "gold": [
+   "k8s/tasks/administer-cluster/encrypt-data.md",
+   "k8s/tasks/administer-cluster/kms-provider.md"
+  ]
+ },
+ {
+  "id": 78,
+  "q": "Что такое CWE-79?",
+  "lang": "ru",
+  "kind": "ident",
+  "gold": [
+   "cwe/CWE-79.md"
+  ]
+ },
+ {
+  "id": 79,
+  "q": "Какие меры защиты ATT&CK предлагает для T1110.003?",
+  "lang": "ru",
+  "kind": "ident",
+  "gold": [
+   "attack/techniques/T1110.003.md"
+  ]
+ },
+ {
+  "id": 80,
+  "q": "Перебор одного распространённого пароля по многим учётным записям",
+  "lang": "ru",
+  "kind": "concept",
+  "gold": [
+   "attack/techniques/T1110.003.md"
+  ]
+ },
+ {
+  "id": 81,
+  "q": "Чем опасна десериализация недоверенных данных?",
+  "lang": "ru",
+  "kind": "concept",
+  "gold": [
+   "owasp/Deserialization_Cheat_Sheet.md",
+   "cwe/CWE-502.md"
+  ]
+ },
+ {
+  "id": 82,
+  "q": "Как защититься от подделки запросов на стороне сервера?",
+  "lang": "ru",
+  "kind": "concept",
+  "gold": [
+   "owasp/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.md",
+   "cwe/CWE-918.md"
+  ]
+ },
+ {
+  "id": 83,
+  "q": "Как найти файлы с установленным битом SUID?",
+  "lang": "ru",
+  "kind": "concept",
+  "gold": [
+   "man/man1/find.1.md",
+   "attack/techniques/T1548.001.md"
+  ]
+ },
+ {
+  "id": 84,
+  "q": "Почему нельзя открывать сокет Docker контейнерам?",
+  "lang": "ru",
+  "kind": "concept",
+  "gold": [
+   "owasp/Docker_Security_Cheat_Sheet.md#Do not expose the Docker daemon socket"
+  ]
+ },
+ {
+  "id": 85,
+  "q": "Как ограничить системные вызовы контейнера с помощью seccomp?",
+  "lang": "ru",
+  "kind": "concept",
+  "gold": [
+   "k8s/tutorials/security/seccomp.md",
+   "k8s/concepts/security/linux-kernel-security-constraints.md",
+   "k8s/tasks/configure-pod-container/security-context.md"
+  ]
+ },
+ {
+  "id": 86,
+  "q": "Что означает hostPath в стандартах безопасности подов?",
+  "lang": "ru",
+  "kind": "ident",
+  "gold": [
+   "k8s/concepts/security/pod-security-standards.md"
+  ]
+ },
+ {
+  "id": 87,
+  "q": "Выход из контейнера на хост: как это обнаружить?",
+  "lang": "ru",
+  "kind": "concept",
+  "gold": [
+   "attack/techniques/T1611.md"
+  ]
+ },
+ {
+  "id": 88,
+  "q": "Как включить NoNewPrivileges для службы systemd?",
+  "lang": "ru",
+  "kind": "ident",
+  "gold": [
+   "man/man5/systemd.exec.5.md#NoNewPrivileges"
+  ]
+ },
+ {
+  "id": 89,
+  "q": "Риски повышения привилегий через RBAC в Kubernetes",
+  "lang": "ru",
+  "kind": "concept",
+  "gold": [
+   "k8s/concepts/security/rbac-good-practices.md"
+  ]
+ },
+ {
+  "id": 90,
+  "q": "iam:PassRole",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "aws/iam/id_roles_use_passrole.md"
+  ]
+ },
+ {
+  "id": 91,
+  "q": "How does IAM decide between an explicit deny and an allow?",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "aws/iam/reference_policies_evaluation-logic.md",
+   "aws/iam/reference_policies_evaluation-logic_AccessPolicyLanguage_Interplay.md"
+  ]
+ },
+ {
+  "id": 92,
+  "q": "Limit the maximum permissions an IAM role can get",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "aws/iam/access_policies_boundaries.md"
+  ]
+ },
+ {
+  "id": 93,
+  "q": "Example service control policies that deny actions in member accounts",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "aws/organizations/orgs_manage_policies_scps_examples.md",
+   "aws/organizations/orgs_manage_policies_scps.md"
+  ]
+ },
+ {
+  "id": 94,
+  "q": "CloudTrail log file integrity validation",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "aws/cloudtrail/cloudtrail-log-file-validation-intro.md",
+   "aws/cloudtrail/cloudtrail-log-file-validation-enabling.md",
+   "aws/cloudtrail/cloudtrail-log-file-validation-cli.md"
+  ]
+ },
+ {
+  "id": 95,
+  "q": "What does the default KMS key policy allow?",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "aws/kms/key-policy-default.md"
+  ]
+ },
+ {
+  "id": 96,
+  "q": "Difference between security groups and network ACLs in a VPC",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "aws/vpc/vpc-security-groups.md",
+   "aws/vpc/vpc-network-acls.md",
+   "aws/vpc/infrastructure-security.md"
+  ]
+ },
+ {
+  "id": 97,
+  "q": "Grant IAM principals access to an EKS cluster with access entries",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "aws/eks-security/access-entries.md",
+   "aws/eks-security/creating-access-entries.md"
+  ]
+ },
+ {
+  "id": 98,
+  "q": "IAM roles for service accounts on EKS",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "aws/eks-security/iam-roles-for-service-accounts.md",
+   "aws/eks-security/enable-iam-roles-for-service-accounts.md"
+  ]
+ },
+ {
+  "id": 99,
+  "q": "Security Hub CIS AWS Foundations Benchmark controls",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "aws/securityhub/cis-aws-foundations-benchmark.md"
+  ]
+ },
+ {
+  "id": 100,
+  "q": "Suricata-compatible stateful rule groups in AWS Network Firewall",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "aws/network-firewall/stateful-rule-groups-suricata.md",
+   "aws/network-firewall/suricata-examples.md"
+  ]
+ },
+ {
+  "id": 101,
+  "q": "SEC01-BP01",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "aws/well-architected-security/sec01-bp01.md"
+  ]
+ },
+ {
+  "id": 102,
+  "q": "What to do when GuardDuty reports a compromised EC2 instance",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "aws/guardduty/compromised-ec2.md"
+  ]
+ },
+ {
+  "id": 103,
+  "q": "EKS best practices for pod security and privileged containers",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "aws/eks-best-practices-security/pod-security.md"
+  ]
+ },
+ {
+  "id": 104,
+  "q": "Block legacy authentication with Conditional Access",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "azure/entra-conditional-access/policy-block-legacy-authentication.md"
+  ]
+ },
+ {
+  "id": 105,
+  "q": "Key Vault soft-delete and purge protection",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "azure/key-vault/general/soft-delete-overview.md"
+  ]
+ },
+ {
+  "id": 106,
+  "q": "PIM eligible versus active role assignments",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "azure/entra-pim/pim-configure.md",
+   "azure/entra-pim/pim-resource-roles-assign-roles.md",
+   "azure/entra-pim/pim-how-to-add-role-to-user.md",
+   "azure/entra-pim/pim-how-to-activate-role.md"
+  ]
+ },
+ {
+  "id": 107,
+  "q": "Azure RBAC deny assignments",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "azure/rbac/deny-assignments.md"
+  ]
+ },
+ {
+  "id": 108,
+  "q": "How is the Defender for Cloud secure score calculated?",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "azure/defender-for-cloud/secure-score-security-controls.md"
+  ]
+ },
+ {
+  "id": 109,
+  "q": "Create a scheduled analytics rule in Microsoft Sentinel",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "azure/sentinel/create-analytics-rules.md"
+  ]
+ },
+ {
+  "id": 110,
+  "q": "Azure Firewall threat intelligence-based filtering",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "azure/firewall/threat-intel.md"
+  ]
+ },
+ {
+  "id": 111,
+  "q": "AKS workload identity overview",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "azure/aks-security/workload-identity-overview.md"
+  ]
+ },
+ {
+  "id": 112,
+  "q": "Network policies for pods in AKS",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "azure/aks-security/use-network-policies.md",
+   "azure/aks-security/network-policy-best-practices.md"
+  ]
+ },
+ {
+  "id": 113,
+  "q": "MCSB DP-3 encrypt sensitive data in transit",
+  "lang": "en",
+  "kind": "ident",
+  "gold": [
+   "azure/security-benchmark/mcsb-data-protection.md"
+  ]
+ },
+ {
+  "id": 114,
+  "q": "System-assigned versus user-assigned managed identity",
+  "lang": "en",
+  "kind": "concept",
+  "gold": [
+   "azure/entra-managed-identities/overview.md"
+  ]
+ },
+ {
+  "id": 115,
+  "q": "Как проверить целостность журналов CloudTrail?",
+  "lang": "ru",
+  "kind": "concept",
+  "gold": [
+   "aws/cloudtrail/cloudtrail-log-file-validation-intro.md",
+   "aws/cloudtrail/cloudtrail-log-file-validation-enabling.md",
+   "aws/cloudtrail/cloudtrail-log-file-validation-cli.md"
+  ]
+ },
+ {
+  "id": 116,
+  "q": "Что такое мягкое удаление в Azure Key Vault?",
+  "lang": "ru",
+  "kind": "concept",
+  "gold": [
+   "azure/key-vault/general/soft-delete-overview.md"
+  ]
+ },
+ {
+  "id": 117,
+  "q": "Как заблокировать устаревшую аутентификацию в Entra ID?",
+  "lang": "ru",
+  "kind": "concept",
+  "gold": [
+   "azure/entra-conditional-access/policy-block-legacy-authentication.md"
+  ]
+ },
+ {
+  "id": 118,
+  "q": "Как работает разрешение iam:PassRole?",
+  "lang": "ru",
+  "kind": "ident",
+  "gold": [
+   "aws/iam/id_roles_use_passrole.md"
+  ]
+ },
+ {
+  "id": 119,
+  "q": "Что разрешает политика ключа KMS по умолчанию?",
+  "lang": "ru",
+  "kind": "concept",
+  "gold": [
+   "aws/kms/key-policy-default.md"
+  ]
+ },
+ {
+  "id": 120,
+  "q": "Как выдать роль администратора только на время через PIM?",
+  "lang": "ru",
+  "kind": "concept",
+  "gold": [
+   "azure/entra-pim/pim-configure.md",
+   "azure/entra-pim/pim-resource-roles-assign-roles.md",
+   "azure/entra-pim/pim-how-to-add-role-to-user.md",
+   "azure/entra-pim/pim-how-to-activate-role.md"
+  ]
+ }
+]

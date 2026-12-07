@@ -454,7 +454,7 @@ def man_to_markdown(text: str, name: str, section: str) -> str:
             subsection = True
             out += ["", f"### {line.strip()}", ""]
         elif (current not in ("NAME", "SYNOPSIS") and indent(line) == 7 and len(line.strip()) <= 80
-              and (not previous.strip() or re.match(r"^ {2,4}\S", previous)) and following.strip() and indent(following) > 7):
+              and (not previous.strip() or re.match(r"^ {0,4}\S", previous)) and following.strip() and indent(following) > 7):
             # an option or keyword entry: its tag at the body indent, its description indented further
             out += ["", f"{'####' if subsection else '###'} {line.strip()}", ""]
         else:
@@ -545,7 +545,7 @@ AWS_GUIDES = [
 def llms_links(text: str, base: str) -> list[tuple[str, str]]:
     out: dict[str, str] = {}
     for title, url in _LINK.findall(text):
-        if url.startswith(base) and url not in out:
+        if url.startswith(base) and url not in out and not url.endswith("/full.md"):     # full.md: the whole guide again
             out[url] = title
     return [(title, url) for url, title in out.items()]
 
@@ -592,7 +592,8 @@ def fetch_aws(dest: Path, work: Path, http: Http) -> dict:
     return {"source": "https://docs.aws.amazon.com/ (each guide's llms.txt, pages as .md)", "licence":
             "AWS Site Terms (documentation for private use; not an open licence, do not redistribute)",
             "guides": guides, "failed_pages": failed,
-            "left_out": "every other AWS guide; in the Well-Architected Framework all but the security pillar (sec*); "
+            "left_out": "every other AWS guide; the one-page copy of each guide (full.md), which repeats its pages; "
+                        "in the Well-Architected Framework all but the security pillar (sec*); "
                         "in the EKS guides all but security pages; the archived awsdocs GitHub repositories (2023); "
                         "PDF versions (mostly images)"}
 
@@ -608,7 +609,8 @@ AZURE_DOCSETS = [
      r"secur|identity|entra|rbac|azure-ad|workload-identity|network-polic|polic|image|secret|key-vault|kms|private|"
      r"egress|firewall|best-practice|audit|defender|cis-|baseline|trusted-access|api-server|access-control|certificate|"
      r"confidential|managed-identit|pod-sandbox|node-access|authn|authz|encrypt|compliance|threat|vulnerab", None),
-    ("key-vault", "azure/key-vault/general", ["azure/key-vault/"], None, r"quick-|tutorial|/developers-guide"),
+    ("key-vault", "azure/key-vault/general", ["azure/key-vault/"], None,
+     r"quick-|tutorial|/developers-guide|/key-vault/(keys|secrets|certificates|managed-hsm)/"),
     ("key-vault-keys", "azure/key-vault/keys", None, None, r"quick-|tutorial"),
     ("key-vault-secrets", "azure/key-vault/secrets", None, None, r"quick-|tutorial"),
     ("key-vault-certificates", "azure/key-vault/certificates", None, None, r"quick-|tutorial"),
@@ -617,7 +619,7 @@ AZURE_DOCSETS = [
     ("well-architected-security", "azure/well-architected", None, r"/well-architected/security/", None),
     ("rbac", "azure/role-based-access-control", None, None, r"/permissions/|built-in-roles/"),
     ("policy", "azure/governance/policy", None, None, r"/samples/"),
-    ("azure-security", "azure/security", None, None, None),
+    ("azure-security-fundamentals", "azure/security/fundamentals", None, None, None),
     ("firewall", "azure/firewall", None, None, None),
     ("ddos-protection", "azure/ddos-protection", None, None, None),
     ("private-link", "azure/private-link", None, None, None),
@@ -633,6 +635,7 @@ AZURE_DOCSETS = [
     ("entra-monitoring", "entra/identity/monitoring-health", None, None, None),
     ("entra-id-protection", "entra/id-protection", None, None, None),
     ("entra-id-governance", "entra/id-governance", None, r"privileged-identity-management|access-review|/pim", None),
+    ("entra-pim", "entra/id-governance/privileged-identity-management", None, None, None),
     ("entra-fundamentals", "entra/fundamentals", None, None, None),
     ("entra-workload-id", "entra/workload-id", None, None, None),
 ]
