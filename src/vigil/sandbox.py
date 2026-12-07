@@ -11,6 +11,8 @@ from vigil.shell import ShellResult, run_command
 
 _SKIP_DIRS = {".git", "node_modules", ".venv", "__pycache__", ".tox", "target"}
 _HIDDEN = ("/home", "/root", "/tmp", "/run")          # replaced by empty directories inside the sandbox
+# /usr/sbin and /sbin hold programs a security task runs to check a configuration (sshd -T, iptables-save, ss).
+PATH = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 # Models write bash (arrays, here-strings, [[ ]], process substitution); a plain sh would fail on those.
 SHELL = shutil.which("bash") or "/bin/sh"
@@ -98,7 +100,7 @@ def sandbox_argv(workspace: Path, command: str, *, memory_mb: int = 0, processes
         "--tmpfs", "/run", "--tmpfs", "/home", "--tmpfs", "/root",
         "--bind", ws, ws, "--chdir", ws,              # after the tmpfs mounts: a workspace under /home or /tmp stays visible
         *_protections(workspace),
-        "--clearenv", "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin", "--setenv", "HOME", ws, "--setenv", "LANG", "C.UTF-8",
+        "--clearenv", "--setenv", "PATH", PATH, "--setenv", "HOME", ws, "--setenv", "LANG", "C.UTF-8",
         "--", SHELL, "-c", _WRAPPER, SHELL, command]
 
 
