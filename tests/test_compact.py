@@ -41,7 +41,7 @@ async def test_compact_replaces_the_older_part_with_a_summary_and_saves_the_full
         messages = await s.messages()
         assert SUMMARY in messages[0].content and done["file"] in messages[0].content
         assert [m.content for m in messages[1:]] == ["third request", "third answer"]
-        saved = cfg.state_dir / "artifacts" / "history" / done["file"].rsplit("/", 1)[1]
+        saved = cfg.state_dir / "artifacts" / s.id / "history" / done["file"].rsplit("/", 1)[1]
         assert "a" * 4000 in saved.read_text() and stat.S_IMODE(saved.stat().st_mode) == 0o600
         await collect(s.send("go on"))
     last = srv.requests[4]["messages"]

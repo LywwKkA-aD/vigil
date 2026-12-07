@@ -1,6 +1,7 @@
 """A session: one conversation thread with its checkpoints (resume, undo) and its audit log.
 
-State lives under `cfg.state_dir` (0700): `checkpoints.sqlite` for every session, `sessions/<id>.jsonl` per session.
+State lives under `cfg.state_dir` (0700): `checkpoints.sqlite` for every session, `sessions/<id>.jsonl` and
+`artifacts/<id>/` (what was set aside for the model) per session.
 """
 import asyncio
 import fcntl
@@ -50,7 +51,7 @@ class Session:
         self.cfg, self.id, self._saver, self._log_path, self._model = cfg, session_id, saver, log_path, model
         self.allow: set[tuple[str, str]] = set()          # (command, workspace) pairs allowed for this session
         self.frame = frame or make_frame(cfg)             # fixed for the life of the session
-        self.agent = build_agent(cfg, saver, model=model, session_allow=self.allow, frame=self.frame)
+        self.agent = build_agent(cfg, saver, model=model, session_allow=self.allow, frame=self.frame, session_id=session_id)
         self._config = {"configurable": {"thread_id": session_id}, "recursion_limit": cfg.run_limit * 12 + 50}
         self._task: asyncio.Task | None = None
         self._buffer: tuple[str, list[str]] | None = None  # consecutive deltas, written to the log as one record
@@ -147,7 +148,8 @@ class Session:
         """Change settings (e.g. reasoning_effort) for the rest of the session; the conversation is kept."""
         current = {f.name: getattr(self.cfg, f.name) for f in fields(Config)}
         self.cfg = Config.load(None, **{**current, **changes})
-        self.agent = build_agent(self.cfg, self._saver, model=self._model, session_allow=self.allow, frame=self.frame)
+        self.agent = build_agent(self.cfg, self._saver, model=self._model, session_allow=self.allow, frame=self.frame,
+                                 session_id=self.id)
         self._config = {"configurable": {"thread_id": self.id}, "recursion_limit": self.cfg.run_limit * 12 + 50}
         self._write({"type": "settings", **changes})
 
