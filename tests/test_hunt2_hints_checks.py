@@ -58,3 +58,18 @@ def test_the_closest_lines_of_a_large_file_with_long_lines_are_found_quickly():
     closest(wide, row(200))
     closest(long, long[:20_000] + "x" + long[20_001:])
     assert time.monotonic() - start < 5
+
+
+@needs_sandbox
+async def test_a_question_about_where_something_writes_does_not_ask_for_that_file(mock_server, tmp_path):
+    """"How do I write logs to app.log?" asks for an explanation; the check sent the model back to create app.log."""
+    script = [{"content": "Set `access_log app.log;` in the server block."}, {"content": "Created app.log."}]
+    messages, srv = await ask(mock_server, tmp_path, script, "How do I make nginx write its logs to app.log?",
+                              check_ran_code=False)
+    assert sent_back(srv) == [] and len(srv.requests) == 1
+
+
+def test_a_polite_question_that_asks_for_a_file_still_names_it():
+    from vigil.deliverables import named
+    assert named("Could you write the findings to report.json?") == ["report.json"]
+    assert named("Why does terraform write its state to state.json? Does the job save it to out.json?") == []

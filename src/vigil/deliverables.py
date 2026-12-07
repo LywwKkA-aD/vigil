@@ -31,6 +31,8 @@ _OBJECT = re.compile(r"\b(?:write|create|generate|produce|add)\s+"
                      rf"{_NAMED}{_PATH}", re.I)
 _NEGATED = re.compile(r"(?:\bnot|n't|\bnever|\bwithout)\W+(?:\w+\W+){0,2}$", re.I)
 _CONDITION = re.compile(r"\b(?:if|unless|when|whether|may|might|optional|optionally)\b", re.I)
+# A question asks about a file ("How do I write logs to app.log?"), unless it is a polite form of asking for it.
+_POLITE = re.compile(r"\s*(?:please\s+)?(?:can|could|would|will)\s+you\b", re.I)
 _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n")
 
 _PARSED = {"json": "JSON", "yaml": "YAML", "yml": "YAML", "toml": "TOML", "py": "Python", "sh": "bash"}
@@ -87,7 +89,7 @@ def named(request: str) -> list[str]:
     """Relative paths the request asks to be written or created, in order, each once."""
     found: dict[str, None] = {}
     for sentence in _SENTENCE.split(request):
-        if _CONDITION.search(sentence):
+        if _CONDITION.search(sentence) or (sentence.rstrip().endswith("?") and not _POLITE.match(sentence)):
             continue
         hits = [m for pattern in (_INTO, _OBJECT) for m in pattern.finditer(sentence)]
         for m in sorted(hits, key=lambda m: m.start(1)):
