@@ -206,3 +206,11 @@ async def test_files_outside_the_workspace_are_not_copied(mock_server, tmp_path)
     script = [call("write_file", file_path="/tmp/x.py", content="x = 1\n"), call("run", command="true")]
     await go(mock_server, tmp_path, script)
     assert not (tmp_path / "state" / "artifacts" / "s1" / "tested").exists()
+
+
+async def test_a_note_that_fails_leaves_the_tool_result_as_it_was(mock_server, tmp_path, monkeypatch):
+    async def broken(*args, **kwargs):
+        raise RuntimeError("check failed")
+    monkeypatch.setattr("vigil.annotate.syntax_note", broken)
+    results, _ = await go(mock_server, tmp_path, [call("write_file", file_path="/a.py", content="def f(:\n")])
+    assert results[0].content == "Updated file /a.py" and results[0].status == "success"
