@@ -7,5 +7,9 @@ os.environ.setdefault("LANGGRAPH_STRICT_MSGPACK", "true")
 
 
 def main() -> None:
-    from vigil.cli import main as cli_main
-    raise SystemExit(cli_main())
+    try:
+        from vigil.cli import main as cli_main
+        code = cli_main()
+    except KeyboardInterrupt:          # Ctrl-C while the program loads: leave without a traceback
+        code = 130
+    raise SystemExit(code)

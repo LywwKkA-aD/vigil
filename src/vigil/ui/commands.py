@@ -1,7 +1,7 @@
 """Slash commands of the terminal."""
 import re
 
-_COMMAND = re.compile(r"/([a-z]+)(?:\s+(.*))?")
+_COMMAND = re.compile(r"/([A-Za-z]+)(?:[ \t]+(.*))?")   # one line: a paste that starts with /undo is a message
 
 HELP = """\
 /effort off|high|xhigh   how hard the model thinks (now and for the rest of the session)
@@ -21,12 +21,14 @@ HELP = """\
 /help                    this list
 /quit                    leave (Ctrl-D works too)
 
-Enter sends, Alt-Enter starts a new line. Esc or Ctrl-C stops a running answer."""
+Enter sends, Alt-Enter starts a new line. Esc or Ctrl-C stops a running answer, /compact or /model; at an
+approval question it stops the run, and /retry asks again."""
 
 NOT_YET: dict[str, str] = {}
 
 
 def parse(line: str) -> tuple[str, str] | None:
-    """`/name rest` -> (name, rest). Anything else, also a path like /etc/passwd, is a normal message: None."""
+    """`/name rest` on one line -> (name in lower case, rest). Anything else, also a path like /etc/passwd or a text
+    of several lines, is a normal message: None."""
     found = _COMMAND.fullmatch(line.strip())
-    return (found[1], (found[2] or "").strip()) if found else None
+    return (found[1].lower(), (found[2] or "").strip()) if found else None

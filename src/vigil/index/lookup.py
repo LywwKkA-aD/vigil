@@ -4,7 +4,9 @@ Every failure (no index, a damaged index, the embedding server down or slow) com
 model; the tool never raises and never waits longer than SEARCH_TIMEOUT.
 """
 import asyncio
+import contextvars
 import re
+import threading
 from pathlib import Path
 
 from langchain_core.tools import BaseTool, tool
@@ -83,6 +85,35 @@ def lookup_sync(cfg: Config, query: str, k: int) -> str:
     return format_result(query, result)
 
 
+def _in_daemon_thread(fn, *args) -> asyncio.Future:
+    """Run fn in a thread of its own that the program's exit does not wait for. A lookup cancelled while the embedding
+    server is silent goes on until its timeout; in the loop's worker pool it would hold /quit that long."""
+    loop = asyncio.get_running_loop()
+    future = loop.create_future()
+    context = contextvars.copy_context()
+
+    def settle(result, problem) -> None:
+        if future.done():                 # cancelled, or given up after SEARCH_TIMEOUT
+            return
+        if problem is not None:
+            future.set_exception(problem)
+        else:
+            future.set_result(result)
+
+    def work() -> None:
+        try:
+            result, problem = context.run(fn, *args), None
+        except BaseException as caught:   # noqa: BLE001 - handed to the waiting coroutine
+            result, problem = None, caught
+        try:
+            loop.call_soon_threadsafe(settle, result, problem)
+        except RuntimeError:              # the loop is closed: nobody waits any more
+            pass
+
+    threading.Thread(target=work, name="vigil-lookup", daemon=True).start()
+    return future
+
+
 def make_lookup(cfg: Config) -> BaseTool:
     @tool("lookup", description=DESCRIPTION)
     async def lookup(query: str, k: int = 5) -> str:
@@ -93,7 +124,7 @@ def make_lookup(cfg: Config) -> BaseTool:
         except (TypeError, ValueError):
             count = 5
         try:
-            return await asyncio.wait_for(asyncio.to_thread(lookup_sync, cfg, query, count), timeout=SEARCH_TIMEOUT)
+            return await asyncio.wait_for(_in_daemon_thread(lookup_sync, cfg, query, count), timeout=SEARCH_TIMEOUT)
         except TimeoutError:
             return (f"The document index did not answer within {SEARCH_TIMEOUT} s. Go on without it and say that "
                     "facts are from memory.")

@@ -4,8 +4,10 @@ import logging
 import os
 import signal
 import sys
+import termios
 import time
 import traceback
+from collections.abc import Callable
 from contextlib import AsyncExitStack, contextmanager
 from pathlib import Path
 
@@ -15,12 +17,14 @@ from prompt_toolkit import PromptSession
 from prompt_toolkit.application import get_app
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.input import create_input
-from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.input.typeahead import clear_typeahead, store_typeahead
+from prompt_toolkit.key_binding import KeyBindings, KeyPress
 from prompt_toolkit.keys import Keys
 from prompt_toolkit.styles import DynamicStyle
 from rich.console import Console
 from rich.text import Text
 
+from vigil.compact import estimate
 from vigil.config import EFFORTS, THEMES, Config
 from vigil.remote import ACTIONS, RemoteError, Tunnel, models
 from vigil.sandbox import home_inside, sandbox_problem
@@ -30,6 +34,41 @@ from vigil.ui.commands import HELP, NOT_YET, parse
 from vigil.ui.render import Renderer, Status, banner, status_line, toolbar
 from vigil.ui.sanitize import sanitize
 from vigil.ui.theme import look
+
+
+def _valid(text: str) -> str:
+    """The input library keeps bytes that are not UTF-8 (a terminal set to Latin-1) as lone surrogates, which no
+    file, log or request can hold: put a replacement character in their place."""
+    try:
+        return text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    except UnicodeEncodeError:
+        return text.encode("utf-8", "replace").decode("utf-8")
+
+
+class _History(FileHistory):
+    """The input line's history file. A line that cannot be saved (full disk, quota) must not break the input line:
+    the problem is kept to be said once, after the prompt."""
+
+    def __init__(self, filename: str) -> None:
+        super().__init__(filename)
+        self.problem: str | None = None
+        self._said = False
+
+    def store_string(self, string: str) -> None:
+        try:
+            super().store_string(string)
+        except OSError as problem:
+            if not self._said:
+                self._said = True
+                self.problem = (f"could not save the input history to {self.filename} ({problem.strerror or problem}); "
+                                "the disk may be full. vigil goes on without it")
+
+
+STOPPED_AT_QUESTION = "■ stopped: nothing that waited for your approval ran; /retry asks again"
+
+
+class _Stopped(Exception):
+    """The engineer stopped a command with Esc or Ctrl-C."""
 
 
 class App:
@@ -44,6 +83,7 @@ class App:
         self.session: Session | None = None
         self._stack: AsyncExitStack | None = None
         self._pinned: list[str] = []      # skills to attach to the next request (/skill)
+        self._stop: Callable[[], None] | None = None     # what Esc, Ctrl-C and SIGINT stop now, if anything
 
     def _say(self, text: str, role: str = "dim") -> None:
         self.console.print(Text(text, style=getattr(self.look, role)))
@@ -66,8 +106,8 @@ class App:
         if self._stack is not None:
             await self._stack.aclose()
         self._stack, self.session, self._pinned = stack, session, []
-        self.status.context_used, self.status.tok_per_s, self.status.first_token_s = 0, None, None
         messages = await session.messages()
+        self.status.context_used, self.status.tok_per_s, self.status.first_token_s = estimate(messages), None, None
         if messages:
             requests = [m for m in messages if m.type == "human" and isinstance(m.content, str) and not m.additional_kwargs]
             last = sanitize(requests[-1].content).strip().partition("\n")[0][:80] if requests else ""
@@ -77,21 +117,113 @@ class App:
         for line, warn in [*session.skills.report(), *session.instructions.report()]:
             self._say(sanitize(line), "warn" if warn else "dim")
 
+    async def _waiting(self) -> None:
+        """An approval that was open when the session was closed (vigil killed at the question) is asked again."""
+        waiting = await self.session.pending()
+        if waiting:
+            self._say("an approval was waiting when this session was closed:")
+            await self._turn(await self._resume(waiting))
+
     # ---- one answer
 
-    @contextmanager
-    def _stop_keys(self):
-        """While an answer runs, Esc or Ctrl-C stops it; other keys are ignored."""
-        def on_keys() -> None:
-            for press in [*self._input.read_keys(), *self._input.flush_keys()]:
-                if press.key in (Keys.Escape, Keys.ControlC) and self.session is not None:
-                    self.session.cancel()
+    def _drop_typed_keys(self) -> None:
+        """Forget keys typed so far: those the input library keeps for the next prompt (type-ahead) and those the
+        terminal still holds. Keys typed before a question was on the screen must never answer it."""
+        clear_typeahead(self._input)
+        self._input.flush_keys()
+        try:
+            termios.tcflush(self._input.fileno(), termios.TCIFLUSH)
+        except (termios.error, OSError, ValueError):
+            pass
 
-        with self._input.raw_mode(), self._input.attach(on_keys):
-            yield
+    def _read_typed_keys(self) -> list[KeyPress]:
+        presses: list[KeyPress] = []
+        for _ in range(256):                        # a bound: at most 256 reads of 1 KB
+            more = self._input.read_keys()
+            if not more:
+                break
+            presses += more
+        return presses + self._input.flush_keys()
+
+    @contextmanager
+    def _starting(self, leave: Callable[[], None]):
+        """While the program starts, Ctrl-C (or SIGINT) leaves, and other keys wait for the first prompt. Keys
+        typed before the terminal was put in raw mode had their Enter turned into Ctrl-J, which the input line takes
+        as a new line: give it back as Enter."""
+        kept: list[KeyPress] = []
+
+        def take(presses: list[KeyPress]) -> None:
+            for press in presses:
+                if press.key == Keys.ControlC:
+                    leave()
+                else:
+                    kept.append(KeyPress(Keys.ControlM, "\r") if press.key == Keys.ControlJ else press)
+
+        before, self._stop = self._stop, leave
+        try:
+            with self._input.attach(lambda: take(self._read_typed_keys())):
+                yield
+            take(self._read_typed_keys())
+        finally:
+            self._stop = before
+            store_typeahead(self._input, kept)
+
+    async def _question_line(self, message) -> str:
+        """Ask the engineer a question. Only keys typed after it is shown can answer it."""
+        self._drop_typed_keys()
+        return _valid(await self._question.prompt_async(message, handle_sigint=False))
+
+    @contextmanager
+    def _stop_keys(self, stop: Callable[[], None] | None = None):
+        """While an answer (or a command given as `stop`) runs, Esc or Ctrl-C stops it, and so does SIGINT. Other
+        keys are dropped, also those typed ahead with the request (no type-ahead: a line typed meanwhile, such as a
+        'y' for a question that did not come, must not become the next request). An Esc followed by another key in
+        the same read is the Alt prefix of that key (Alt-Enter), not a stop."""
+        self._drop_typed_keys()
+        stop = stop or self.session.cancel
+
+        def on_keys() -> None:
+            presses = [*self._input.read_keys(), *self._input.flush_keys()]
+            if any(p.key == Keys.ControlC for p in presses) or (presses and presses[-1].key == Keys.Escape):
+                stop()
+
+        before, self._stop = self._stop, stop
+        try:
+            with self._input.raw_mode(), self._input.attach(on_keys):
+                yield
+        finally:
+            self._stop = before
+
+    async def _stoppable(self, work):
+        """Await a command's work so that Esc, Ctrl-C or SIGINT stops it: raises _Stopped then."""
+        task = asyncio.ensure_future(work)
+        with self._stop_keys(task.cancel):
+            try:
+                return await task
+            except asyncio.CancelledError:
+                if asyncio.current_task().cancelling():     # vigil itself is ending (SIGTERM, SIGHUP)
+                    raise
+                raise _Stopped from None
+
+    def _continued(self, prompts: list[PromptSession]) -> None:
+        """SIGCONT: the shell stopped vigil and let it go on (kill -TSTP, then fg), and may have put the terminal
+        back in its normal mode, where Enter is a new line. Put raw mode back and draw the open prompt again."""
+        try:
+            self._input.raw_mode().__enter__()      # the mode vigil started with is put back when it ends
+        except termios.error:
+            pass
+        for prompt in prompts:
+            if prompt.app.is_running:
+                prompt.app.renderer.reset()
+                prompt.app.invalidate()
+
+    def _interrupt(self) -> None:
+        """SIGINT, from Ctrl-C in the terminal's normal mode or from outside."""
+        if self._stop is not None:
+            self._stop()
 
     async def _turn(self, stream) -> None:
-        while True:
+        while stream is not None:
             requests, reason = [], None
             try:
                 with self._stop_keys():
@@ -103,20 +235,28 @@ class App:
                             reason = event["reason"]
             finally:
                 self.renderer.close()
-            if reason != "approval" or not requests:
-                return
-            stream = self.session.resume(await self._ask(requests))
+            stream = await self._resume(requests) if reason == "approval" and requests else None
 
-    async def _ask(self, requests: list[dict]) -> dict[str, dict]:
+    async def _resume(self, requests: list[dict]):
+        """Ask the approvals; the stream that goes on with the run, or None when the engineer stopped at a question."""
+        decisions = await self._ask(requests)
+        if decisions is None:
+            self._say(STOPPED_AT_QUESTION, "warn")
+            return None
+        return self.session.resume(decisions)
+
+    async def _ask(self, requests: list[dict]) -> dict[str, dict] | None:
+        """The decisions, or None when Esc, Ctrl-C or Ctrl-D at a question stopped the run: then nothing of this
+        step is approved, the graph is not resumed and the model is not asked again."""
         decisions: dict[str, dict] = {}
         for request in requests:
             approval.show(self.console, request, self.cfg.workspace, self.look)
             decided = None
             while decided is None:
                 try:
-                    decided = approval.decide(await self._question.prompt_async(approval.question()), request)
+                    decided = approval.decide(await self._question_line(approval.question()), request)
                 except (KeyboardInterrupt, EOFError):
-                    decided = approval.decide("n", request)
+                    return None
             decision, allow = decided
             if allow is not None:
                 self.session.allow_command(allow)
@@ -175,6 +315,7 @@ class App:
                 self._say(f"{', '.join(self._pinned)}: attached to your next request")
         elif name == "undo":
             done = await self.session.undo()
+            self.status.context_used = estimate(await self.session.messages())
             self._say("removed the last request and its answer; files in the workspace are not restored" if done
                       else "there is nothing to undo (a request already replaced by a summary cannot be undone)")
         elif name == "model":
@@ -182,9 +323,12 @@ class App:
                 self._say(f"usage: /model {'|'.join(ACTIONS)}")
             else:
                 where = "here" if self.cfg.remote == "none" else f"on {self.cfg.remote}"
-                self._say(f"{arg}: asking the model servers {where}…")
+                self._say(f"{arg}: asking the model servers {where}… (Esc stops)")
                 try:
-                    code, text = await models(self.cfg, arg)
+                    code, text = await self._stoppable(models(self.cfg, arg))
+                except _Stopped:
+                    self._say(f"/model {arg} stopped: its command was ended"
+                              + ("" if self.cfg.remote == "none" else f" here; on {self.cfg.remote} it may still run"), "warn")
                 except RemoteError as problem:
                     self._say(sanitize(str(problem)), "warn")
                 else:
@@ -192,9 +336,11 @@ class App:
                     if code:
                         self._say(f"the command ended with exit code {code}", "warn")
         elif name == "compact":
-            self._say("summarising the older part of the conversation…")
+            self._say("summarising the older part of the conversation… (Esc stops)")
             try:
-                done = await self.session.compact()
+                done = await self._stoppable(self.session.compact())
+            except _Stopped:
+                self._say("not compacted: stopped", "warn")
             except RuntimeError as problem:
                 self._say(f"not compacted: {sanitize(str(problem))}", "warn")
             else:
@@ -214,11 +360,15 @@ class App:
                     self._say("no earlier sessions in this workspace")
             elif arg not in {item["id"] for item in known}:
                 self._say(f"no session {sanitize(arg)!r} in this workspace; /resume lists them")
-            elif arg != self.session.id:
+            elif arg == self.session.id:
+                self._say(f"session {arg} is the one open now")
+            else:
                 try:
                     await self._open(arg)
                 except ValueError as problem:                # open in another vigil
                     self._say(str(problem), "warn")
+                else:
+                    await self._waiting()
         else:
             self._say(f"unknown command /{name}; /help lists the commands")
         return False
@@ -235,7 +385,7 @@ class App:
                       else "already trusted; a change to a file needs /trust again")
             return
         try:
-            answer = await self._question.prompt_async(trusting.QUESTION)
+            answer = await self._question_line(trusting.QUESTION)
         except (KeyboardInterrupt, EOFError):
             answer = ""
         if answer.strip().lower() in ("y", "yes"):
@@ -286,13 +436,21 @@ class App:
 
         self._input = create_input()
         style = DynamicStyle(lambda: self.look.prompt)
-        prompt = PromptSession(self._input_line, history=FileHistory(str(history)), multiline=True, key_bindings=keys,
+        history = _History(str(history))
+        prompt = PromptSession(self._input_line, history=history, multiline=True, key_bindings=keys,
                                input=self._input, prompt_continuation="  ", bottom_toolbar=self._status_bar, style=style,
                                erase_when_done=True)
-        self._question = PromptSession(input=self._input, style=style)
+        stops = KeyBindings()
+
+        @stops.add("escape")
+        def _(event) -> None:
+            """Esc at a question stops, like Ctrl-C."""
+            event.app.exit(exception=KeyboardInterrupt())
+
+        self._question = PromptSession(input=self._input, style=style, key_bindings=stops)
 
         loop, me = asyncio.get_running_loop(), asyncio.current_task()
-        loop.add_signal_handler(signal.SIGINT, lambda: self.session and self.session.cancel())
+        loop.add_signal_handler(signal.SIGINT, self._interrupt)
         for sig in (signal.SIGTERM, signal.SIGHUP):
             loop.add_signal_handler(sig, me.cancel)
 
@@ -305,19 +463,30 @@ class App:
                       "dot-files; start vigil in a project folder instead", "warn")
         if problem := await sandbox_problem():
             self._say(problem, "err")
+        # Raw mode for the whole session, not only while a prompt is open: Enter typed while vigil is busy stays
+        # Enter, Ctrl-C is a key that a reader or the next prompt handles, and typed keys are not echoed into the
+        # output.
+        # SIGCONT puts raw mode back only while the session runs: after it, the terminal stays in its normal mode
+        # even when the program is stopped and continued while it ends.
+        with self._input.raw_mode():
+            loop.add_signal_handler(signal.SIGCONT, self._continued, [prompt, self._question])
+            try:
+                return await self._session(prompt, history, me)
+            finally:
+                loop.remove_signal_handler(signal.SIGCONT)
+
+    async def _session(self, prompt: PromptSession, history: _History, me: asyncio.Task) -> int:
         try:
-            if self.tunnel.wanted:
-                self._say(f"connecting to {self.cfg.remote}…")
-            await self.tunnel.start()
-            await self._open(*self._first)
-            waiting = await self.session.pending()
-            if waiting:
-                self._say("an approval was waiting when this session was closed:")
-                await self._turn(self.session.resume(await self._ask(waiting)))
+            with self._starting(me.cancel):
+                if self.tunnel.wanted:
+                    self._say(f"connecting to {self.cfg.remote}…")
+                await self.tunnel.start()
+                await self._open(*self._first)
+            await self._waiting()
             interrupted = 0.0
             while True:
                 try:
-                    line = (await prompt.prompt_async()).strip()
+                    line = _valid(await prompt.prompt_async(handle_sigint=False)).strip()
                 except KeyboardInterrupt:
                     if time.monotonic() - interrupted < 3:
                         return 0
@@ -327,6 +496,9 @@ class App:
                 except EOFError:
                     return 0
                 interrupted = 0.0
+                if history.problem:
+                    self._say(sanitize(history.problem), "warn")
+                    history.problem = None
                 if not line:
                     continue
                 self.console.print()
