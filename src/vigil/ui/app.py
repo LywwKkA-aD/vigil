@@ -309,7 +309,9 @@ class App:
                     self._say("no earlier sessions in this workspace")
             elif arg not in {item["id"] for item in known}:
                 self._say(f"no session {sanitize(arg)!r} in this workspace; /resume lists them")
-            elif arg != self.session.id:
+            elif arg == self.session.id:
+                self._say(f"session {arg} is the one open now")
+            else:
                 try:
                     await self._open(arg)
                 except ValueError as problem:                # open in another vigil

@@ -483,3 +483,15 @@ async def test_a_command_typed_with_a_capital_is_not_sent_to_the_model(mock_serv
     assert await term.wait_exit(timeout=30) == 0
     assert srv.requests == []
 
+
+async def test_resume_of_the_session_that_is_open_says_so(mock_server, launch):
+    srv = await mock_server([])
+    term = launch(srv.url)
+    await input_line(term)
+    sid = re.search(r"session (\S+)", term.text())[1]
+    term.send(f"/resume {sid}\r")
+    await term.wait_for(f"› /resume {sid}")
+    await input_line(term)
+    said = after(term, f"› /resume {sid}").split(RULE)[0]
+    assert said.strip(), "no word at all"
+
