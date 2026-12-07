@@ -80,3 +80,10 @@ def test_index_settings_have_defaults_and_the_data_dir_comes_from_the_environmen
 def test_tests_never_use_the_real_data_dir():
     import os
     assert "VIGIL_DATA_DIR" in os.environ and "state-default" not in os.environ["VIGIL_DATA_DIR"]
+
+
+def test_instruction_files_are_all_used_by_default_and_the_setting_takes_only_known_values(tmp_path):
+    assert Config.load(None, workspace=tmp_path).instructions == "all"
+    assert Config.load(None, workspace=tmp_path, instructions="off").instructions == "off"
+    with pytest.raises(ValueError, match="instructions must be one of all, user, off"):
+        Config.load(None, workspace=tmp_path, instructions="none")

@@ -7,6 +7,7 @@ from pathlib import Path
 
 EFFORTS = ("off", "high", "xhigh")
 THEMES = ("ember", "ember-light", "terminal")
+INSTRUCTIONS = ("all", "user", "off")
 _TRUE, _FALSE = {"true", "yes", "on", "1"}, {"false", "no", "off", "0"}
 
 
@@ -49,6 +50,8 @@ class Config:
     models_command: str = ""         # the command that takes start | stop | status, e.g. ~/Llm/run/models.sh
     embed_url: str = "http://127.0.0.1:8092/v1"   # OpenAI-style /embeddings endpoint for the document index
     embed_model: str = "Qwen3-Embedding-0.6B"      # sent as the model name; vectors of another model are not mixed
+    instructions: str = "all"        # instruction files: all (the engineer's own and trusted workspace files),
+                                     # user (only ~/.config/vigil/instructions.md) or off (none; measurements use this)
 
     @classmethod
     def load(cls, path: Path | None = None, **overrides) -> "Config":
@@ -76,6 +79,8 @@ class Config:
             raise ValueError(f"theme must be one of {', '.join(THEMES)}, got {cfg.theme!r}")
         if cfg.reasoning_effort not in EFFORTS:
             raise ValueError(f"reasoning_effort must be one of {', '.join(EFFORTS)}, got {cfg.reasoning_effort!r}")
+        if cfg.instructions not in INSTRUCTIONS:
+            raise ValueError(f"instructions must be one of {', '.join(INSTRUCTIONS)}, got {cfg.instructions!r}")
         return cfg
 
 
