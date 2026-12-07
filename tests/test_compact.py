@@ -141,3 +141,16 @@ async def test_vigil_notes_are_labelled_as_notes_and_not_as_the_engineers_words(
     assert "ENGINEER:\nwrite a parser" in record and "VIGIL NOTE:\n" + RUN_IT in record
     assert "ENGINEER:\n" + RUN_IT not in record
     assert "VIGIL NOTE" in system and "not the engineer's" in system
+
+
+async def test_the_request_is_not_repeated_when_it_is_still_in_the_kept_part(mock_server, tmp_path):
+    srv = await mock_server([{"content": SUMMARY}, {"content": SUMMARY}])
+    kept = [HumanMessage("the latest request"), AIMessage("ok")]
+    _, (update, _) = await compact_directly(srv, tmp_path, [HumanMessage("old request"), AIMessage("a" * 6000), *kept])
+    head = update[1]
+    assert "old request" not in head.content and "word for word" not in head.content
+    assert [m.content for m in update[2:]] == ["the latest request", "ok"]
+    notes = [HumanMessage("old request"), AIMessage("a" * 6000), HumanMessage(RUN_IT, additional_kwargs={NOTE: "ran_code"}),
+             AIMessage("done")]
+    _, (update, _) = await compact_directly(srv, tmp_path, notes)
+    assert update[1].content.endswith("word for word:\nold request")      # a note in the kept part is not a request
