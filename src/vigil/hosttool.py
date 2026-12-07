@@ -1,4 +1,5 @@
 """The two command tools: `run` (sandboxed, free to use) and `run_host` (unsandboxed, always approved first)."""
+import asyncio
 import atexit
 import os
 import shutil
@@ -58,11 +59,14 @@ def make_run(cfg: Config) -> BaseTool:
 
 
 def make_run_host(cfg: Config) -> BaseTool:
+    one_at_a_time = asyncio.Lock()
+
     @tool("run_host", description=(
         "Run a bash command OUTSIDE the sandbox, in the workspace directory, with network access and the engineer's "
         f"environment and credentials. The engineer must approve each call before it runs. Stopped after {cfg.run_timeout} s."))
     async def run_host(command: str) -> str:
-        return _format(await run_command([SHELL, "-c", command], cwd=str(cfg.workspace), env=dict(os.environ),
-                                         timeout=cfg.run_timeout, max_output_bytes=OUTPUT_BYTES))
+        async with one_at_a_time:     # the calls of one reply start together; run them in the order they were asked
+            return _format(await run_command([SHELL, "-c", command], cwd=str(cfg.workspace), env=dict(os.environ),
+                                             timeout=cfg.run_timeout, max_output_bytes=OUTPUT_BYTES))
 
     return run_host
