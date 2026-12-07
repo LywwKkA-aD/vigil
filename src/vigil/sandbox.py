@@ -23,9 +23,10 @@ HOMEBREW = Path("/home/linuxbrew/.linuxbrew")         # Homebrew on Linux: under
 def tool_dirs(setting: str) -> tuple[Path, ...]:
     """The directories of extra programs to show read-only inside the sandbox (Config.tool_dirs): `auto` is the
     Homebrew prefix when there is one, `off` or nothing is none, anything else names the directories, separated
-    by `:`. A directory that does not exist is left out."""
+    by `:`. A directory that does not exist or cannot be entered is left out (os.path.isdir: Path.is_dir raises
+    PermissionError, for example on the Homebrew prefix of another user)."""
     names = [str(HOMEBREW)] if setting == "auto" else [] if setting in ("", "off") else setting.split(":")
-    return tuple(Path(name) for name in names if name and Path(name).is_dir())
+    return tuple(Path(name) for name in names if name and os.path.isdir(name) and os.access(name, os.R_OK | os.X_OK))
 
 
 # Models write bash (arrays, here-strings, [[ ]], process substitution); a plain sh would fail on those.
@@ -175,7 +176,7 @@ def sandbox_argv(workspace: Path, command: str, *, memory_mb: int = 0, processes
     command; without it every command gets an empty /tmp. `tools`: directories of extra programs (see tool_dirs),
     shown read-only where they are, their bin and sbin put LAST on the PATH so that the system's programs win."""
     ws = str(workspace)
-    path = PATH + "".join(f":{folder / sub}" for folder in tools for sub in ("bin", "sbin") if (folder / sub).is_dir())
+    path = PATH + "".join(f":{folder / sub}" for folder in tools for sub in ("bin", "sbin") if os.path.isdir(folder / sub))
     argv: list[str] = []
     if (memory_mb or processes) and limits_available():
         argv += _scope()
