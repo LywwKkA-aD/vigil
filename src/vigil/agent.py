@@ -1,5 +1,5 @@
 """Assembly of the agent: the framework's loop and middleware, plus our model client, repair and command tools."""
-import os
+import secrets
 from pathlib import Path
 
 import openai
@@ -10,6 +10,7 @@ from langchain.agents import create_agent
 from langchain.agents.middleware import (AgentMiddleware, HumanInTheLoopMiddleware, ModelCallLimitMiddleware,
                                          ModelRetryMiddleware, ToolErrorMiddleware)
 
+from vigil.artifacts import session_dir
 from vigil.budget import StepBudget
 from vigil.checks import RanCodeCheck, RequirementCheck
 from vigil.compact import Compaction, ThinkingSent
@@ -51,9 +52,10 @@ class RealPaths(AgentMiddleware):
 
 def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
                 session_allow: set[tuple[str, str]] | None = None, extra_middleware: tuple = (),
-                frame: Frame | None = None):
+                frame: Frame | None = None, session_id: str | None = None):
     """`session_allow` holds (command, workspace) pairs the user allowed for this session; it is read at call time.
-    `frame`: what a session fixed at its start (tools, prompt sections); a session passes the same one every time."""
+    `frame`: what a session fixed at its start (tools, prompt sections); a session passes the same one every time.
+    `session_id` names the folder of set-aside files; without it the agent gets a new folder of its own."""
     workspace = Path(cfg.workspace)
     frame = frame or make_frame(cfg)
     model = model or make_model(cfg)
@@ -62,12 +64,10 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
     def needs_approval(request) -> bool:
         return (request.tool_call["args"].get("command"), str(workspace)) not in allow
 
-    # File tools see the workspace; tool output that is too long for the conversation is set aside under the state
-    # directory and shown to the model as /.vigil/..., so nothing appears in the user's project.
-    artifacts = Path(cfg.state_dir) / "artifacts"
-    for private in (Path(cfg.state_dir), artifacts):
-        private.mkdir(parents=True, exist_ok=True)
-        os.chmod(private, 0o700)
+    # File tools see the workspace; tool output that is too long for the conversation is set aside in this session's
+    # folder under the state directory and shown to the model as /.vigil/..., so nothing appears in the user's project.
+    session_id = session_id or "agent-" + secrets.token_hex(4)
+    artifacts = session_dir(cfg, session_id)
     files = CompositeBackend(default=FilesystemBackend(root_dir=workspace, virtual_mode=True),
                              routes={"/.vigil/": FilesystemBackend(root_dir=artifacts, virtual_mode=True),
                                      # the same directory that sandboxed commands see as /tmp
@@ -88,7 +88,7 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
             tool_token_limit_before_evict=4000),
         HumanInTheLoopMiddleware(gated, interrupt_mode="per_call"),
         ModelCallLimitMiddleware(run_limit=cfg.run_limit, exit_behavior="end"),
-        Compaction(cfg, model),
+        Compaction(cfg, model, session_id),
         ToolErrorMiddleware(_tool_error),
         RealPaths(workspace),
         # A connection that fails is tried again; a server that took the request and stayed silent is not: it is most

@@ -4,7 +4,7 @@ import pytest
 
 from tests.conftest import DOWN
 from vigil.index.embed import Embedder
-from vigil.index.store import Index, IndexProblem, search
+from vigil.index.store import Index, IndexProblem, has_documents, search
 
 ATTACK = """# OS Credential Dumping: LSASS Memory
 
@@ -227,6 +227,31 @@ def test_a_missing_index_is_empty_and_is_not_created(tmp_path):
     path = tmp_path / "none" / "index.db"
     result = search(Index.open_existing(path), "anything", 5, None)
     assert result.hits == [] and result.empty and not path.exists()
+
+
+def test_has_documents_is_false_for_a_missing_an_empty_or_a_damaged_index_and_creates_nothing(tmp_path):
+    missing = tmp_path / "none" / "index.db"
+    assert has_documents(missing) is False and not missing.parent.exists()
+    Index(tmp_path / "empty" / "index.db").close()
+    assert has_documents(tmp_path / "empty" / "index.db") is False
+    (tmp_path / "damaged.db").write_bytes(b"this is not a database" * 100)
+    assert has_documents(tmp_path / "damaged.db") is False
+    assert sorted(p.name for p in (tmp_path / "empty").iterdir()) == ["index.db"]
+
+
+def test_has_documents_is_true_once_a_document_is_indexed_and_leaves_no_files_behind(index, corpus):
+    index.add_source("c", corpus)
+    index.sync("c")
+    index.close()
+    before = sorted(p.name for p in index.path.parent.iterdir())
+    assert has_documents(index.path) is True
+    assert sorted(p.name for p in index.path.parent.iterdir()) == before
+
+
+def test_has_documents_sees_what_an_open_writer_has_committed(index, corpus):
+    index.add_source("c", corpus)
+    index.sync("c")                                   # still open: the chunks may sit in the write-ahead log only
+    assert has_documents(index.path) is True
 
 
 def test_a_damaged_index_file_is_a_plain_problem(tmp_path):

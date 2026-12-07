@@ -8,14 +8,13 @@ dropped in one batch, down to half of the context, with no model call. Thinking 
 changed on a step of its own, so the prompt cache is rebuilt once per batch."""
 import json
 import os
-import re
-from pathlib import Path
 
 from langchain.agents.middleware import AgentMiddleware, ModelResponse
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, RemoveMessage, SystemMessage, ToolMessage
-from langgraph.config import get_config, get_stream_writer
+from langgraph.config import get_stream_writer
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
+from vigil.artifacts import session_dir
 from vigil.config import Config
 from vigil.thinking import sent_thinking
 
@@ -135,11 +134,12 @@ def _record(messages: list[AnyMessage], result_chars: int | None) -> str:
 
 
 def _save(cfg: Config, session_id: str, text: str) -> str:
-    """Write the replaced part where the model's file tools can read it; returns the path as the model sees it."""
-    folder = Path(cfg.state_dir) / "artifacts" / "history"
-    folder.mkdir(parents=True, exist_ok=True)
+    """Write the replaced part into the session's own folder, where the model's file tools can read it; returns the
+    path as the model sees it."""
+    folder = session_dir(cfg, session_id) / "history"
+    folder.mkdir(exist_ok=True)
     os.chmod(folder, 0o700)
-    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", session_id)
+    safe = folder.parent.name
     number = 1 + sum(1 for p in folder.iterdir() if p.name.startswith(safe + "-"))
     name = f"{safe}-{number}.md"
     fd = os.open(folder / name, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
@@ -185,9 +185,9 @@ async def compact(messages: list[AnyMessage], model, cfg: Config, session_id: st
 class Compaction(AgentMiddleware):
     """Before a model call that would get too close to the context size, compact first."""
 
-    def __init__(self, cfg: Config, model) -> None:
+    def __init__(self, cfg: Config, model, session_id: str) -> None:
         super().__init__()
-        self.cfg, self.model = cfg, model
+        self.cfg, self.model, self.session_id = cfg, model, session_id
 
     async def abefore_model(self, state, runtime):
         messages = state["messages"]
@@ -204,7 +204,7 @@ class Compaction(AgentMiddleware):
                    "replies": dropped})
             return {"messages": update}
         try:
-            done = await compact(messages, self.model, self.cfg, str(get_config()["configurable"].get("thread_id", "session")))
+            done = await compact(messages, self.model, self.cfg, self.session_id)
         except RuntimeError as problem:
             write({"type": "compaction", "error": str(problem)})
             return None

@@ -209,3 +209,8 @@ async def test_the_engineers_environment_is_not_pasted_into_a_sandboxed_command(
     monkeypatch.setenv("VIGIL_TEST_SECRET", "hunter2")
     r = await run_sandboxed(tmp_path, 'echo "v=${VIGIL_TEST_SECRET}" "h=${HOME}"', memory_mb=512, processes=64)
     assert "hunter2" not in r.output and r.output.split() == ["v=", f"h={tmp_path.resolve()}"]
+
+
+async def test_programs_in_sbin_are_on_the_path(tmp_path):
+    r = await run_sandboxed(tmp_path, 'echo "PATH=$PATH"')
+    assert "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\n" in r.output

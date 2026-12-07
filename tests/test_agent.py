@@ -46,7 +46,7 @@ async def test_history_is_append_only_and_tools_and_system_prompt_never_change(m
     system = reqs[0]["messages"][0]
     assert system["role"] == "system" and "2026" not in system["content"]
     names = sorted(t["function"]["name"] for t in reqs[0]["tools"])
-    assert names == ["edit_file", "glob", "grep", "lookup", "ls", "read_file", "run", "run_host", "write_file"]
+    assert names == ["edit_file", "glob", "grep", "ls", "read_file", "run", "run_host", "write_file"]   # no index: no lookup
 
 
 async def test_run_host_waits_for_approval_and_runs_after_it(mock_server, tmp_path):
@@ -171,3 +171,9 @@ async def test_file_tools_accept_the_real_path_of_the_workspace_as_well(mock_ser
     _, _, _, srv = await start(mock_server, tmp_path, script, check_ran_code=False)
     assert "alpha-bravo" in srv.requests[1]["messages"][-1]["content"]
     assert "notes.txt" in srv.requests[2]["messages"][-1]["content"]
+
+
+async def test_the_run_tool_tells_the_model_to_wrap_slow_experiments_in_a_short_timeout(mock_server, tmp_path):
+    _, _, _, srv = await start(mock_server, tmp_path, [{"content": "hi"}], check_ran_code=False, run_timeout=90)
+    run = next(t["function"] for t in srv.requests[0]["tools"] if t["function"]["name"] == "run")
+    assert "`timeout 20`" in run["description"] and "90 s" in run["description"]
