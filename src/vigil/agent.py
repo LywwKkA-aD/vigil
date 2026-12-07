@@ -27,7 +27,7 @@ from vigil.hosttool import make_run, make_run_host, scratch
 from vigil.index.lookup import make_lookup
 from vigil.model import LocalChat, make_model, silent
 from vigil.prompts import system_prompt
-from vigil.sandbox import home_inside
+from vigil.sandbox import home_inside, kept_read_only
 from vigil.repair import ToolCallRepair
 from vigil.skilltool import make_skill_tool
 
@@ -134,10 +134,13 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
         gated["write_file"] = gated["edit_file"] = {"allowed_decisions": ["approve", "reject"]}
 
     # Started in ~ (or above it): the engineer's dot-files and dot-folders are not the model's to write, as in the sandbox.
+    # So are vigil's own config and state folders and what the home's dot-entries link to, where the workspace holds them.
     home, own = home_inside(workspace), []
     if home is not None:
         prefix = "" if home == workspace else "/" + home.relative_to(workspace).as_posix()
         own = [f"{prefix}/.*", f"{prefix}/.*/**"]
+    for kept in kept_read_only(workspace, Path(cfg.state_dir)):
+        own += [f"/{kept.relative_to(workspace.resolve()).as_posix()}", f"/{kept.relative_to(workspace.resolve()).as_posix()}/**"]
     environment = any(section.startswith(ENVIRONMENT) for section in frame.sections)
     middleware = [
         PatchToolCallsMiddleware(),      # a call left without a result (cancel, unanswered approval) gets one

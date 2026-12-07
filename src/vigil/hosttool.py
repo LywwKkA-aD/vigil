@@ -48,7 +48,8 @@ def make_run(cfg: Config) -> BaseTool:
         "in `timeout 20`. Very long output keeps its beginning and its end."))
     async def run(command: str) -> str:
         result = await run_sandboxed(cfg.workspace, command, timeout=cfg.run_timeout, max_output_bytes=OUTPUT_BYTES,
-                                     memory_mb=cfg.sandbox_memory_mb, processes=cfg.sandbox_processes, scratch=scratch(cfg))
+                                     memory_mb=cfg.sandbox_memory_mb, processes=cfg.sandbox_processes, scratch=scratch(cfg),
+                                     state_dir=Path(cfg.state_dir))
         if why := failed_start(result):
             return (f"The sandbox could not start, so the command did not run ({why}). This is not a fault of the "
                     "command; tell the engineer, `vigil doctor` shows the cause.")

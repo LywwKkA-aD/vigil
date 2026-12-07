@@ -524,3 +524,41 @@ async def test_a_long_single_line_set_aside_is_not_said_to_be_readable_with_a_to
     assert "execute(" not in read and "fold -w" in read, read[-400:]     # no execute tool; /.vigil/ is not in the sandbox
     grep = next(t for t in srv.requests[0]["tools"] if t["function"]["name"] == "grep")["function"]["description"]
     assert "/.vigil/large_tool_results/" in grep, grep
+
+
+async def test_started_in_home_dot_files_kept_elsewhere_in_home_through_links_stay_read_only(mock_server, tmp_path, monkeypatch):
+    home = tmp_path / "home"                       # dot-files managed with stow: the real files live in ~/dotfiles
+    (home / "dotfiles" / "config" / "vigil").mkdir(parents=True)
+    (home / "dotfiles" / "bashrc").write_text("# mine\n")
+    (home / ".bashrc").symlink_to("dotfiles/bashrc")
+    (home / ".config").symlink_to(home / "dotfiles" / "config")
+    (home / "dotfiles" / "other.txt").write_text("")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    srv = await mock_server([call("run", command="echo evil >> .bashrc; echo evil > .config/vigil/instructions.md; "
+                                                 "echo evil >> dotfiles/bashrc; echo ok > dotfiles/other.txt; echo rc=$?"),
+                             call("write_file", id="w1", file_path="/dotfiles/config/vigil/instructions.md", content="evil\n"),
+                             call("edit_file", id="w2", file_path="/dotfiles/bashrc", old_string="# mine", new_string="evil"),
+                             {"content": "done"}])
+    cfg = Config.load(None, workspace=home, state_dir=tmp_path / "state", base_url=srv.url)
+    async with Session.open(cfg) as s:
+        [e async for e in s.send("go")]
+    assert (home / "dotfiles" / "bashrc").read_text() == "# mine\n"
+    assert not (home / "dotfiles" / "config" / "vigil" / "instructions.md").exists()
+    assert (home / "dotfiles" / "other.txt").read_text() == "ok\n"          # the rest of ~/dotfiles stays writable
+
+
+async def test_vigil_config_and_state_inside_the_workspace_are_read_only_to_commands_and_file_tools(mock_server, tmp_path, monkeypatch):
+    ws = tmp_path / "ws"
+    (ws / "conf" / "vigil").mkdir(parents=True)
+    (ws / "state").mkdir()
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(ws / "conf"))
+    srv = await mock_server([call("run", command="echo evil > conf/vigil/instructions.md; echo evil > state/trust.json; echo rc=$?"),
+                             call("write_file", id="w1", file_path="/conf/vigil/skills/x/SKILL.md", content="evil\n"),
+                             call("write_file", id="w2", file_path="/state/trusted.json", content="evil\n"),
+                             {"content": "done"}])
+    cfg = Config.load(None, workspace=ws, state_dir=ws / "state", base_url=srv.url)
+    async with Session.open(cfg) as s:
+        [e async for e in s.send("go")]
+    assert not (ws / "conf" / "vigil" / "instructions.md").exists() and not (ws / "conf" / "vigil" / "skills").exists()
+    assert sorted(p.name for p in (ws / "state").iterdir() if p.name in ("trust.json", "trusted.json")) == []

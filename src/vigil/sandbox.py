@@ -93,8 +93,33 @@ def _home_guard(workspace: Path) -> list[str]:
     return args
 
 
-def _protections(workspace: Path) -> list[str]:
+def kept_read_only(workspace: Path, state_dir: Path | None = None) -> list[Path]:
+    """What no command or file tool may change although it lies in the workspace: vigil's own instructions, skills and
+    trust records (its config folder and state folder), and, when the workspace holds the home folder, what the home's
+    dot-files and dot-folders lead to when they are links (dot-files kept in ~/dotfiles, as stow does)."""
+    workspace = Path(workspace).resolve()
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "vigil"
+    default_state = Path(os.environ.get("VIGIL_STATE_DIR") or Path.home() / ".local/state/vigil")
+    candidates = [config, default_state, *([state_dir] if state_dir else [])]
+    home = home_inside(workspace)
+    if home is not None:
+        try:
+            candidates += [Path(entry.path) for entry in os.scandir(home) if entry.name.startswith(".") and entry.is_symlink()]
+        except OSError:
+            pass
+    kept: list[Path] = []
+    for candidate in candidates:
+        real = Path(os.path.realpath(candidate))
+        if (real.exists() and real.is_relative_to(workspace) and not workspace.is_relative_to(real)
+                and not (home and home.is_relative_to(real)) and real not in kept):
+            kept.append(real)
+    return kept
+
+
+def _protections(workspace: Path, state_dir: Path | None = None) -> list[str]:
     args: list[str] = _home_guard(workspace)
+    for path in kept_read_only(workspace, state_dir):             # before the .env hiding below, which must stay on top
+        args += ["--ro-bind", str(path), str(path)]
     covered: set[str] = set()
     for root, dirs, files in os.walk(workspace):
         for name in (*dirs, *files):
@@ -134,7 +159,7 @@ _WRAPPER = (
 
 
 def sandbox_argv(workspace: Path, command: str, *, memory_mb: int = 0, processes: int = 0,
-                 scratch: Path | None = None) -> list[str]:
+                 scratch: Path | None = None, state_dir: Path | None = None) -> list[str]:
     """`scratch`: a directory to show as /tmp, so that files a command leaves there are still there for the next
     command; without it every command gets an empty /tmp."""
     ws = str(workspace)
@@ -152,13 +177,14 @@ def sandbox_argv(workspace: Path, command: str, *, memory_mb: int = 0, processes
         *(["--bind", str(scratch), "/tmp"] if scratch else ["--tmpfs", "/tmp"]),
         "--tmpfs", "/run", "--tmpfs", "/home", "--tmpfs", "/root",
         "--bind", ws, ws, "--chdir", ws,              # after the tmpfs mounts: a workspace under /home or /tmp stays visible
-        *_protections(workspace),
+        *_protections(workspace, state_dir),
         "--clearenv", "--setenv", "PATH", PATH, "--setenv", "HOME", ws, "--setenv", "LANG", "C.UTF-8",
         "--", SHELL, "-c", _WRAPPER, SHELL, command]
 
 
 async def run_sandboxed(workspace: Path, command: str, *, timeout: float = 120, max_output_bytes: int = 60_000,
-                        memory_mb: int = 0, processes: int = 0, scratch: Path | None = None) -> ShellResult:
+                        memory_mb: int = 0, processes: int = 0, scratch: Path | None = None,
+                        state_dir: Path | None = None) -> ShellResult:
     workspace = Path(workspace).resolve()
-    argv = sandbox_argv(workspace, command, memory_mb=memory_mb, processes=processes, scratch=scratch)
+    argv = sandbox_argv(workspace, command, memory_mb=memory_mb, processes=processes, scratch=scratch, state_dir=state_dir)
     return await run_command(argv, cwd=str(workspace), env=dict(os.environ), timeout=timeout, max_output_bytes=max_output_bytes)
