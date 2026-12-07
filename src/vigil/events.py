@@ -1,0 +1,97 @@
+"""One flat stream of JSON-serialisable events for a run; the terminal, the headless runner and the log all read it.
+
+Event types: thinking_delta, text_delta {text}; tool_call {id, name, args[, error]}; tool_result {id, name, text, ok};
+approval_request {id, name, args}; requirements {items}; check {kind, unmet}; usage {prompt_tokens,
+completion_tokens, tok_per_s, first_token_s}; error {text}; done {reason: answer | approval | error | cancelled}.
+"""
+import time
+from typing import Any, AsyncIterator
+
+import openai
+from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
+
+UNREACHABLE = "model server is not reachable at {url}; start it with /model start"
+
+
+def _text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(b if isinstance(b, str) else str(b.get("text", "")) for b in content if isinstance(b, (str, dict)))
+    return str(content)
+
+
+def error_text(exc: BaseException, base_url: str) -> str:
+    seen: set[int] = set()
+    cause: BaseException | None = exc
+    while cause is not None and id(cause) not in seen:          # the framework may wrap the connection error
+        if isinstance(cause, (openai.APIConnectionError, ConnectionError)):
+            return UNREACHABLE.format(url=base_url)
+        seen.add(id(cause))
+        cause = cause.__cause__ or cause.__context__
+    if isinstance(exc, openai.APIStatusError):
+        return f"model server answered with an error (HTTP {exc.status_code}): {exc.message}"
+    return f"{type(exc).__name__}: {exc}"
+
+
+async def stream_events(agent, input: Any, config: dict, *, base_url: str = "") -> AsyncIterator[dict]:
+    reason = "answer"
+    call_started = time.monotonic()        # when the current model call was sent
+    first_token: float | None = None       # when its first piece arrived
+    text_streamed = False
+    try:
+        async for mode, payload in agent.astream(input, config, stream_mode=["messages", "updates", "custom"]):
+            if mode == "messages":
+                chunk = payload[0]
+                if not isinstance(chunk, AIMessageChunk):
+                    continue
+                thinking = chunk.additional_kwargs.get("reasoning_content")
+                text = _text(chunk.content)
+                if first_token is None and (thinking or text or chunk.tool_call_chunks):
+                    first_token = time.monotonic()
+                if thinking:
+                    yield {"type": "thinking_delta", "text": thinking}
+                if text:
+                    text_streamed = True
+                    yield {"type": "text_delta", "text": text}
+            elif mode == "custom":
+                if isinstance(payload, dict) and isinstance(payload.get("type"), str):
+                    yield payload
+            else:
+                for node, update in payload.items():
+                    if node == "__interrupt__":
+                        for pending in update:
+                            reason = "approval"
+                            yield approval_event(pending)
+                        continue
+                    messages = update.get("messages") if isinstance(update, dict) else None
+                    for msg in messages if isinstance(messages, list) else []:
+                        if isinstance(msg, AIMessage):
+                            now = time.monotonic()
+                            if _text(msg.content) and not text_streamed:      # a message a middleware wrote, not the model
+                                yield {"type": "text_delta", "text": _text(msg.content)}
+                            if node == "model":
+                                used = msg.usage_metadata or {}
+                                out = used.get("output_tokens")
+                                seconds = now - first_token if first_token is not None else 0.0
+                                yield {"type": "usage", "prompt_tokens": used.get("input_tokens"), "completion_tokens": out,
+                                       "tok_per_s": round(out / seconds, 1) if out and seconds > 0 else None,
+                                       "first_token_s": round(first_token - call_started, 2) if first_token is not None else None}
+                            for c in msg.tool_calls:
+                                yield {"type": "tool_call", "id": c["id"], "name": c["name"], "args": c["args"]}
+                            for c in msg.invalid_tool_calls:
+                                yield {"type": "tool_call", "id": c["id"], "name": c["name"] or "unknown", "args": c["args"], "error": c["error"]}
+                            call_started, first_token, text_streamed = now, None, False
+                        elif isinstance(msg, ToolMessage):
+                            yield {"type": "tool_result", "id": msg.tool_call_id, "name": msg.name or "", "text": _text(msg.content),
+                                   "ok": msg.status != "error"}
+                            call_started, first_token, text_streamed = time.monotonic(), None, False
+    except Exception as exc:       # noqa: BLE001 - every failure of a run becomes one plain event
+        reason = "error"
+        yield {"type": "error", "text": error_text(exc, base_url)}
+    yield {"type": "done", "reason": reason}
+
+
+def approval_event(pending) -> dict:
+    value = pending.value if isinstance(pending.value, dict) else {}
+    return {"type": "approval_request", "id": pending.id, "name": value.get("name", ""), "args": value.get("args", {})}

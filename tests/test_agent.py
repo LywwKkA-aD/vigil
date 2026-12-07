@@ -101,3 +101,37 @@ async def test_tool_exception_goes_back_to_the_model_instead_of_crashing(mock_se
     script = [call("read_file", file_path="/no-such-file.txt"), call("run"), {"content": "done"}]
     _, _, out, srv = await start(mock_server, tmp_path, script)
     assert out["messages"][-1].content == "done" and len(srv.requests) == 3
+
+
+CODE = "```python\nprint(1)\n```"
+
+
+async def test_code_answer_is_sent_back_by_default_and_not_when_switched_off(mock_server, tmp_path):
+    _, _, _, srv = await start(mock_server, tmp_path, [{"content": CODE}, {"content": CODE}])
+    assert len(srv.requests) == 2
+    _, _, _, srv = await start(mock_server, tmp_path, [{"content": CODE}], check_ran_code=False)
+    assert len(srv.requests) == 1
+
+
+async def test_requirement_check_is_wired_in_by_its_setting(mock_server, tmp_path):
+    script = [{"content": '["answer in one word"]'}, {"content": "yes"}, {"content": '[{"item": 1, "met": true, "evidence": "yes"}]'}]
+    _, _, out, srv = await start(mock_server, tmp_path, script, check_requirements=True)
+    assert len(srv.requests) == 3 and out["messages"][-1].content == "yes"
+
+
+async def test_huge_tool_output_is_set_aside_outside_the_workspace_and_stays_readable(mock_server, tmp_path):
+    ws, state = tmp_path / "ws", tmp_path / "state"
+    ws.mkdir()
+    srv = await mock_server([call("run", command="seq 1 9000"), {"content": "noted"}])
+    cfg = Config.load(None, workspace=ws, state_dir=state, base_url=srv.url)
+    agent = build_agent(cfg, InMemorySaver())
+    thread = {"configurable": {"thread_id": "t"}}
+    await agent.ainvoke({"messages": [HumanMessage("go")]}, thread)
+    result = srv.requests[1]["messages"][-1]["content"]
+    assert len(result) < 20_000 and "/.vigil/large_tool_results/" in result
+    assert list(ws.iterdir()) == []                                  # nothing appears in the user's project
+    assert (state.stat().st_mode & 0o777, (state / "artifacts").stat().st_mode & 0o777) == (0o700, 0o700)
+    path = result[result.index("/.vigil/large_tool_results/"):].split()[0].rstrip(".,;:)'\"`")
+    srv.script += [call("grep", pattern="8999", path=path, output_mode="content"), {"content": "found"}]
+    await agent.ainvoke({"messages": [HumanMessage("look it up")]}, thread)
+    assert "8999" in srv.requests[3]["messages"][-1]["content"]

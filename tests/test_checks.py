@@ -20,7 +20,7 @@ def call(name, **args):
 
 async def go(mock_server, tmp_path, script, make_checks, request="write it"):
     srv = await mock_server(script)
-    cfg = Config.load(None, workspace=tmp_path, base_url=srv.url)
+    cfg = Config.load(None, workspace=tmp_path, base_url=srv.url, check_ran_code=False)
     agent = build_agent(cfg, InMemorySaver(), extra_middleware=tuple(make_checks(make_model(cfg))))
     events = []
     async for mode, payload in agent.astream({"messages": [HumanMessage(request)]}, {"configurable": {"thread_id": "t"}},
@@ -110,3 +110,8 @@ async def test_side_requests_do_not_carry_the_conversation_or_tools(mock_server,
     _, srv, _ = await go(mock_server, tmp_path, [EXTRACT, {"content": "v1"}, ALL_MET], requirements)
     assert "tools" not in srv.requests[0] and "tools" not in srv.requests[2]
     assert "tools" in srv.requests[1]
+
+
+async def test_ran_code_check_reports_itself_as_an_event(mock_server, tmp_path):
+    _, _, events = await go(mock_server, tmp_path, [{"content": CODE_ANSWER}, {"content": CODE_ANSWER}], ran_code)
+    assert events == [{"type": "check", "kind": "ran_code", "unmet": ["code was not run after it was written or changed"]}]

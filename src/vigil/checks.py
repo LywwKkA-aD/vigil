@@ -56,6 +56,7 @@ class RanCodeCheck(AgentMiddleware):
         stale_edit = bool(edits) and (not runs or runs[-1] < edits[-1])
         if not stale_edit and not (code_in_answer and not runs):
             return None
+        runtime.stream_writer({"type": "check", "kind": "ran_code", "unmet": ["code was not run after it was written or changed"]})
         return {"messages": [HumanMessage(RUN_IT, additional_kwargs={NOTE: "ran_code"})], "jump_to": "model"}
 
 
@@ -113,7 +114,7 @@ class RequirementCheck(AgentMiddleware):
         if verdicts is not None and all(isinstance(v, dict) for v in verdicts):
             unmet = [(v.get("item"), v.get("evidence") or "") for v in verdicts
                      if v.get("met") is False and isinstance(v.get("item"), int) and 1 <= v["item"] <= len(items)]
-        runtime.stream_writer({"type": "check", "total": len(items),
+        runtime.stream_writer({"type": "check", "kind": "requirements", "total": len(items),
                                "unmet": None if unmet is None else [items[i - 1] for i, _ in unmet]})
         if not unmet:
             return None

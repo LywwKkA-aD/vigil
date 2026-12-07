@@ -12,14 +12,16 @@ def _chunks(text, n):
 
 
 class MockServer:
-    def __init__(self, script):
+    def __init__(self, script, port=0):
+        self.port = port
         self.script = list(script)
         self.requests = []
+        self.dropped = 0          # requests the client closed while the reply was delayed
         self._server = None
         self.url = ""
 
     async def start(self):
-        self._server = await asyncio.start_server(self._handle, "127.0.0.1", 0)
+        self._server = await asyncio.start_server(self._handle, "127.0.0.1", self.port)
         port = self._server.sockets[0].getsockname()[1]
         self.url = f"http://127.0.0.1:{port}/v1"
 
@@ -37,7 +39,7 @@ class MockServer:
             if method == "GET" and path.endswith("/models"):
                 await self._json(writer, 200, {"object": "list", "data": [{"id": "mock", "object": "model"}]})
             elif method == "POST" and path.endswith("/chat/completions"):
-                await self._chat(writer, json.loads(body or b"{}"))
+                await self._chat(reader, writer, json.loads(body or b"{}"))
             else:
                 await self._json(writer, 404, {"error": {"message": "not found"}})
         except (asyncio.IncompleteReadError, ConnectionError):
@@ -51,13 +53,18 @@ class MockServer:
                      f"Connection: close\r\n\r\n".encode() + data)
         await writer.drain()
 
-    async def _chat(self, writer, req):
+    async def _chat(self, reader, writer, req):
         self.requests.append(req)
         if not self.script:
             return await self._json(writer, 500, {"error": {"message": "mock script exhausted"}})
         reply = self.script.pop(0)
-        if reply.get("delay"):
-            await asyncio.sleep(reply["delay"])
+        if reply.get("delay"):                      # wait, but notice when the client closes the connection
+            gone = asyncio.ensure_future(reader.read(1))
+            await asyncio.wait([gone], timeout=reply["delay"])
+            if gone.done():
+                self.dropped += 1
+                return
+            gone.cancel()
         if reply.get("status", 200) != 200:
             return await self._json(writer, reply["status"], {"error": {"message": reply.get("error", "error"), "type": "invalid_request_error"}})
         calls = reply.get("tool_calls") or []

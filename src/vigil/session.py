@@ -1,0 +1,201 @@
+"""A session: one conversation thread with its checkpoints (resume, undo) and its audit log.
+
+State lives under `cfg.state_dir` (0700): `checkpoints.sqlite` for every session, `sessions/<id>.jsonl` per session.
+"""
+import asyncio
+import json
+import os
+import re
+import secrets
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, AsyncIterator
+
+from langchain_core.messages import HumanMessage, RemoveMessage
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+from langgraph.types import Command
+
+from vigil.agent import build_agent
+from vigil.checks import NOTE
+from vigil.config import Config
+from vigil.events import approval_event, stream_events
+
+_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+
+
+def _private_dir(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    os.chmod(path, 0o700)
+
+
+def _private_file(path: Path) -> None:
+    os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))
+    os.chmod(path, 0o600)
+
+
+def _is_request(msg: Any) -> bool:
+    return isinstance(msg, HumanMessage) and not msg.additional_kwargs.get(NOTE)
+
+
+class Session:
+    def __init__(self, cfg: Config, session_id: str, saver, log_path: Path, model=None) -> None:
+        self.cfg, self.id, self._saver, self._log_path, self._model = cfg, session_id, saver, log_path, model
+        self.allow: set[tuple[str, str]] = set()          # (command, workspace) pairs allowed for this session
+        self.agent = build_agent(cfg, saver, model=model, session_allow=self.allow)
+        self._config = {"configurable": {"thread_id": session_id}, "recursion_limit": cfg.run_limit * 12 + 50}
+        self._task: asyncio.Task | None = None
+        self._buffer: tuple[str, list[str]] | None = None  # consecutive deltas, written to the log as one record
+
+    @staticmethod
+    def latest(cfg: Config) -> str | None:
+        """The most recent session of this workspace."""
+        logs = sorted((Path(cfg.state_dir) / "sessions").glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
+        for path in logs:
+            try:
+                with path.open() as f:
+                    head = json.loads(f.readline())
+            except (OSError, ValueError):
+                continue
+            if head.get("workspace") == str(cfg.workspace):
+                return path.stem
+        return None
+
+    @classmethod
+    @asynccontextmanager
+    async def open(cls, cfg: Config, session_id: str | None = None, continue_last: bool = False, *, model=None):
+        if session_id is not None and not _ID.fullmatch(session_id):
+            raise ValueError(f"not a session id: {session_id!r}")
+        state = Path(cfg.state_dir)
+        _private_dir(state)
+        _private_dir(state / "sessions")
+        if session_id is None and continue_last:
+            session_id = cls.latest(cfg)
+        if session_id is None:
+            session_id = time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(2)
+        log_path = state / "sessions" / f"{session_id}.jsonl"
+        known = log_path.exists()
+        _private_file(log_path)
+        db = state / "checkpoints.sqlite"
+        _private_file(db)
+        async with AsyncSqliteSaver.from_conn_string(str(db)) as saver:
+            session = cls(cfg, session_id, saver, log_path, model)
+            session._write({"type": "reopened" if known else "session", "id": session_id, "workspace": str(cfg.workspace),
+                            "model": cfg.model})
+            try:
+                yield session
+            finally:
+                session.cancel()
+                for extra in state.glob("checkpoints.sqlite*"):
+                    os.chmod(extra, 0o600)
+
+    # ---- log
+
+    def _write(self, record: dict) -> None:
+        with self._log_path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), **record}, ensure_ascii=False, default=str) + "\n")
+
+    def _flush(self) -> None:
+        if self._buffer:
+            kind, pieces = self._buffer
+            self._buffer = None
+            self._write({"type": kind, "text": "".join(pieces)})
+
+    def _record(self, event: dict) -> None:
+        if event["type"] in ("thinking_delta", "text_delta"):
+            kind = event["type"].removesuffix("_delta")
+            if self._buffer and self._buffer[0] != kind:
+                self._flush()
+            self._buffer = self._buffer or (kind, [])
+            self._buffer[1].append(event["text"])
+        else:
+            self._flush()
+            self._write(event)
+
+    # ---- runs
+
+    async def _run(self, input: Any) -> AsyncIterator[dict]:
+        queue: asyncio.Queue = asyncio.Queue()
+
+        async def pump() -> None:
+            try:
+                async for event in stream_events(self.agent, input, self._config, base_url=self.cfg.base_url):
+                    queue.put_nowait(event)
+            except asyncio.CancelledError:
+                queue.put_nowait({"type": "done", "reason": "cancelled"})
+            finally:
+                queue.put_nowait(None)
+
+        task = self._task = asyncio.create_task(pump())
+        try:
+            while (event := await queue.get()) is not None:
+                self._record(event)
+                yield event
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.wait([task])
+            self._task = None
+            self._flush()
+
+    def cancel(self) -> None:
+        """Stop the running answer, if any. The stream then ends with done/cancelled."""
+        if self._task and not self._task.done():
+            self._task.cancel()
+
+    async def send(self, text: str) -> AsyncIterator[dict]:
+        self._write({"type": "user", "text": text})
+        async for event in self._run({"messages": [HumanMessage(text)]}):
+            yield event
+
+    async def resume(self, decisions: dict[str, dict]) -> AsyncIterator[dict]:
+        """Answer pending approvals: {request id: {"type": "approve"} | {"type": "reject", "message": "..."}}."""
+        self._write({"type": "approval", "decisions": decisions})
+        async for event in self._run(Command(resume=decisions)):
+            yield event
+
+    async def retry(self) -> AsyncIterator[dict]:
+        """Continue a run that stopped (error, cancel), or ask the last request again if it had finished."""
+        state = await self.agent.aget_state(self._config)
+        messages = state.values.get("messages", [])
+        requests = [m for m in messages if _is_request(m)]
+        if state.interrupts:
+            stream = self._failed("an approval is waiting for an answer; answer it or use /undo")
+        elif not requests:
+            stream = self._failed("there is nothing to retry")
+        elif state.next:
+            self._write({"type": "retry", "mode": "continue"})
+            stream = self._run(None)
+        else:
+            text = requests[-1].content
+            await self.undo()
+            stream = self.send(text if isinstance(text, str) else str(text))
+        async for event in stream:
+            yield event
+
+    async def _failed(self, text: str) -> AsyncIterator[dict]:
+        for event in ({"type": "error", "text": text}, {"type": "done", "reason": "error"}):
+            self._record(event)
+            yield event
+
+    # ---- state
+
+    async def messages(self) -> list:
+        return list((await self.agent.aget_state(self._config)).values.get("messages", []))
+
+    async def pending(self) -> list[dict]:
+        """Approvals that are waiting for an answer (also after a restart)."""
+        return [approval_event(i) for i in (await self.agent.aget_state(self._config)).interrupts]
+
+    def allow_command(self, command: str) -> None:
+        self.allow.add((command, str(self.cfg.workspace)))
+
+    async def undo(self) -> bool:
+        """Remove the last request and everything after it from the conversation. Files are not restored."""
+        messages = await self.messages()
+        start = max((i for i, m in enumerate(messages) if _is_request(m)), default=None)
+        if start is None:
+            return False
+        await self.agent.aupdate_state(self._config, {"messages": [RemoveMessage(id=m.id) for m in messages[start:]]})
+        self._write({"type": "undo", "removed": len(messages) - start})
+        return True
