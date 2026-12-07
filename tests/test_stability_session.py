@@ -372,3 +372,40 @@ async def test_compact_reconnects_to_the_model_machine_like_a_request_does(remot
     await term.wait_for("summarising")
     assert await wait_until(lambda: "not compacted" in term.text() or "context compacted" in term.text())
     assert "context compacted" in term.text(), term.text()[-400:]
+
+
+DAMAGED = b"\0" * 100 + b"half of a copied database" * 200
+
+
+async def test_a_damaged_checkpoint_database_is_named_so_the_engineer_can_move_it_away(mock_server, launch, tmp_path):
+    srv = await mock_server([])
+    (tmp_path / "state").mkdir(mode=0o700)
+    (tmp_path / "state" / "checkpoints.sqlite").write_bytes(DAMAGED)
+    term = launch(srv.url)                              # not even a new session starts
+    assert await term.wait_exit() != 0
+    assert await wait_until(lambda: "checkpoints.sqlite" in term.text()), term.text()[-300:]
+    assert "Traceback" not in term.text()
+
+
+async def test_a_session_that_failed_to_open_can_be_opened_again_in_the_same_program(mock_server, tmp_path):
+    srv = await mock_server([{"content": "fine"}])
+    cfg = config(tmp_path, srv.url)
+    db = tmp_path / "state" / "checkpoints.sqlite"
+    db.parent.mkdir(mode=0o700)
+    db.write_bytes(DAMAGED)
+    with pytest.raises(ValueError, match="checkpoints.sqlite"):
+        async with Session.open(cfg, "work"):
+            pass
+    db.rename(db.with_suffix(".damaged"))               # what the message asks the engineer to do
+    async with Session.open(cfg, "work") as s:          # e.g. /resume work in the same vigil
+        assert [e["type"] for e in await collect(s.send("hello"))][-1] == "done"
+
+
+async def test_a_damaged_checkpoint_database_is_named_in_a_headless_run(mock_server, tmp_path):
+    from vigil.headless import run_task
+    srv = await mock_server([])
+    cfg = config(tmp_path, srv.url)
+    (tmp_path / "state").mkdir(mode=0o700, exist_ok=True)
+    (tmp_path / "state" / "checkpoints.sqlite").write_bytes(DAMAGED)
+    result = await run_task(cfg, "hello")
+    assert result["answer"] == "" and "checkpoints.sqlite" in result["error"] and not result["unreachable"], result

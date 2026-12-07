@@ -51,8 +51,8 @@ async def run_task(cfg: Config, text: str, skills=()) -> dict:
                     break
                 stream = session.resume({e["id"]: {"type": "reject", "message": NO_TERMINAL} for e in waiting})
             session_id = session.id
-    except RemoteError as problem:
-        return {"answer": "", "error": str(problem), "unreachable": True, "session": None, "model_calls": 0, "tool_calls": 0,
+    except (RemoteError, ValueError) as problem:      # ValueError: e.g. a damaged checkpoint database
+        return {"answer": "", "error": str(problem), "unreachable": isinstance(problem, RemoteError), "session": None, "model_calls": 0, "tool_calls": 0,
                 "wall_s": round(time.monotonic() - started, 2), "usage": {"prompt_tokens": 0, "completion_tokens": 0}, "events": []}
     errors = [e["text"] for e in events if e["type"] == "error"]
     notices = [e["text"] for e in events if e["type"] == "notice"]

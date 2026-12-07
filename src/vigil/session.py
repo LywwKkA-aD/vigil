@@ -9,6 +9,7 @@ import json
 import os
 import re
 import secrets
+import sqlite3
 import time
 from contextlib import asynccontextmanager
 from dataclasses import fields
@@ -67,6 +68,17 @@ def _last_request(messages: list) -> tuple[int, str | None, bool] | None:
     return None
 
 
+async def _ready(saver, db: Path) -> None:
+    """Open the checkpoint database now, so that a damaged one is named instead of failing later without a path."""
+    try:
+        await saver.setup()
+    except sqlite3.OperationalError as problem:          # locked, not readable: nothing wrong with the file itself
+        raise ValueError(f"cannot use {db}: {problem}") from None
+    except sqlite3.DatabaseError as problem:
+        raise ValueError(f"cannot read {db}: {problem}. It holds every session's history; move it away (for example "
+                         f"to {db.name}.damaged) and vigil starts with an empty one.") from None
+
+
 class Session:
     def __init__(self, cfg: Config, session_id: str, saver, log_path: Path, model=None, frame: Frame | None = None) -> None:
         self.cfg, self.id, self._saver, self._log_path, self._model = cfg, session_id, saver, log_path, model
@@ -104,51 +116,53 @@ class Session:
         own = tunnel is None
         tunnel = tunnel or Tunnel(cfg)
         await tunnel.start()
-        state = Path(cfg.state_dir)
-        _private_dir(state)
-        _private_dir(state / "sessions")
-        if session_id is None and continue_last:
-            session_id = cls.latest(cfg)
-        if session_id is None:
-            session_id = time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(2)
-        log_path = state / "sessions" / f"{session_id}.jsonl"
-        known = log_path.exists()
-        _private_file(log_path)
-        lock = os.open(log_path, os.O_RDONLY)             # one program per session: two would interleave their turns
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            os.close(lock)
+        lock = None
+        try:                                    # whatever fails while opening, the lock and our tunnel are let go
+            state = Path(cfg.state_dir)
+            _private_dir(state)
+            _private_dir(state / "sessions")
+            if session_id is None and continue_last:
+                session_id = cls.latest(cfg)
+            if session_id is None:
+                session_id = time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(2)
+            log_path = state / "sessions" / f"{session_id}.jsonl"
+            known = log_path.exists()
+            _private_file(log_path)
+            lock = os.open(log_path, os.O_RDONLY)         # one program per session: two would interleave their turns
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                raise ValueError(f"session {session_id} is already open in another vigil") from None
+            db = state / "checkpoints.sqlite"
+            _private_file(db)
+            async with AsyncSqliteSaver.from_conn_string(str(db)) as saver:
+                await _ready(saver, db)
+                found, skills = find(cfg), skillset.find(cfg)
+                # order of the prompt's sections: rules, environment, skills, then the engineer's instructions
+                frame = add_to_frame(skillset.add_to_frame(await probed_frame(cfg, interactive=interactive), skills), found)
+                session = cls(cfg, session_id, saver, log_path, model, frame)
+                session._tunnel, session.instructions, session.skills = tunnel, found, skills
+                session._write({"type": "reopened" if known else "session", "id": session_id, "workspace": str(cfg.workspace),
+                                "model": cfg.model, "instructions": [{"path": str(f.path), "sha256": f.digest, "cut": f.cut}
+                                                                     for f in found.files if f.loaded],
+                                "skills": [{"name": f.name, "source": f.source, "sha256": f.digest} for f in skills.skills]})
+                try:
+                    yield session
+                finally:
+                    session.cancel()
+                    try:                                # give freed space back to the file system now and then
+                        free = await (await saver.conn.execute("PRAGMA freelist_count")).fetchone()
+                        if free and free[0] > 5000:
+                            await saver.conn.execute("VACUUM")
+                    except Exception:                   # noqa: BLE001 - e.g. another instance holds the database
+                        pass
+                    for extra in state.glob("checkpoints.sqlite*"):
+                        os.chmod(extra, 0o600)
+        finally:
+            if lock is not None:
+                os.close(lock)
             if own:
                 await tunnel.stop()
-            raise ValueError(f"session {session_id} is already open in another vigil") from None
-        db = state / "checkpoints.sqlite"
-        _private_file(db)
-        async with AsyncSqliteSaver.from_conn_string(str(db)) as saver:
-            found, skills = find(cfg), skillset.find(cfg)
-            # order of the prompt's sections: rules, environment, skills, then the engineer's instructions
-            frame = add_to_frame(skillset.add_to_frame(await probed_frame(cfg, interactive=interactive), skills), found)
-            session = cls(cfg, session_id, saver, log_path, model, frame)
-            session._tunnel, session.instructions, session.skills = tunnel, found, skills
-            session._write({"type": "reopened" if known else "session", "id": session_id, "workspace": str(cfg.workspace),
-                            "model": cfg.model, "instructions": [{"path": str(f.path), "sha256": f.digest, "cut": f.cut}
-                                                                 for f in found.files if f.loaded],
-                            "skills": [{"name": f.name, "source": f.source, "sha256": f.digest} for f in skills.skills]})
-            try:
-                yield session
-            finally:
-                session.cancel()
-                try:                                # give freed space back to the file system now and then
-                    free = await (await saver.conn.execute("PRAGMA freelist_count")).fetchone()
-                    if free and free[0] > 5000:
-                        await saver.conn.execute("VACUUM")
-                except Exception:                   # noqa: BLE001 - e.g. another instance holds the database
-                    pass
-                for extra in state.glob("checkpoints.sqlite*"):
-                    os.chmod(extra, 0o600)
-                os.close(lock)
-                if own:
-                    await tunnel.stop()
 
     @staticmethod
     def listing(cfg: Config) -> list[dict]:
