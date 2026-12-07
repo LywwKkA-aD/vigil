@@ -122,15 +122,17 @@ async def main(base_url: str, pictures: Path | None, only: list[str]) -> int:
             await ready()
 
         async def typed_ahead():
-            await ask("Count from 1 to 60, one number per line, nothing else.")
-            await asyncio.sleep(2)
-            term().send("typed-while-busy")
-            await asyncio.sleep(1)
+            await ask("Count from 1 to 900, one number per line, nothing else.")
+            await said("\n40", "nothing else.", 120)              # the answer is streaming
+            assert "\n880" not in after("nothing else."), "the answer was over before the keys could be typed"
+            term().send("typed-while-busy\r")
             await ready(typed=True)
             line = [line for line in term().text().splitlines() if line.strip()][-2].strip()
             term().send("\x15")                                   # Ctrl-U: empty the input line again
             await ready()
-            return "the keys were kept in the input line" if "typed" in line else "the keys were dropped"
+            assert "typed" not in line, "keys typed during the answer reached the input line"
+            assert "typed-while-busy" not in after("\n900"), "keys typed during the answer were sent as a request"
+            return "the keys were dropped"
 
         async def cancel_command():
             await ask("Run exactly this command with the run tool and tell me its output: sleep 98761 ; echo slept")
