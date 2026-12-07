@@ -21,6 +21,7 @@ from vigil.model import silent
 from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 
 UNREACHABLE = "model server is not reachable at {url}; check that it is running"
+NO_ANSWER = "The model ended its reply without an answer (only thinking, or nothing). /retry asks again."
 
 
 def _text(content: Any) -> str:
@@ -124,6 +125,9 @@ async def stream_events(agent, input: Any, config: dict, *, base_url: str = "", 
             answer = final_answer((await agent.aget_state(config)).values.get("messages", []), replies)
             if answer is not None and _text(answer.content):
                 yield {"type": "answer", "text": _text(answer.content)}
+            elif not stopped:              # an empty reply, or thinking only: say so instead of ending in silence
+                stopped = True
+                yield {"type": "notice", "text": NO_ANSWER}
     except Exception as exc:       # noqa: BLE001 - every failure of a run becomes one plain event
         reason = "error"
         yield {"type": "error", "text": error_text(exc, base_url, timeout)}

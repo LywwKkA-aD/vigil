@@ -105,3 +105,24 @@ async def test_a_host_command_written_as_a_list_goes_back_to_the_model_instead_o
         events = await answer_all(s, s.send("list the files on the host"), {"type": "reject", "message": "no"})
     assert not [e for e in events if e["type"] == "error"], [e for e in events if e["type"] == "error"]
     assert events[-1] == {"type": "done", "reason": "answer"}
+
+
+# ---- replies that are not answers
+
+async def test_a_reply_with_thinking_and_no_answer_is_reported(bad_server, tmp_path):
+    srv = await bad_server([{"reasoning": "let me think about the request", "content": ""}])
+    [events] = await ask(config(tmp_path, srv.url), "check the firewall rules")
+    assert said(events, "notice", "error"), [e["type"] for e in events]
+
+
+async def test_cli_run_with_an_empty_reply_does_not_exit_0_as_if_it_had_answered(bad_server, tmp_path, capsys):
+    srv = await bad_server([{"content": ""}])
+    code = await asyncio.to_thread(main, ["run", "--task", "-", "--workspace", str(tmp_path), "--set", f"base_url={srv.url}"],
+                                   "check the firewall rules")
+    assert code != 0, capsys.readouterr()
+
+
+async def test_a_final_reply_with_only_thinking_is_reported_and_not_passed_off_as_an_answer(mock_server, tmp_path):
+    srv = await mock_server([{"content": "", "reasoning": "The answer is 42."}])
+    result = await run_task(config(tmp_path, srv.url), "what is it")
+    assert result["answer"] == "" and result["error"], result["events"]
