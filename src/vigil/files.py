@@ -24,6 +24,9 @@ from deepagents.backends.utils import (_get_backend_read_file_type, check_empty_
 from vigil.textsearch import ripgrep
 
 
+# A larger file is not read whole by read_file or edit_file: its text would take several times its size in memory
+# (a log of gigabytes would end the program), and only a window of 2000 lines is shown anyway.
+MAX_TEXT_BYTES = 64 * 1024 * 1024
 _READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK        # a pipe made after the check does not block
 
 
@@ -82,6 +85,22 @@ def _replace(target: Path, data: bytes) -> None:
         raise
 
 
+class _TooLarge(OSError):
+    def __str__(self) -> str:
+        return self.strerror
+
+
+def _read_bounded(target: Path) -> bytes:
+    """The bytes of a regular file, or an OSError that says why not (too large to read whole: what to do instead)."""
+    with os.fdopen(os.open(target, _READ_FLAGS), "rb") as handle:
+        size = os.fstat(handle.fileno()).st_size
+        if size > MAX_TEXT_BYTES:
+            raise _TooLarge(errno.EFBIG, f"the file is {_size(size)}, too large to read whole (the limit is "
+                                       f"{_size(MAX_TEXT_BYTES)}); look at parts of it with `run`: grep -n, "
+                                       f"sed -n '1000,1100p', head or tail")
+        return handle.read(MAX_TEXT_BYTES + 1)
+
+
 def _size(size: int) -> str:
     if size < 1024:
         return f"{size} bytes"
@@ -118,8 +137,7 @@ class WorkspaceFiles(FilesystemBackend):
         try:
             if not target.is_file():
                 return ReadResult(error=f"File '{file_path}' not found")
-            with os.fdopen(os.open(target, _READ_FLAGS), "rb") as handle:
-                raw = handle.read()
+            raw = _read_bounded(target)
         except OSError as problem:
             return ReadResult(error=f"Error reading file '{file_path}': {problem}")
         content = raw.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")   # as universal newlines
@@ -175,8 +193,7 @@ class WorkspaceFiles(FilesystemBackend):
         try:
             if not target.is_file():
                 return EditResult(error=f"Error: File '{file_path}' not found")
-            with os.fdopen(os.open(target, _READ_FLAGS), "rb") as handle:
-                text = handle.read().decode("utf-8", "surrogateescape")
+            text = _read_bounded(target).decode("utf-8", "surrogateescape")
             old = old_string.replace("\r\n", "\n").replace("\r", "\n")
             new = new_string.replace("\r\n", "\n").replace("\r", "\n")
             windows = "\r\n" in text and text.count("\n") == text.count("\r\n")      # every line ends in CRLF
