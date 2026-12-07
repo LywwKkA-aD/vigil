@@ -32,11 +32,12 @@ async def test_run_task_returns_the_answer_and_the_counts(mock_server, tmp_path)
     json.dumps(result)
 
 
-async def test_approvals_are_rejected_in_a_run_without_a_terminal(mock_server, tmp_path):
+async def test_a_run_without_a_terminal_cannot_leave_the_sandbox(mock_server, tmp_path):
+    # nobody could approve the command, so the tool is not offered; a model that asks for it anyway is told so
     srv = await mock_server([call("run_host", command="echo x > host.txt"), {"content": "could not do it"}])
     result = await run_task(Config.load(None, workspace=tmp_path, base_url=srv.url), "do it")
     assert result["answer"] == "could not do it" and not (tmp_path / "host.txt").exists()
-    assert "no terminal" in srv.requests[1]["messages"][-1]["content"]
+    assert "run_host is not a valid tool" in srv.requests[1]["messages"][-1]["content"]
 
 
 async def cli(*argv, stdin=None):

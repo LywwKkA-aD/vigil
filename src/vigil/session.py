@@ -19,6 +19,7 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.types import Command
 
 from vigil.agent import build_agent
+from vigil.frame import Frame, make_frame
 from vigil.checks import NOTE
 from vigil.compact import compact
 from vigil.config import Config
@@ -45,10 +46,11 @@ def _is_request(msg: Any) -> bool:
 
 
 class Session:
-    def __init__(self, cfg: Config, session_id: str, saver, log_path: Path, model=None) -> None:
+    def __init__(self, cfg: Config, session_id: str, saver, log_path: Path, model=None, frame: Frame | None = None) -> None:
         self.cfg, self.id, self._saver, self._log_path, self._model = cfg, session_id, saver, log_path, model
         self.allow: set[tuple[str, str]] = set()          # (command, workspace) pairs allowed for this session
-        self.agent = build_agent(cfg, saver, model=model, session_allow=self.allow)
+        self.frame = frame or make_frame(cfg)             # fixed for the life of the session
+        self.agent = build_agent(cfg, saver, model=model, session_allow=self.allow, frame=self.frame)
         self._config = {"configurable": {"thread_id": session_id}, "recursion_limit": cfg.run_limit * 12 + 50}
         self._task: asyncio.Task | None = None
         self._buffer: tuple[str, list[str]] | None = None  # consecutive deltas, written to the log as one record
@@ -70,7 +72,7 @@ class Session:
     @classmethod
     @asynccontextmanager
     async def open(cls, cfg: Config, session_id: str | None = None, continue_last: bool = False, *, model=None,
-                   tunnel: Tunnel | None = None):
+                   tunnel: Tunnel | None = None, interactive: bool = True):
         """`tunnel`: the connection to the remote model machine when the caller keeps one for several sessions;
         without it the session opens its own when the settings name a remote machine, and closes it at the end."""
         if session_id is not None and not _ID.fullmatch(session_id):
@@ -99,7 +101,7 @@ class Session:
         db = state / "checkpoints.sqlite"
         _private_file(db)
         async with AsyncSqliteSaver.from_conn_string(str(db)) as saver:
-            session = cls(cfg, session_id, saver, log_path, model)
+            session = cls(cfg, session_id, saver, log_path, model, make_frame(cfg, interactive=interactive))
             session._tunnel = tunnel
             session._write({"type": "reopened" if known else "session", "id": session_id, "workspace": str(cfg.workspace),
                             "model": cfg.model})
@@ -145,7 +147,7 @@ class Session:
         """Change settings (e.g. reasoning_effort) for the rest of the session; the conversation is kept."""
         current = {f.name: getattr(self.cfg, f.name) for f in fields(Config)}
         self.cfg = Config.load(None, **{**current, **changes})
-        self.agent = build_agent(self.cfg, self._saver, model=self._model, session_allow=self.allow)
+        self.agent = build_agent(self.cfg, self._saver, model=self._model, session_allow=self.allow, frame=self.frame)
         self._config = {"configurable": {"thread_id": self.id}, "recursion_limit": self.cfg.run_limit * 12 + 50}
         self._write({"type": "settings", **changes})
 

@@ -1,8 +1,26 @@
 """The system prompt. It must stay byte-identical for a whole session: no dates, times or counters."""
 
 
-def system_prompt(workspace) -> str:
-    return _TEXT.replace("{workspace}", str(workspace))
+from vigil.frame import Frame
+
+
+def system_prompt(workspace, frame: Frame = Frame()) -> str:
+    text = _TEXT.replace("{workspace}", str(workspace))
+    if not frame.run_host:
+        text = text.replace(_RUN_HOST, "").replace("Commands (run, run_host) start", "Commands (run) start")
+    if not frame.lookup:
+        text = text.replace(_LOOKUP, "").replace("verify it with lookup, a file,", "verify it with a file,")
+    return text + "".join(f"\n{section.strip()}\n" for section in frame.sections)
+
+
+_RUN_HOST = """\
+- run_host: run a command outside the sandbox, with network and the engineer's credentials. Every call is shown to
+  the engineer for approval first. Use it only when the task needs the real system (kubectl, ssh, git push, curl).
+"""
+_LOOKUP = """\
+- lookup: search the local document index (ATT&CK, CWE, OWASP, Kubernetes, man pages, AWS and Azure security docs,
+  the engineer's own documents). Use it before you state a rule of a standard, an identifier or a default value.
+"""
 
 
 _TEXT = """\

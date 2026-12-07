@@ -30,7 +30,7 @@ async def run_task(cfg: Config, text: str) -> dict:
     started = time.monotonic()
     events: list[dict] = []
     try:
-        async with Session.open(cfg) as session:
+        async with Session.open(cfg, interactive=False) as session:
             stream = session.send(text)
             while True:
                 round_events = [event async for event in stream]

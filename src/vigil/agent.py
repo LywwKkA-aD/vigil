@@ -14,6 +14,7 @@ from vigil.budget import StepBudget
 from vigil.checks import RanCodeCheck, RequirementCheck
 from vigil.compact import Compaction
 from vigil.config import Config
+from vigil.frame import Frame, make_frame
 from vigil.hosttool import make_run, make_run_host, scratch
 from vigil.index.lookup import make_lookup
 from vigil.model import LocalChat, make_model, silent
@@ -49,9 +50,12 @@ class RealPaths(AgentMiddleware):
 
 
 def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
-                session_allow: set[tuple[str, str]] | None = None, extra_middleware: tuple = ()):
-    """`session_allow` holds (command, workspace) pairs the user allowed for this session; it is read at call time."""
+                session_allow: set[tuple[str, str]] | None = None, extra_middleware: tuple = (),
+                frame: Frame | None = None):
+    """`session_allow` holds (command, workspace) pairs the user allowed for this session; it is read at call time.
+    `frame`: what a session fixed at its start (tools, prompt sections); a session passes the same one every time."""
     workspace = Path(cfg.workspace)
+    frame = frame or make_frame(cfg)
     model = model or make_model(cfg)
     allow = session_allow if session_allow is not None else set()
 
@@ -70,7 +74,7 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
                                      "/tmp/": FilesystemBackend(root_dir=scratch(cfg), virtual_mode=True)},
                              artifacts_root="/.vigil")
 
-    gated: dict = {"run_host": {"allowed_decisions": ["approve", "reject"], "when": needs_approval}}
+    gated: dict = {"run_host": {"allowed_decisions": ["approve", "reject"], "when": needs_approval}} if frame.run_host else {}
     if cfg.ask_writes:
         gated["write_file"] = gated["edit_file"] = {"allowed_decisions": ["approve", "reject"]}
 
@@ -95,6 +99,6 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
         *([RequirementCheck(model)] if cfg.check_requirements else []),
         *extra_middleware,
     ]
-    tools = [make_run(cfg), make_run_host(cfg), make_lookup(cfg)]
-    return create_agent(model, tools, system_prompt=system_prompt(workspace), middleware=middleware,
+    tools = [make_run(cfg), *([make_run_host(cfg)] if frame.run_host else []), *([make_lookup(cfg)] if frame.lookup else [])]
+    return create_agent(model, tools, system_prompt=system_prompt(workspace, frame), middleware=middleware,
                         checkpointer=checkpointer)
