@@ -53,11 +53,16 @@ def status_line(s: Status) -> str:
 
 
 def _short(path, room: int = 60) -> str:
-    """A folder as people write it: the home folder is ~, and a path that is too long keeps its end."""
+    """A folder as people write it: the home folder is ~, and a path wider than `room` cells keeps its end."""
     text, home = sanitize(str(path)), os.path.expanduser("~")
     if text == home or text.startswith(home + "/"):
         text = "~" + text[len(home):]
-    return text if len(text) <= room else "…" + text[len(text) - room + 1:]
+    if cell_len(text) <= room:
+        return text
+    end, width = len(text), 0
+    while end > 0 and width + cell_len(text[end - 1]) <= room - 1:
+        end, width = end - 1, width + cell_len(text[end - 1])
+    return "…" + text[end:]
 
 
 def toolbar(s: Status, look: Look, width: int, workspace) -> list[tuple[str, str]]:
@@ -70,14 +75,14 @@ def toolbar(s: Status, look: Look, width: int, workspace) -> list[tuple[str, str
              ("class:dim", f" {s.context_used // 1000}K/{s.context_max // 1000}K")]
     extras = ([f" · {s.tok_per_s:.0f} tok/s"] if s.tok_per_s else []) + \
              ([f" · first token {s.first_token_s:.1f} s"] if s.first_token_s is not None else [])
-    taken = sum(len(text) for _, text in right)
+    taken = sum(cell_len(text) for _, text in right)
     for extra in extras:
-        if taken + len(extra) <= width:
+        if taken + cell_len(extra) <= width:
             right.append(("class:dim", extra))
-            taken += len(extra)
+            taken += cell_len(extra)
     room = width - taken - 2
     left = _short(workspace, room) if room >= 8 else ""
-    return [("class:dim", left), ("", " " * max(0, width - taken - len(left))), *right][:None if taken <= width else 0]
+    return [("class:dim", left), ("", " " * max(0, width - taken - cell_len(left))), *right][:None if taken <= width else 0]
 
 
 def banner(look: Look, s: Status, workspace, version: str) -> Group:

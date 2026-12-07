@@ -15,6 +15,7 @@ import time
 import unicodedata
 
 import pytest
+from rich.cells import cell_len
 from rich.console import Console
 from rich.markdown import Markdown
 
@@ -27,7 +28,7 @@ from vigil.sandbox import sandbox_available
 from vigil.session import Session
 from vigil.ui import blocks, trusting
 from vigil.ui.approval import show
-from vigil.ui.render import Renderer
+from vigil.ui.render import Renderer, Status, toolbar
 from vigil.ui.sanitize import sanitize
 from vigil.ui.theme import look
 
@@ -586,3 +587,15 @@ async def test_text_of_a_reply_dropped_on_the_last_step_is_not_glued_to_the_answ
     renderer.close()
     shown = out.getvalue()
     assert shown.count("The result is 2.") == 1 and "once more.The result" not in shown, shown
+
+
+# ---- the status bar
+
+
+@pytest.mark.parametrize("workspace", ["/srv/проекты/инфраструктура/terraform-модули",
+                                       "/home/u/项目/很长的路径名称/更多的中文目录/再来一些目录/最后一个"])
+def test_the_status_bar_is_never_wider_than_the_terminal(workspace):
+    status = Status(model="qwen4", effort="high", context_used=12_000, context_max=131_000, tok_per_s=50, first_token_s=0.5)
+    for width in (40, 80, 120):
+        shown = "".join(text for _, text in toolbar(status, look(), width, workspace))
+        assert cell_len(shown) <= width and "131K" in shown
