@@ -5,7 +5,10 @@ import fcntl
 import io
 import json
 import os
+import shlex
+import shutil
 import struct
+import subprocess
 import sys
 import termios
 import time
@@ -55,6 +58,7 @@ def launch(tmp_path):
 
 class PacedServer(MockServer):
     """Streams the content of each reply in small pieces with a pause between them, as a real server does."""
+    pause = 0.005
 
     async def _chat(self, reader, writer, req):
         self.requests.append(req)
@@ -70,7 +74,7 @@ class PacedServer(MockServer):
         await send({"role": "assistant", "content": ""})
         for i in range(0, len(text), 7):
             await send({"content": text[i:i + 7]})
-            await asyncio.sleep(0.005)
+            await asyncio.sleep(self.pause)
         await send({}, "stop")
         writer.write(b"data: [DONE]\n\n")
         await writer.drain()
@@ -278,3 +282,155 @@ def test_text_in_angle_brackets_is_drawn_as_written(text):
     shown = streamed(text, 100)
     for word in text.replace("<https://example.org/a>", "https://example.org/a").split():
         assert word in shown
+
+
+# ---- a streamed answer is printed by block: nothing lost, nothing twice
+
+
+def test_a_streamed_table_shows_every_row_and_the_text_after_it():
+    rows = "".join(f"| host-{i:02d} in rack two | port 22 open to the whole internet |\n" for i in range(10))
+    text = ("| host | finding |\n|---|---|\n" + rows +
+            "| host-99 in the old datacenter behind the legacy firewall | telnet open, default password, no patches since 2019, end of life |\n"
+            "\nThree hosts need action today.\n")
+    shown = streamed(text, 70)
+    assert "host-99" in shown and "Three hosts need action today." in shown
+    assert [shown.count(f"host-{i:02d}") for i in range(10)] == [1] * 10
+
+
+def test_links_with_a_reference_at_the_end_show_their_address_while_streaming():
+    text = "".join(f"Advisory {i} is described in [the vendor note][adv].\n\n" for i in range(12)) + "[adv]: https://vendor.example/sa-2026-01\n"
+    shown = streamed(text, 80)
+    assert shown.count("https://vendor.example/sa-2026-01") == 12
+
+
+def test_a_long_code_answer_streams_as_fast_as_the_model_writes_it():
+    console = Console(file=io.StringIO(), force_terminal=True, width=100, height=40)
+    renderer = Renderer(console, refresh_s=0.08)
+    body = "".join(f"def handler_{i}(event, context):\n    return check(event['rule_{i}'])\n" for i in range(1500))
+    renderer.feed({"type": "text_delta", "text": "```python\n" + body})
+    started = time.monotonic()
+    for i in range(20):
+        renderer.feed({"type": "text_delta", "text": f"x{i} = 1\n"})
+        time.sleep(0.01)
+    took = time.monotonic() - started
+    renderer.feed({"type": "done", "reason": "answer"})
+    assert took < 2.0, f"20 tokens written in 0.2 s took {took:.1f} s to show"
+
+
+
+SAMPLES = {
+    "paragraphs": "First paragraph.\n\nSecond one with **bold** and `code`.\n\n# Heading\n\nText after it.\n",
+    "list": "Intro:\n\n1. one\n2. two\n3. three\n\nAfter the list.\n",
+    "lazy numbers": "1. one\n1. two\n1. three\n1. four\n",
+    "loose list": "- a\n\n- b\n\n- c\n\nend\n",
+    "nested": "1. top\n   - sub a\n   - sub b\n2. second\n   ```sh\n   ls\n   ```\n3. third\n",
+    "code": "Run this:\n\n```bash\nset -e\nfor i in 1 2 3; do\n  echo $i\ndone\n```\n\nDone.\n",
+    "table": "| a | b |\n|---|---|\n| 1 | 2 |\n| a much longer cell than the others | x |\n\nAfter.\n",
+    "rule": "above\n\n---\n\nbelow\n",
+    "quote": "> quoted line\n> more\n\nplain\n",
+    "setext": "Title\n=====\n\ntext\n",
+    "twelve items": "".join(f"{i}. item {i}\n" for i in range(1, 13)) + "\nend\n",
+    "link defined first": "[adv]: https://x.example/a\n\nSee [the note][adv] here.\n\nAnd [again][adv].\n",
+}
+
+
+@pytest.mark.parametrize("name", SAMPLES)
+@pytest.mark.parametrize("width", [40, 80])
+def test_a_streamed_answer_looks_as_the_whole_answer_drawn_at_once(name, width):
+    whole = streamed(SAMPLES[name], width, chunk=len(SAMPLES[name]))
+    for chunk in (1, 3, 7):
+        assert streamed(SAMPLES[name], width, chunk) == whole, f"pieces of {chunk} characters"
+
+
+def test_resizing_while_an_answer_streams_prints_every_block_once_at_the_width_of_its_time():
+    """The console follows the terminal's width: blocks printed before a resize keep their lines, later ones take
+    the new width, and nothing is printed again or left out."""
+    text = "".join(f"Paragraph {i}: the firewall rule on host {i} allows traffic from any source to port 22.\n\n"
+                   for i in range(1, 21))
+    out = io.StringIO()
+    console = Console(file=out, force_terminal=True, color_system=None, width=60, height=40)
+    renderer = Renderer(console, refresh_s=0)
+    for i in range(0, len(text), 7):
+        if i in (700, 1400):
+            console.width = {700: 120, 1400: 30}[i]
+        renderer.feed({"type": "text_delta", "text": text[i:i + 7]})
+    renderer.feed({"type": "done", "reason": "answer"})
+    shown = screen_of(out.getvalue(), 120, 400)
+    assert [shown.count(f"Paragraph {i}:") for i in range(1, 21)] == [1] * 20
+
+
+@pty_only
+async def test_widening_the_window_while_an_answer_streams_loses_no_text(tmp_path, launch):
+    text = "".join(f"Paragraph {i}: the firewall rule on host {i} allows traffic from any source to port 22.\n\n" for i in range(1, 21))
+    srv = PacedServer([{"content": text}])
+    await srv.start()
+    try:
+        term = launch(srv.url, columns=60, rows=100)
+        await term.wait_for("0K/131K")
+        term.send("list the rules\r")
+        await term.wait_for("Paragraph 6:")
+        fcntl.ioctl(term._master, termios.TIOCSWINSZ, struct.pack("HHHH", 100, 120, 0, 0))
+        term.screen.resize(100, 120)
+        await term.wait_for("─ qwen4 · high ──")
+        screen = term.text()
+        assert [i for i in range(1, 21) if f"Paragraph {i}:" not in screen] == []
+    finally:
+        await srv.stop()
+
+
+class SlowServer(PacedServer):
+    """Every reply is the same numbered list, streamed slowly enough to resize the window while it comes (8 s)."""
+    pause = 0.02
+
+    async def _chat(self, reader, writer, req):
+        self.script.append({"content": LIST})
+        await super()._chat(reader, writer, req)
+
+
+LIST = "Here is the review of the firewall rules.\n\n" + "".join(
+    f"{i}. Item {i}: the rule on host-{i:02d} allows traffic from any source to port {20 + i}; restrict it to the "
+    f"bastion network and log every denied packet.\n" for i in range(1, 25)) + "\nThat is all for today.\n"
+
+
+@pty_only
+@pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
+async def test_resizing_a_tmux_window_five_times_while_a_list_streams_keeps_every_item(tmp_path):
+    """As seen with the real model in tmux, a terminal that re-flows its lines on resize: one item of a numbered list
+    was missing from the screen afterwards. The live area may leave a stale fragment behind when the window is made
+    narrower; every item must still be there."""
+    srv = SlowServer([])
+    await srv.start()
+    sock = f"vigil-test-{os.getpid()}-{id(tmp_path)}"
+
+    def tmux(*args):
+        return subprocess.run(["tmux", "-L", sock, *args], capture_output=True, text=True, timeout=30).stdout
+
+    async def until(needle, history=False, seconds=60.0):
+        for _ in range(int(seconds / 0.1)):
+            if needle in tmux("capture-pane", "-p", "-J", *(["-S", "-"] if history else []), "-t", "w"):
+                return True
+            await asyncio.sleep(0.1)
+        return False
+
+    (tmp_path / "ws").mkdir()
+    command = " ".join(shlex.quote(part) for part in [
+        "env", f"VIGIL_STATE_DIR={tmp_path / 'state'}", f"XDG_CONFIG_HOME={tmp_path / 'cfg'}", "TERM=xterm-256color",
+        sys.executable, "-m", "vigil", "--workspace", str(tmp_path / "ws"), "--set", f"base_url={srv.url}",
+        "--set", f"embed_url={DOWN}"])
+    try:
+        tmux("-f", "/dev/null", "new-session", "-d", "-s", "w", "-x", "110", "-y", "40", "-c", str(tmp_path), command)
+        tmux("set-option", "-t", "w", "window-size", "manual")
+        assert await until("0K/131K"), tmux("capture-pane", "-p", "-t", "w")
+        tmux("send-keys", "-t", "w", "list the rules", "Enter")
+        assert await until("Item 3:"), tmux("capture-pane", "-p", "-t", "w")
+        for columns, rows in [(60, 20), (30, 10), (150, 50), (80, 24), (110, 40)]:
+            tmux("resize-window", "-t", "w", "-x", str(columns), "-y", str(rows))
+            await asyncio.sleep(0.5)
+        assert "That is all for today." not in tmux("capture-pane", "-p", "-J", "-S", "-", "-t", "w")   # still streaming
+        assert await until("That is all for today.", history=True, seconds=120)
+        assert await until("qwen4 · high", seconds=30)
+        shown = tmux("capture-pane", "-p", "-J", "-S", "-", "-t", "w")
+        assert [i for i in range(1, 25) if f"Item {i}: " not in shown] == [], shown
+    finally:
+        tmux("kill-server")
+        await srv.stop()

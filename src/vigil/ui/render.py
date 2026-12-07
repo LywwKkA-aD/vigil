@@ -8,15 +8,15 @@ import re
 import time
 from dataclasses import dataclass
 
-from markdown_it import MarkdownIt
 from rich.cells import cell_len, set_cell_size
 from rich.console import Console, Group
 from rich.live import Live
-from rich.markdown import Heading, Markdown
+from rich.markdown import Heading, ListElement, Markdown
 from rich.segment import Segment, Segments
 from rich.style import Style
 from rich.text import Text
 
+from vigil.ui import blocks
 from vigil.ui.sanitize import reveal, sanitize
 from vigil.ui.theme import Look
 from vigil.ui.theme import look as _look
@@ -107,18 +107,28 @@ class _Heading(Heading):
         yield self.text
 
 
-class _Markdown(Markdown):
-    """Rich's Markdown with HTML read as plain text: a model writes <pod-name>, List<String> or <details> and means
-    those characters, and Rich leaves out every HTML piece it has no element for."""
-    elements = {**Markdown.elements, "heading_open": _Heading}
+class _List(ListElement):
+    """Numbers take two columns up to 99 items: the items of a streamed list are printed a few at a time, and each
+    part must line up with the others."""
 
-    def __init__(self, markup: str, **options) -> None:
+    def __rich_console__(self, console, options):
+        if self.list_type == "bullet_list_open":
+            yield from super().__rich_console__(console, options)
+            return
+        last = max(self.list_start + len(self.items), 10)
+        for index, item in enumerate(self.items):
+            yield from item.render_number(console, options, self.list_start + index, last)
+
+
+class _Markdown(Markdown):
+    """Rich's Markdown, parsed as vigil.ui.blocks parses it: HTML as plain text, the link definitions printed earlier,
+    the numbering of a list that was cut."""
+    elements = {**Markdown.elements, "heading_open": _Heading, "bullet_list_open": _List, "ordered_list_open": _List}
+
+    def __init__(self, markup: str, refs: dict | None = None, number: int | None = None, **options) -> None:
         super().__init__("", **options)
         self.markup = markup
-        self.parsed = _PARSER.parse(markup)
-
-
-_PARSER = MarkdownIt("commonmark", {"html": False}).enable("strikethrough").enable("table")
+        self.parsed = blocks.parse(markup, refs or {}, number)[0]
 
 
 def summary(name: str, args) -> str:
@@ -147,7 +157,8 @@ class Renderer:
         self._live: Live | None = None
         self._text = ""                 # the answer text that is streaming now
         self._shown = ""                # the last text block printed in full
-        self._printed = 0               # how many of its rendered lines are already printed for good
+        self._done = 0                  # characters of it (sanitized) printed for good, a whole number of blocks
+        self._cut = blocks.Cut(0, False, None, False, {})     # where the printed part ends
         self._drawn_at = 0.0
         self._thinking = ""
         self._thinking_since = 0.0
@@ -280,23 +291,44 @@ class Renderer:
     def _end_text(self) -> None:
         if self._text:
             self._draw_text(final=True)
-            self._shown, self._text, self._printed = self._text, "", 0
+            self._shown, self._text, self._done, self._cut = self._text, "", 0, blocks.Cut(0, False, None, False, {})
 
     def _draw_text(self, final: bool) -> None:
-        """Print the rendered lines that will not change any more; keep the last few in the live area."""
-        now = time.monotonic()
-        if not final and (not self.console.is_terminal or now - self._drawn_at < self._refresh_s):
+        """Print the blocks that will not change any more; keep the rest in the live area, of which the last few lines
+        show. A redraw takes longer as the answer grows, so the next one waits refresh_s after it ended."""
+        if not final and (not self.console.is_terminal or time.monotonic() - self._drawn_at < self._refresh_s):
             return
-        self._drawn_at = now
-        lines = self.console.render_lines(_Markdown(sanitize(self._text), hyperlinks=False, code_theme="ansi_dark"), pad=False)
-        stable = len(lines) if final else max(self._printed, len(lines) - self._tail)
-        if stable > self._printed:
-            if self._printed == 0 and self._after_step:
-                self._print(Text(""))                     # air between the steps and the answer
+        rest = sanitize(self._text)[self._done:]
+        settled = blocks.Cut(len(rest), False, None, True, self._cut.refs) if final else \
+            blocks.cut(rest, self._cut.refs, self._cut.number)
+        if settled.chars:
+            self._print_part(rest[:settled.chars], settled)
+            rest = rest[settled.chars:]
+        if final:
+            self._activity(None)
+        else:
+            source = blocks.preview(rest)
+            lines = self._render(source, self._cut.number if source == rest else None, settled.refs)
+            self._activity(_block([_trimmed(line) for line in lines[-self._tail:]]))
+        self._drawn_at = time.monotonic()
+
+    def _render(self, text: str, number: int | None, refs: dict) -> list[list[Segment]]:
+        markdown = _Markdown(text, refs, number, hyperlinks=False, code_theme="ansi_dark")
+        lines = self.console.render_lines(markdown, pad=False)
+        while lines and not "".join(segment.text for segment in lines[0]):
+            lines.pop(0)                                  # Rich starts a list with an empty line; the gap decides
+        return lines
+
+    def _print_part(self, part: str, settled: blocks.Cut) -> None:
+        """Print settled blocks for good, with the blank line between blocks that the whole answer would have."""
+        lines = self._render(part, self._cut.number, settled.refs)
+        if lines:
+            if self._after_step or self._cut.gap:          # air between the steps and the answer, or between blocks
+                self._print(Text(""))
             self._after_step = False
-            self._print(_block(lines[self._printed:stable]))
-            self._printed = stable
-        self._activity(None if final else _block(lines[stable:]))
+            self._print(_block(lines))
+        self._done += settled.chars
+        self._cut = settled if lines else settled._replace(gap=self._cut.gap)
 
     def _finish_call(self, result: dict) -> None:
         call, started = self._calls.pop(result["id"], ({"name": result.get("name") or "tool", "args": {}}, time.monotonic()))
@@ -378,3 +410,16 @@ class Renderer:
 
 def _block(lines: list[list[Segment]]) -> Segments:
     return Segments([segment for line in lines for segment in (*line, Segment.line())])
+
+
+def _trimmed(line: list[Segment]) -> list[Segment]:
+    """A line of the live area without the blanks that pad it to the terminal's width: when the terminal is made
+    narrower, a padded line wraps, and the live area then takes more rows than it can clear."""
+    line = list(line)
+    while line and not line[-1].control and not (line[-1].style and line[-1].style.bgcolor):
+        text = line[-1].text.rstrip(" ")
+        if text:
+            line[-1] = Segment(text, line[-1].style)
+            break
+        line.pop()
+    return line
