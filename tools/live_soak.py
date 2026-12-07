@@ -116,7 +116,10 @@ async def main(base_url: str, pictures: Path | None, only: list[str]) -> int:
                 resize(term(), columns, rows)
                 await asyncio.sleep(1.5)
             await ready()
-            assert len(after("how the TLS 1.3 handshake works.").split()) > 60, "the answer is missing after the resizes"
+            # (the screen model here has no scrollback, so what was printed while the window was small is not checked)
+            await ask("Reply with exactly one word: pong")
+            await said("pong", "exactly one word: pong", 180)
+            await ready()
 
         async def typed_ahead():
             await ask("Count from 1 to 60, one number per line, nothing else.")
@@ -154,6 +157,8 @@ async def main(base_url: str, pictures: Path | None, only: list[str]) -> int:
             await ready()
 
         async def commands():
+            await ask("Reply with exactly one word: pong")          # what /retry will ask again
+            await said("pong", "exactly one word: pong", 180)
             for line, sign in (("/context", "ctx"), ("/help", "/resume"), ("/thinking off", ""), ("/thinking on", ""),
                                ("/effort high", ""), ("/theme terminal", ""), ("/theme ember", ""), ("/bogus", ""),
                                ("/effort", ""), ("/theme nosuch", ""), ("/resume nosuch-id", ""), ("/retry", ""),
