@@ -1,6 +1,7 @@
 """The approval question: what exactly will run, where, and what the answer means."""
 import difflib
 import json
+import re
 
 from rich.console import Console
 from rich.text import Text
@@ -22,15 +23,20 @@ def question() -> list[tuple[str, str]]:
     return pieces
 
 
+_BLANKS = re.compile(r"[ \t]{40,}")
 HIDDEN = "  ! it contains control characters that could hide what it does; shown escaped:"
 
 
 def _exact(console: Console, text: str, look: Look) -> None:
-    """Show text the user is about to approve. If it holds characters a terminal would act on, show it escaped."""
+    """Show text the user is about to approve. If it holds characters a terminal would act on, show it escaped; a long
+    run of blanks, which would push the rest of a line out of sight, is shown by its length."""
     if sanitize(text) != text:
         console.print(Text(HIDDEN, style=look.err + look.strong))
-        console.print(Text("    " + text.encode("unicode_escape").decode("ascii"), style=look.strong), soft_wrap=True)
-        return
+        text = text.encode("unicode_escape").decode("ascii")
+    if _BLANKS.search(text):
+        console.print(Text("  ! it contains long runs of blanks that could push part of it out of sight; shown shortened:",
+                           style=look.err + look.strong))
+        text = _BLANKS.sub(lambda run: f" <{len(run[0])} blanks> ", text)
     for line in text.splitlines() or [""]:
         console.print(Text("    " + line, style=look.strong), soft_wrap=True)
 

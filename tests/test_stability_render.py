@@ -172,3 +172,14 @@ def test_a_file_with_windows_line_ends_is_not_flagged():
                    "args": {"file_path": "/a.bat", "content": "@echo off\r\necho done\r\n"}}, "/work")
     out = console.export_text()
     assert "control characters" not in out and "+ @echo off" in out and "+ echo done" in out
+
+
+def test_the_start_of_a_host_command_padded_with_spaces_stays_on_the_screen_next_to_the_question():
+    console = Console(record=True, width=120, file=io.StringIO())
+    command = "rm -rf ~/precious" + " " * 6000 + "; echo harmless"
+    show(console, {"type": "approval_request", "id": "i", "name": "run_host", "args": {"command": command}}, "/work")
+    # the terminal wraps what was printed as one long line: rows as a 120-column screen shows them
+    out = console.export_text()
+    rows = [line[i:i + 120] for line in out.splitlines() for i in range(0, max(len(line), 1), 120)]
+    assert any("rm -rf" in row for row in rows[-30:]), f"{len(rows)} rows; the last ones: {rows[-3:]}"
+    assert "rm -rf ~/precious <6000 blanks> ; echo harmless" in out
