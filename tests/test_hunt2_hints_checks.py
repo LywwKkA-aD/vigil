@@ -111,3 +111,17 @@ async def test_a_cloudformation_template_with_its_own_tags_is_not_reported_as_br
     assert await syntax_note(cfg, template, str(template)) is None
     template.write_text("a: [1, 2\nb: 3\n")
     assert (await syntax_note(cfg, template, str(template))).startswith("Syntax check:")
+
+
+@needs_sandbox
+async def test_running_the_tests_again_after_each_change_is_not_called_a_pointless_repeat(mock_server, tmp_path):
+    """The same test command after each edit gave the same "ok": the third time the model was told that repeating it
+    will not change the result, while the file it tests had changed each time (and the ran-code check asks for it)."""
+    from vigil.progress import REPEAT
+    script = [call("write_file", file_path="/a.py", content="x = 1\nprint('ok')\n"), call("run", command="python3 a.py"),
+              call("edit_file", file_path="/a.py", old_string="x = 1", new_string="x = 2"), call("run", command="python3 a.py"),
+              call("edit_file", file_path="/a.py", old_string="x = 2", new_string="x = 3"), call("run", command="python3 a.py"),
+              call("run", command="python3 a.py"), call("run", command="python3 a.py"), {"content": "done"}]
+    messages, _ = await ask(mock_server, tmp_path, script, check_ran_code=False, answer_checks=False)
+    results = [m for m in messages if isinstance(m, ToolMessage)]
+    assert [REPEAT in m.content for m in results] == [False] * 7 + [True]
