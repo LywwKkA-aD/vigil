@@ -73,7 +73,7 @@ def picture(term: PtyTerminal, theme: str, title: str, path: Path) -> None:
     rows = [term.screen.buffer[y] for y in range(term.screen.lines)]
     while rows and not "".join(rows[-1][x].data for x in range(term.screen.columns)).strip():
         rows.pop()
-    console = Console(record=True, width=COLUMNS, file=io.StringIO(), force_terminal=True, color_system="truecolor")
+    console = Console(record=True, width=term.screen.columns, file=io.StringIO(), force_terminal=True, color_system="truecolor")
     for row in rows:
         line = Text(no_wrap=True)
         for x in range(term.screen.columns):

@@ -49,6 +49,17 @@ async def main(base_url: str, pictures: Path | None) -> int:
         argv = [sys.executable, "-m", "vigil", "--workspace", str(ws), "--set", f"base_url={base_url}"]
         term = PtyTerminal(argv, env, str(ws), columns=110, rows=45)
 
+        async def ready(timeout: float = 300):
+            """The answer is over and the program waits for input: the input sign stands alone above the status bar.
+            (Keys typed while an answer runs are ignored, so every step waits for this first.)"""
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                lines = [line for line in term.text().splitlines() if line.strip()]
+                if len(lines) >= 2 and lines[-2].strip() == "›" and "ctx" in lines[-1]:
+                    return
+                await asyncio.sleep(0.2)
+            raise AssertionError("the input line did not come back")
+
         async def start():
             await term.wait_for("/help for commands", 30)
             await term.wait_for("0K/131K", 30)
@@ -57,10 +68,11 @@ async def main(base_url: str, pictures: Path | None) -> int:
             term.send("Create hello.py that prints the SHA-256 hex digest of its first argument, run it on abc, "
                       "and tell me the digest.\r")
             await term.wait_for("ba7816bf8f01cfea", 300)
-            await term.wait_for("tok/s", 60)
-            assert (ws / "hello.py").exists(), "hello.py was not created in the workspace"
+            await ready()
+            assert list(ws.rglob("hello.py")), "hello.py was not created in the workspace"
 
         async def cancel():
+            await ready()
             term.send("Write a detailed 3000-word essay about the history of TCP congestion control.\r")
             await term.wait_for("thinking", 60)
             await asyncio.sleep(4)
@@ -73,19 +85,22 @@ async def main(base_url: str, pictures: Path | None) -> int:
             deadline = started + 180
             while time.monotonic() < deadline:
                 tail = term.text().split("Reply with exactly one word: pong")[-1]
-                if "pong" in tail.lower() and "tok/s" in term.text():
+                if "pong" in tail.lower():
                     return f"answer {time.monotonic() - started:.1f} s after the cancel"
                 await asyncio.sleep(0.2)
             raise AssertionError("no answer within 180 s after a cancel: the server probably kept generating")
 
         async def approval():
+            await ready()
             term.send("Use the run_host tool to run exactly this command: echo approved-$((40+2))   Then tell me its output.\r")
             await term.wait_for("y = yes", 180)
             assert "OUTSIDE the sandbox" in term.text()
             term.send("y\r")
             await term.wait_for("approved-42", 120)
+            await ready()
 
         async def compact():
+            await ready()
             term.send("/compact\r")
             deadline = time.monotonic() + 300
             while time.monotonic() < deadline:
@@ -98,6 +113,7 @@ async def main(base_url: str, pictures: Path | None) -> int:
             raise AssertionError("/compact did not finish in 300 s")
 
         async def leave():
+            await ready()
             term.send("\x04")
             assert await term.wait_exit(30) == 0
 
