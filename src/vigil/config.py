@@ -43,6 +43,8 @@ class Config:
     run_timeout: int = 120                 # seconds per command
     request_timeout: int = 1800            # seconds the model server may stay silent before the request is given up
     sandbox_memory_mb: int = 8192          # memory limit per sandboxed command (0: none); needs a systemd user session
+    tool_dirs: str = "auto"                # extra programs shown read-only in the sandbox, last on its PATH: auto (the
+                                           # Homebrew prefix when there is one), off, or absolute directories joined by ":"
     sandbox_processes: int = 512           # process limit per sandboxed command (0: none)
     ask_writes: bool = False
     check_ran_code: bool = True
@@ -100,6 +102,8 @@ class Config:
             raise ValueError(f"reasoning_effort must be one of {', '.join(EFFORTS)}, got {cfg.reasoning_effort!r}")
         if not isinstance(cfg.answer_checks, bool):
             raise ValueError(f"answer_checks must be true or false, got {cfg.answer_checks!r}")
+        if cfg.tool_dirs not in ("auto", "off", "") and not all(part.startswith("/") for part in cfg.tool_dirs.split(":")):
+            raise ValueError(f"tool_dirs must be auto, off or absolute directories joined by ':', got {cfg.tool_dirs!r}")
         if cfg.instructions not in INSTRUCTIONS:
             raise ValueError(f"instructions must be one of {', '.join(INSTRUCTIONS)}, got {cfg.instructions!r}")
         if cfg.prompt not in PROMPTS:

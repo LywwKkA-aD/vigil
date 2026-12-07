@@ -214,3 +214,41 @@ async def test_the_engineers_environment_is_not_pasted_into_a_sandboxed_command(
 async def test_programs_in_sbin_are_on_the_path(tmp_path):
     r = await run_sandboxed(tmp_path, 'echo "PATH=$PATH"')
     assert "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\n" in r.output
+
+
+def tool_dir(tmp_path) -> Path:
+    """A directory of extra programs in a place the sandbox hides (like a Homebrew prefix under /home)."""
+    tools = tmp_path / "tools"
+    (tools / "bin").mkdir(parents=True)
+    for name, says in (("hello-tool", "from-the-tool-dir"), ("python3", "the-wrong-python")):
+        program = tools / "bin" / name
+        program.write_text(f"#!/bin/sh\necho {says}\n")
+        program.chmod(0o755)
+    return tools
+
+
+async def test_a_tool_directory_is_visible_read_only_and_comes_last_on_the_path(tmp_path):
+    tools, ws = tool_dir(tmp_path), tmp_path / "ws"
+    ws.mkdir()
+    out = (await run_sandboxed(ws, f"hello-tool; python3 -c 'print(40 + 2)'; touch {tools}/bin/new || echo cannot-write",
+                               tools=(tools,))).output
+    assert "from-the-tool-dir" in out and "cannot-write" in out and not (tools / "bin" / "new").exists()
+    assert "42" in out and "the-wrong-python" not in out          # the system's programs win over a tool directory's
+    assert "command not found" in (await run_sandboxed(ws, "hello-tool")).output
+
+
+def test_tool_directories_are_the_homebrew_prefix_by_default_or_the_ones_named(tmp_path, monkeypatch):
+    import vigil.sandbox as sandbox
+    tools = tool_dir(tmp_path)
+    monkeypatch.setattr(sandbox, "HOMEBREW", tools)
+    assert sandbox.tool_dirs("auto") == (tools,)
+    monkeypatch.setattr(sandbox, "HOMEBREW", tmp_path / "absent")
+    assert sandbox.tool_dirs("auto") == () and sandbox.tool_dirs("") == () and sandbox.tool_dirs("off") == ()
+    assert sandbox.tool_dirs(f"{tools}:{tmp_path / 'absent'}") == (tools,)          # a directory that is not there is left out
+
+
+async def test_the_run_tool_has_the_tool_directories_of_the_settings(tmp_path):
+    tools = tool_dir(tmp_path)
+    (tmp_path / "ws").mkdir()
+    run = make_run(Config.load(None, workspace=tmp_path / "ws", state_dir=tmp_path / "state", tool_dirs=str(tools)))
+    assert "from-the-tool-dir" in await run.ainvoke({"command": "hello-tool"})

@@ -10,13 +10,17 @@ import tempfile
 from pathlib import Path
 
 from vigil.config import Config
-from vigil.sandbox import run_sandboxed
+from vigil.sandbox import run_sandboxed, tool_dirs
 
 HEADING = "Environment (checked in the sandbox when this session started)"
 PROBE_TIMEOUT = 5                     # seconds; the probe takes well under one
 MODULES = {"yaml": "PyYAML", "cryptography": "cryptography", "jinja2": "jinja2", "pytest": "pytest"}
 VERSIONED = ("awk", "sort", "grep", "jq", "git", "openssl")
 OPTIONAL = ("gawk", "sqlite3", "rg", "yq", "shellcheck", "kubectl", "docker", "terraform", "go", "node", "sshd")
+# named when they are there (for example from a tool directory, see Config.tool_dirs), never listed as missing
+EXTRA = ("helm", "kustomize", "kubeconform", "kube-linter", "actionlint", "hadolint", "yamllint", "shfmt", "gitleaks",
+         "trivy", "grype", "syft", "cosign", "semgrep", "bandit", "checkov", "opa", "conftest", "tofu", "ansible",
+         "ansible-lint", "cfssl", "step", "age", "xmllint", "mlr", "gron", "fd", "7z", "psql", "redis-cli", "aws")
 
 PROBE = r"""
 first() { "$@" 2>&1 </dev/null | head -n 1; }
@@ -45,7 +49,7 @@ for c in OPTIONAL; do
   if command -v "$c" >/dev/null 2>&1; then echo "has.$c=yes"; else echo "has.$c=no"; fi
 done
 echo "end=ok"
-""".replace("MODULES", " ".join(MODULES)).replace("VERSIONED", " ".join(VERSIONED)).replace("OPTIONAL", " ".join(OPTIONAL))
+""".replace("MODULES", " ".join(MODULES)).replace("VERSIONED", " ".join(VERSIONED)).replace("OPTIONAL", " ".join(OPTIONAL + EXTRA))
 
 _VERSION = re.compile(r"(?<![\d.])\d{1,4}(?:\.\d{1,8}){1,3}")
 
@@ -55,7 +59,7 @@ def parse(output: str) -> dict[str, str]:
     facts: dict[str, str] = {}
     for line in output.splitlines():
         key, sep, value = line.partition("=")
-        if sep and re.fullmatch(r"[a-z0-9_.]+", key):
+        if sep and re.fullmatch(r"[a-z0-9_.-]+", key):
             facts[key] = value.strip()
     return facts
 
@@ -125,13 +129,22 @@ def render(facts: dict[str, str]) -> str | None:
         else:
             installed.append(_named(label, _version(text)))
     installed += [name for name in ("rg", "sshd") if has.pop(name)]
+    sqlite = has.pop("sqlite3")
+    there = [name for name, present in has.items() if present and name != "docker"]
+    installed += there + [name for name in EXTRA if facts.get(f"has.{name}") == "yes"]
+    for name in there:
+        has.pop(name)
     if installed:
         lines.append(f"- Installed: {', '.join(installed)}.")
 
-    if not has.pop("sqlite3"):
+    if not sqlite:
         lines.append("- The sqlite3 command is not installed" + ("; use Python's sqlite3 module." if python else "."))
     if has["docker"]:
         lines.append("- docker is installed, but no docker daemon can be reached from the sandbox.")
+    remote = [name for name in ("kubectl", "helm") if name in installed]
+    if remote:
+        lines.append(f"- No cluster, registry or cloud API can be reached from the sandbox: {_and(remote)} "
+                     f"{'work' if len(remote) > 1 else 'works'} on local files only.")
     missing += [name for name, present in has.items() if not present]
     if missing:
         lines.append(f"- Not installed: {', '.join(missing)}.")
@@ -145,7 +158,8 @@ async def environment_section(cfg: Config) -> str | None:
         Path(cfg.state_dir).mkdir(parents=True, exist_ok=True)
         empty = Path(tempfile.mkdtemp(prefix="probe-", dir=cfg.state_dir))
         try:
-            result = await run_sandboxed(empty, PROBE, timeout=PROBE_TIMEOUT, max_output_bytes=20_000)
+            result = await run_sandboxed(empty, PROBE, timeout=PROBE_TIMEOUT, max_output_bytes=20_000,
+                                         tools=tool_dirs(cfg.tool_dirs))
         finally:
             shutil.rmtree(empty, ignore_errors=True)
         if result.exit_code != 0 or result.timed_out:

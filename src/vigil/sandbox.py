@@ -14,6 +14,17 @@ _HIDDEN = ("/home", "/root", "/tmp", "/run")          # replaced by empty direct
 # /usr/sbin and /sbin hold programs a security task runs to check a configuration (sshd -T, iptables-save, ss).
 PATH = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
+HOMEBREW = Path("/home/linuxbrew/.linuxbrew")         # Homebrew on Linux: under /home, which the sandbox hides
+
+
+def tool_dirs(setting: str) -> tuple[Path, ...]:
+    """The directories of extra programs to show read-only inside the sandbox (Config.tool_dirs): `auto` is the
+    Homebrew prefix when there is one, `off` or nothing is none, anything else names the directories, separated
+    by `:`. A directory that does not exist is left out."""
+    names = [str(HOMEBREW)] if setting == "auto" else [] if setting in ("", "off") else setting.split(":")
+    return tuple(Path(name) for name in names if name and Path(name).is_dir())
+
+
 # Models write bash (arrays, here-strings, [[ ]], process substitution); a plain sh would fail on those.
 SHELL = shutil.which("bash") or "/bin/sh"
 
@@ -81,10 +92,12 @@ _WRAPPER = (
 
 
 def sandbox_argv(workspace: Path, command: str, *, memory_mb: int = 0, processes: int = 0,
-                 scratch: Path | None = None) -> list[str]:
+                 scratch: Path | None = None, tools: tuple[Path, ...] = ()) -> list[str]:
     """`scratch`: a directory to show as /tmp, so that files a command leaves there are still there for the next
-    command; without it every command gets an empty /tmp."""
+    command; without it every command gets an empty /tmp. `tools`: directories of extra programs (see tool_dirs),
+    shown read-only where they are, their bin and sbin put LAST on the PATH so that the system's programs win."""
     ws = str(workspace)
+    path = PATH + "".join(f":{folder / sub}" for folder in tools for sub in ("bin", "sbin") if (folder / sub).is_dir())
     argv: list[str] = []
     if (memory_mb or processes) and limits_available():
         argv += _scope()
@@ -98,14 +111,16 @@ def sandbox_argv(workspace: Path, command: str, *, memory_mb: int = 0, processes
         "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
         *(["--bind", str(scratch), "/tmp"] if scratch else ["--tmpfs", "/tmp"]),
         "--tmpfs", "/run", "--tmpfs", "/home", "--tmpfs", "/root",
+        *[arg for folder in tools for arg in ("--ro-bind", str(folder), str(folder))],      # also after the tmpfs mounts
         "--bind", ws, ws, "--chdir", ws,              # after the tmpfs mounts: a workspace under /home or /tmp stays visible
         *_protections(workspace),
-        "--clearenv", "--setenv", "PATH", PATH, "--setenv", "HOME", ws, "--setenv", "LANG", "C.UTF-8",
+        "--clearenv", "--setenv", "PATH", path, "--setenv", "HOME", ws, "--setenv", "LANG", "C.UTF-8",
         "--", SHELL, "-c", _WRAPPER, SHELL, command]
 
 
 async def run_sandboxed(workspace: Path, command: str, *, timeout: float = 120, max_output_bytes: int = 60_000,
-                        memory_mb: int = 0, processes: int = 0, scratch: Path | None = None) -> ShellResult:
+                        memory_mb: int = 0, processes: int = 0, scratch: Path | None = None,
+                        tools: tuple[Path, ...] = ()) -> ShellResult:
     workspace = Path(workspace).resolve()
-    argv = sandbox_argv(workspace, command, memory_mb=memory_mb, processes=processes, scratch=scratch)
+    argv = sandbox_argv(workspace, command, memory_mb=memory_mb, processes=processes, scratch=scratch, tools=tools)
     return await run_command(argv, cwd=str(workspace), env=dict(os.environ), timeout=timeout, max_output_bytes=max_output_bytes)

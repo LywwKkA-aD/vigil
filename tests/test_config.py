@@ -134,3 +134,10 @@ def test_skill_hints_are_off_by_default_and_the_setting_takes_only_on_or_off(tmp
     assert Config.load(None, workspace=tmp_path, skill_hints="on").skill_hints == "on"
     with pytest.raises(ValueError, match="skill_hints must be one of off, on"):
         Config.load(None, workspace=tmp_path, skill_hints="yes")
+
+
+def test_tool_directories_default_to_auto_and_must_be_absolute(tmp_path):
+    assert Config.load(None, workspace=tmp_path).tool_dirs == "auto"
+    assert Config.load(None, workspace=tmp_path, tool_dirs="/opt/tools:/usr/local/extra").tool_dirs == "/opt/tools:/usr/local/extra"
+    with pytest.raises(ValueError, match="tool_dirs must be auto, off or absolute directories"):
+        Config.load(None, workspace=tmp_path, tool_dirs="tools/bin")

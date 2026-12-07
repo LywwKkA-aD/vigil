@@ -137,3 +137,27 @@ async def test_a_session_without_a_probe_result_still_works_without_the_section(
     async with Session.open(config(tmp_path, srv.url)) as s:
         events = await collect(s.send("hi"))
     assert events[-1] == {"type": "done", "reason": "answer"} and HEADING not in srv.requests[0]["messages"][0]["content"]
+
+
+def test_extra_tools_are_listed_when_they_are_there_and_never_as_missing():
+    brewed = (THIS_MACHINE.replace("has.yq=no", "has.yq=yes").replace("has.shellcheck=no", "has.shellcheck=yes")
+              .replace("has.kubectl=no", "has.kubectl=yes").replace("end=ok", "has.helm=yes\nhas.gitleaks=yes\nhas.trivy=no\nend=ok"))
+    text = render(parse(brewed))
+    assert "jq 1.8.1, git 2.53.0, OpenSSL 3.5.5, rg, sshd, yq, shellcheck, kubectl, helm, gitleaks.\n" in text
+    assert text.endswith("\n- Not installed: docker, terraform, go, node.") and "trivy" not in text
+    assert "- No cluster, registry or cloud API can be reached from the sandbox: kubectl and helm work on local files only.\n" in text
+    plain = render(parse(THIS_MACHINE))
+    assert "cluster" not in plain and "helm" not in plain
+
+
+@needs_sandbox
+async def test_the_probe_sees_programs_of_a_tool_directory(tmp_path):
+    tools = tmp_path / "tools"
+    (tools / "bin").mkdir(parents=True)
+    program = tools / "bin" / "yq"
+    program.write_text("#!/bin/sh\necho yq\n")
+    program.chmod(0o755)
+    (tmp_path / "ws").mkdir()
+    cfg = Config.load(None, workspace=tmp_path / "ws", state_dir=tmp_path / "state", tool_dirs=str(tools))
+    text = await environment_section(cfg)
+    assert ", yq" in text.split("Installed:")[1].splitlines()[0] and "yq" not in text.split("Not installed:")[-1]
