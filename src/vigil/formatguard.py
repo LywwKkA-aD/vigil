@@ -16,7 +16,8 @@ ORIGINAL = "vigil_original"                 # on a cut-down reply: the reply as 
 
 _Q = r"(?:(?:one|a|an|the|single|valid|raw|plain|pure|bare)\s+){0,3}"
 _END = r"(?=\s*(?:[.,;:!)]|$))"             # "JSON only." but not "JSON only after ..."
-_NO_TEXT = r"\b(?:no|without)\s+(?:other\s+)?(?:text|prose|words|explanations?|commentary)\b[^.\n]{0,30}\b(?:outside|around|before|after)\b[^.\n]{0,20}"
+_NO_TEXT = (r"\b(?:no|without)\s+(?:other\s+)?(?:text|prose|words|explanations?|commentary)\b[^.\n]{0,30}"
+            r"\b(?:outside|around|before|after)\b[^.\n]{0,20}")
 _JSON = re.compile("|".join([
     rf"\b(?:only|just)\s+(?:with\s+)?{_Q}JSON\b",
     rf"\bJSON(?:\s+(?:object|value))?\s+only\b{_END}",
