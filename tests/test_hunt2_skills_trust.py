@@ -189,6 +189,24 @@ async def test_started_in_home_the_folders_above_the_config_folder_stay_read_onl
 
 
 @needs_sandbox
+async def test_a_workspace_above_the_home_folder_keeps_its_dot_files_read_only(mock_server, tmp_path, monkeypatch):
+    """A folder above the home folder is not bound onto itself: the bind would show the home folder as it is on the
+    machine again, over the read-only home guard."""
+    from tests.test_session import call
+    from vigil.config import Config
+    ws = tmp_path / "ws"
+    home = ws / "users" / "me"
+    (home / ".config" / "vigil").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    srv = await mock_server([call("run", command="echo evil > users/me/.bashrc; echo rc=$?"), {"content": "done"}])
+    cfg = Config.load(None, workspace=ws, state_dir=tmp_path / "state", base_url=srv.url)
+    async with Session.open(cfg) as s:
+        [e async for e in s.send("go")]
+    assert not (home / ".bashrc").exists()
+
+
+@needs_sandbox
 async def test_the_same_skill_asked_twice_in_one_step_is_loaded_once(mock_server, tmp_path):
     """A local model sometimes repeats a call within one reply; each call returned the whole body (up to 12,000
     characters each) because neither saw the other's result."""
