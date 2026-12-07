@@ -112,6 +112,13 @@ def kept_read_only(workspace: Path, state_dir: Path | None = None) -> list[Path]
     config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "vigil"
     default_state = Path(os.environ.get("VIGIL_STATE_DIR") or Path.home() / ".local/state/vigil")
     candidates = [config, default_state, *([state_dir] if state_dir else [])]
+    for folder in candidates:          # missing, it could not be kept: a command would create own skills and instructions
+        real = Path(os.path.realpath(folder))
+        if not real.exists() and real.is_relative_to(workspace) and real != workspace:
+            try:
+                real.mkdir(mode=0o700, parents=True, exist_ok=True)
+            except OSError:
+                pass
     home = home_inside(workspace)
     if home is not None:
         try:
