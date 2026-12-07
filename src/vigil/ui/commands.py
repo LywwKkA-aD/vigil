@@ -9,6 +9,7 @@ HELP = """\
 /undo                    remove the last request and its answer from the conversation (files are not restored)
 /retry                   continue a stopped answer, or ask the last request again
 /context                 how full the context is
+/theme [name]            colours: ember, ember-light or terminal
 /new                     start a new session
 /resume [id]             list the sessions of this workspace, or continue one
 /help                    this list

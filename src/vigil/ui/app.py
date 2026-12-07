@@ -8,21 +8,26 @@ import traceback
 from contextlib import AsyncExitStack, contextmanager
 from pathlib import Path
 
+from importlib.metadata import version
+
 from prompt_toolkit import PromptSession
+from prompt_toolkit.application import get_app
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.input import create_input
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.keys import Keys
+from prompt_toolkit.styles import DynamicStyle
 from rich.console import Console
 from rich.text import Text
 
-from vigil.config import EFFORTS, Config
+from vigil.config import EFFORTS, THEMES, Config
 from vigil.sandbox import sandbox_available
 from vigil.session import Session
 from vigil.ui import approval
 from vigil.ui.commands import HELP, NOT_YET, parse
-from vigil.ui.render import Renderer, Status, status_line
+from vigil.ui.render import Renderer, Status, banner, status_line, toolbar
 from vigil.ui.sanitize import sanitize
+from vigil.ui.theme import look
 
 
 class App:
@@ -30,13 +35,24 @@ class App:
         self.cfg = cfg
         self._first = (session_id, continue_last)
         self.console = Console(highlight=False)
+        self.look = look(cfg.theme)
         self.status = Status(model=cfg.model, effort=cfg.reasoning_effort, context_max=cfg.context_tokens)
-        self.renderer = Renderer(self.console, status=self.status, animate=True)
+        self.renderer = Renderer(self.console, status=self.status, animate=True, look=self.look)
         self.session: Session | None = None
         self._stack: AsyncExitStack | None = None
 
-    def _say(self, text: str, style: str = "dim") -> None:
-        self.console.print(Text(text, style=style))
+    def _say(self, text: str, role: str = "dim") -> None:
+        self.console.print(Text(text, style=getattr(self.look, role)))
+
+    def _input_line(self) -> list[tuple[str, str]]:
+        """A rule with the model's name at its right end, and under it the sign the user types after."""
+        width = get_app().output.get_size().columns
+        title = f" {sanitize(self.cfg.model)} · {self.status.effort} "[:max(0, width - 4)]
+        return [("class:border", "─" * max(0, width - len(title) - 2)), ("class:dim", title), ("class:border", "──\n"),
+                ("class:sign", "› ")]
+
+    def _status_bar(self) -> list[tuple[str, str]]:
+        return toolbar(self.status, self.look, get_app().output.get_size().columns, self.cfg.workspace)
 
     # ---- sessions
 
@@ -88,7 +104,7 @@ class App:
     async def _ask(self, requests: list[dict]) -> dict[str, dict]:
         decisions: dict[str, dict] = {}
         for request in requests:
-            approval.show(self.console, request, self.cfg.workspace)
+            approval.show(self.console, request, self.cfg.workspace, self.look)
             decided = None
             while decided is None:
                 try:
@@ -119,6 +135,13 @@ class App:
                 self.cfg = self.session.cfg
                 self.status.effort = arg
                 self._say(f"thinking level: {arg}")
+        elif name == "theme":
+            if arg not in THEMES:
+                self._say(f"usage: /theme {'|'.join(THEMES)} (now: {self.look.name})")
+            else:
+                self.look = look(arg)
+                self.renderer.set_look(self.look)
+                self._say(f'theme: {arg}; to keep it, put theme = "{arg}" in the settings file')
         elif name == "thinking":
             if arg not in ("on", "off"):
                 self._say("usage: /thinking on|off")
@@ -162,7 +185,7 @@ class App:
         except OSError:
             pass
         kind, value = sys.exc_info()[:2]
-        self.console.print(Text(f"✘ internal error: {kind.__name__}: {sanitize(str(value))[:300]} (details in {log})", style="red"))
+        self.console.print(Text(f"✘ internal error: {kind.__name__}: {sanitize(str(value))[:300]} (details in {log})", style=self.look.err))
 
     async def run(self) -> int:
         state = Path(self.cfg.state_dir)
@@ -184,21 +207,23 @@ class App:
             event.current_buffer.insert_text("\n")
 
         self._input = create_input()
-        prompt = PromptSession("› ", history=FileHistory(str(history)), multiline=True, key_bindings=keys, input=self._input,
-                               prompt_continuation="  ", bottom_toolbar=lambda: status_line(self.status))
-        self._question = PromptSession(input=self._input)
+        style = DynamicStyle(lambda: self.look.prompt)
+        prompt = PromptSession(self._input_line, history=FileHistory(str(history)), multiline=True, key_bindings=keys,
+                               input=self._input, prompt_continuation="  ", bottom_toolbar=self._status_bar, style=style,
+                               erase_when_done=True)
+        self._question = PromptSession(input=self._input, style=style)
 
         loop, me = asyncio.get_running_loop(), asyncio.current_task()
         loop.add_signal_handler(signal.SIGINT, lambda: self.session and self.session.cancel())
         for sig in (signal.SIGTERM, signal.SIGHUP):
             loop.add_signal_handler(sig, me.cancel)
 
-        self._say(f"vigil · {self.cfg.workspace} · /help for commands", "bold")
+        self.console.print(banner(self.look, self.status, self.cfg.workspace, version("vigil")))
         ws = Path(self.cfg.workspace)
         if not any((folder / ".git").exists() for folder in (ws, *ws.parents)):
-            self._say("this workspace is not under git: the model can change files here and nothing can bring them back", "yellow")
+            self._say("this workspace is not under git: the model can change files here and nothing can bring them back", "warn")
         if not sandbox_available():
-            self._say("bwrap is not installed, so the run tool cannot work; install the bubblewrap package", "red")
+            self._say("bwrap is not installed, so the run tool cannot work; install the bubblewrap package", "err")
         try:
             await self._open(*self._first)
             waiting = await self.session.pending()
@@ -214,6 +239,7 @@ class App:
                     return 0
                 if not line:
                     continue
+                self.console.print(Text.assemble(("› ", self.look.mark), (line.replace("\n", "\n  "), self.look.strong)))
                 try:
                     command = parse(line)
                     if command is None:

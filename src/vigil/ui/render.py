@@ -3,6 +3,7 @@ output; one small live area at the bottom shows what is happening now (thinking,
 answer while it streams)."""
 import difflib
 import json
+import os
 import re
 import time
 from dataclasses import dataclass
@@ -12,10 +13,18 @@ from rich.console import Console, Group
 from rich.live import Live
 from rich.markdown import Heading, Markdown
 from rich.segment import Segment, Segments
+from rich.style import Style
 from rich.text import Text
 
 from vigil.ui.sanitize import sanitize
+from vigil.ui.theme import Look
+from vigil.ui.theme import look as _look
 
+_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+_MARK = ("  ▄  ", " ▟█▙ ", "▟███▙")
+_GAUGE = 8
+_DECLINED = re.compile(r"User rejected the tool call for `[^`]*` with reason: (.*)", re.S)
+REJECTED = "The engineer did not approve this. Do not try it again unless asked; say what you would need instead."
 _EXIT = re.compile(r"\n?\[exit code (\d+)\]\s*$")
 _SUMMARY_KEY = {"run": "command", "run_host": "command", "read_file": "file_path", "write_file": "file_path",
                 "edit_file": "file_path", "ls": "path", "glob": "pattern", "grep": "pattern"}
@@ -36,6 +45,57 @@ def status_line(s: Status) -> str:
     first = f"{s.first_token_s:.1f}" if s.first_token_s is not None else "–"
     return (f"{s.model} {s.effort} │ context {s.context_used // 1000}K / {s.context_max // 1000}K │ "
             f"{speed} tok/s │ first token {first} s")
+
+
+def _short(path, room: int = 60) -> str:
+    """A folder as people write it: the home folder is ~, and a path that is too long keeps its end."""
+    text, home = sanitize(str(path)), os.path.expanduser("~")
+    if text == home or text.startswith(home + "/"):
+        text = "~" + text[len(home):]
+    return text if len(text) <= room else "…" + text[len(text) - room + 1:]
+
+
+def toolbar(s: Status, look: Look, width: int, workspace) -> list[tuple[str, str]]:
+    """The status bar under the input line, as styled pieces: the folder on the left; on the right how full the
+    context is and how fast the model answers. Never wider than the terminal."""
+    share = s.context_used / s.context_max if s.context_max else 0.0
+    full = min(_GAUGE, max(1 if s.context_used else 0, round(share * _GAUGE)))
+    level = "err" if share >= 0.9 else "warn" if share >= 0.7 else "accent"
+    right = [("class:dim", "ctx "), (f"class:{level}", "━" * full), ("class:border", "━" * (_GAUGE - full)),
+             ("class:dim", f" {s.context_used // 1000}K/{s.context_max // 1000}K")]
+    extras = ([f" · {s.tok_per_s:.0f} tok/s"] if s.tok_per_s else []) + \
+             ([f" · first token {s.first_token_s:.1f} s"] if s.first_token_s is not None else [])
+    taken = sum(len(text) for _, text in right)
+    for extra in extras:
+        if taken + len(extra) <= width:
+            right.append(("class:dim", extra))
+            taken += len(extra)
+    room = width - taken - 2
+    left = _short(workspace, room) if room >= 8 else ""
+    return [("class:dim", left), ("", " " * max(0, width - taken - len(left))), *right][:None if taken <= width else 0]
+
+
+def banner(look: Look, s: Status, workspace, version: str) -> Group:
+    """What the program shows when it starts."""
+    return Group(
+        Text.assemble((_MARK[0], look.hi), "  ", ("vigil", look.mark), (f" {version}", look.dim)),
+        Text.assemble((_MARK[1], look.accent), "  ", f"{sanitize(s.model)} · {s.effort} · {s.context_max // 1000}K context"),
+        Text.assemble((_MARK[2], look.lo), "  ", (f"{_short(workspace)} · /help for commands", look.dim)),
+    )
+
+
+class _Busy:
+    """A line for something that is going on now. In a terminal that we animate, the sign moves and the line says
+    for how long it has been going on."""
+
+    def __init__(self, look: Look, sign: str, body: Text, since: float, animate: bool) -> None:
+        self.look, self.sign, self.body, self.since, self.animate = look, sign, body, since, animate
+
+    def __rich_console__(self, console, options):
+        now = time.monotonic()
+        sign = _FRAMES[int(now * 10) % len(_FRAMES)] if self.animate else self.sign
+        took = (f"  {now - self.since:.0f} s", self.look.dim) if self.animate else ""
+        yield Text.assemble((sign + " ", self.look.accent), self.body, took, no_wrap=True, overflow="ellipsis")
 
 
 class _Heading(Heading):
@@ -66,8 +126,10 @@ def summary(name: str, args) -> str:
 
 class Renderer:
     def __init__(self, console: Console, *, show_thinking: bool = False, status: Status | None = None,
-                 tail_lines: int = 8, refresh_s: float = 0.08, animate: bool = False) -> None:
+                 tail_lines: int = 8, refresh_s: float = 0.08, animate: bool = False, look: Look | None = None) -> None:
         self.console = console
+        self.look = look or _look()
+        console.push_theme(self.look.markdown)
         self.show_thinking = show_thinking
         self.status = status or Status()
         self._tail, self._refresh_s, self._animate = tail_lines, refresh_s, animate
@@ -78,6 +140,12 @@ class Renderer:
         self._thinking = ""
         self._thinking_since = 0.0
         self._calls: dict[str, tuple[dict, float]] = {}
+        self._after_step = False        # the last thing printed was a step (thinking, a tool), not answer text
+
+    def set_look(self, look: Look) -> None:
+        self.console.pop_theme()
+        self.console.push_theme(look.markdown)
+        self.look = look
 
     # ---- the live area
 
@@ -87,7 +155,7 @@ class Renderer:
         if self._live is None:
             if renderable is None:
                 return
-            self._live = Live(Group(), console=self.console, transient=True, auto_refresh=self._animate, refresh_per_second=6)
+            self._live = Live(Group(), console=self.console, transient=True, auto_refresh=self._animate, refresh_per_second=10)
             self._live.start()
         self._live.update(renderable if renderable is not None else Group(), refresh=True)
 
@@ -110,7 +178,8 @@ class Renderer:
             if not self._thinking:
                 self._thinking_since = time.monotonic()
             self._thinking += event["text"]
-            self._activity(Text(f"∴ thinking… ~{len(self._thinking) // 4} tokens", style="dim"))
+            self._activity(_Busy(self.look, "∴", Text(f"thinking… ~{len(self._thinking) // 4} tokens", style=self.look.dim),
+                                 self._thinking_since, self._animate))
         elif kind == "text_delta":
             self._end_thinking()
             self._text += event["text"]
@@ -127,28 +196,28 @@ class Renderer:
             self._settle()
             self._calls[event["id"]] = (event, time.monotonic())
             name = sanitize(event["name"])
-            self._activity(Text.assemble(("● ", "yellow"), (name, "bold"), " ",
-                                         self._fit(summary(event["name"], event["args"]), len(name) + 6), (" …", "dim"),
-                                         no_wrap=True, overflow="ellipsis"))
+            body = Text.assemble((name, self.look.strong), " ", self._fit(summary(event["name"], event["args"]), len(name) + 12),
+                                 (" …", self.look.dim))
+            self._activity(_Busy(self.look, "●", body, time.monotonic(), self._animate))
         elif kind == "tool_result":
             self._settle()
             self._finish_call(event)
             self._activity(None)
         elif kind == "requirements":
             if event["items"]:
-                self._print(Text(f"◇ {len(event['items'])} requirements noted", style="dim"))
+                self._print(Text(f"◇ {len(event['items'])} requirements noted", style=self.look.dim))
         elif kind == "check":
             self._check(event)
         elif kind == "notice":
             self._settle()
-            self._print(Text("■ " + sanitize(event["text"]), style="yellow"))
+            self._print(Text("■ " + sanitize(event["text"]), style=self.look.warn))
         elif kind == "error":
             self._settle()
-            self._print(Text("✘ " + sanitize(event["text"]), style="red"))
+            self._print(Text("✘ " + sanitize(event["text"]), style=self.look.err))
         elif kind == "done":
             self._settle()
             if event.get("reason") == "cancelled":
-                self._print(Text("■ cancelled", style="yellow"))
+                self._print(Text("■ cancelled", style=self.look.warn))
                 self._calls.clear()
             self.close()
 
@@ -165,10 +234,11 @@ class Renderer:
         if not self._thinking:
             return
         if self.show_thinking:
-            self._print(Text(sanitize(self._thinking).strip(), style="dim italic"))
+            self._print(Text(sanitize(self._thinking).strip(), style=self.look.dim + Style(italic=True)))
         seconds = time.monotonic() - self._thinking_since
-        self._print(Text(f"∴ thought for {seconds:.1f} s (~{len(self._thinking) // 4} tokens)", style="dim"))
+        self._print(Text(f"∴ thought for {seconds:.1f} s (~{len(self._thinking) // 4} tokens)", style=self.look.dim))
         self._thinking = ""
+        self._after_step = True
         self._activity(None)
 
     def _end_text(self) -> None:
@@ -185,6 +255,9 @@ class Renderer:
         lines = self.console.render_lines(_Markdown(sanitize(self._text), hyperlinks=False, code_theme="ansi_dark"), pad=False)
         stable = len(lines) if final else max(self._printed, len(lines) - self._tail)
         if stable > self._printed:
+            if self._printed == 0 and self._after_step:
+                self._print(Text(""))                     # air between the steps and the answer
+            self._after_step = False
             self._print(_block(lines[self._printed:stable]))
             self._printed = stable
         self._activity(None if final else _block(lines[stable:]))
@@ -195,51 +268,60 @@ class Renderer:
         code = _EXIT.search(text)
         ok = bool(result["ok"]) and "error" not in call and not (code and code[1] != "0")
         took = f" {time.monotonic() - started:.1f} s"
-        line = Text.assemble(("● ", "green" if ok else "red"), (name, "bold"), " ",
+        colour = self.look.ok if ok else self.look.err
+        line = Text.assemble(("● ", colour), (name, self.look.strong), " ",
                              self._fit(summary(call["name"], call["args"]), len(name) + len(took) + 6),
-                             "  ", ("✔" if ok else "✘", "green" if ok else "red"), (took, "dim"), no_wrap=True, overflow="ellipsis")
+                             "  ", ("✔" if ok else "✘", colour), (took, self.look.dim), no_wrap=True, overflow="ellipsis")
         self._print(line)
+        self._after_step = True
         args = call["args"] if isinstance(call["args"], dict) else {}
         if "error" in call:
-            self._print(Text("  " + sanitize(str(call["error"])), style="dim"))
+            self._print(self._under(sanitize(str(call["error"])), self.look.dim, wrap=True))
         elif ok and name == "edit_file":
             self._diff(str(args.get("old_string", "")), str(args.get("new_string", "")))
         elif ok and name == "write_file":
-            self._print(Text(f"  {len(str(args.get('content', '')).splitlines())} lines", style="dim"))
+            self._print(self._under(f"{len(str(args.get('content', '')).splitlines())} lines", self.look.dim))
+        elif _DECLINED.match(text):
+            reason = _DECLINED.match(text)[1].strip()
+            self._print(self._under("not approved" if reason == REJECTED else "not approved: " + reason, self.look.warn))
         elif name in ("run", "run_host") or not ok:
             body = _EXIT.sub("", text) if code else text
             shown = [] if body.strip() == "(no output)" else body.strip("\n").splitlines()
             self._snippet(shown, "exit code " + code[1] if code and code[1] != "0" else "")
 
+    def _under(self, text: str, style, wrap: bool = False) -> Text:
+        """A line that belongs to the step above it."""
+        return Text.assemble(("  │ ", self.look.border), (text, style), no_wrap=not wrap, overflow="fold" if wrap else "ellipsis")
+
     def _snippet(self, lines: list[str], last: str, limit: int = 6) -> None:
         for line in lines[:limit]:
-            self._print(Text("  " + line, style="dim", no_wrap=True, overflow="ellipsis"))
+            self._print(self._under(line, self.look.dim))
         if len(lines) > limit:
-            self._print(Text(f"  … +{len(lines) - limit} lines", style="dim"))
+            self._print(self._under(f"… +{len(lines) - limit} lines", self.look.dim))
         if last:
-            self._print(Text("  " + last, style="red"))
+            self._print(self._under(last, self.look.err))
 
     def _diff(self, old: str, new: str, limit: int = 40) -> None:
         rows = [r for r in difflib.unified_diff(sanitize(old).splitlines(), sanitize(new).splitlines(), lineterm="", n=2)
                 if not r.startswith(("---", "+++", "@@"))]
         for row in rows[:limit]:
-            style = {"-": "red", "+": "green"}.get(row[:1], "dim")
-            self._print(Text(f"  {row[:1]} {row[1:]}", style=style, no_wrap=True, overflow="ellipsis"))
+            style = {"-": self.look.rem, "+": self.look.add}.get(row[:1], self.look.dim)
+            self._print(self._under(f"{row[:1]} {row[1:]}", style))
         if len(rows) > limit:
-            self._print(Text(f"  … +{len(rows) - limit} lines", style="dim"))
+            self._print(self._under(f"… +{len(rows) - limit} lines", self.look.dim))
 
     def _check(self, event: dict) -> None:
         unmet = event.get("unmet")
         if event.get("kind") == "ran_code":
-            self._print(Text("◇ check: code was not run after it was written or changed — sent back to the model", style="dim"))
+            self._print(Text("◇ check: code was not run after it was written or changed — sent back to the model", style=self.look.dim))
         elif unmet is None:
-            self._print(Text("◇ check: the checker gave no readable verdict", style="dim"))
+            self._print(Text("◇ check: the checker gave no readable verdict", style=self.look.dim))
         elif not unmet:
-            self._print(Text(f"◇ check: all {event.get('total', 0)} requirements met", style="dim"))
+            self._print(Text(f"◇ check: all {event.get('total', 0)} requirements met", style=self.look.dim))
         else:
-            self._print(Text(f"◇ check: {len(unmet)} of {event.get('total', len(unmet))} not met — sent back to the model", style="dim"))
+            self._print(Text(f"◇ check: {len(unmet)} of {event.get('total', len(unmet))} not met — sent back to the model", style=self.look.dim))
             for item in unmet:
-                self._print(Text("  · " + sanitize(str(item)), style="dim"))
+                self._print(Text("  · " + sanitize(str(item)), style=self.look.dim))
 
 
 def _block(lines: list[list[Segment]]) -> Segments:

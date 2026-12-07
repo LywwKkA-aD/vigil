@@ -181,3 +181,25 @@ def test_a_notice_is_shown_as_a_stop_not_as_part_of_the_answer():
                      {"type": "notice", "text": "The reply was cut off: it reached the max_tokens limit."},
                      {"type": "done", "reason": "stopped"}])
     assert "The first half of" in out and "■ The reply was cut off" in out
+
+
+def test_a_declined_command_is_one_short_line_not_the_text_meant_for_the_model():
+    from vigil.ui.approval import REJECTED
+    out, _ = render([{"type": "tool_call", "id": "1", "name": "run_host", "args": {"command": "ssh host reboot"}},
+                {"type": "tool_result", "id": "1", "name": "run_host", "ok": False,
+                 "text": f"User rejected the tool call for `run_host` with reason: {REJECTED}"},
+                {"type": "tool_call", "id": "2", "name": "run_host", "args": {"command": "ssh host uptime"}},
+                {"type": "tool_result", "id": "2", "name": "run_host", "ok": False,
+                   "text": "User rejected the tool call for `run_host` with reason: use the staging host"}])
+    assert "│ not approved\n" in out and "Do not try it again" not in out
+    assert "│ not approved: use the staging host" in out
+
+
+def test_an_empty_line_separates_the_steps_from_the_answer_that_follows_them():
+    out, _ = render([{"type": "tool_call", "id": "1", "name": "run", "args": {"command": "true"}},
+                     {"type": "tool_result", "id": "1", "name": "run", "text": "(no output)\n[exit code 0]", "ok": True},
+                     {"type": "text_delta", "text": "All good.\n"}, {"type": "done", "reason": "answer"}])
+    lines = [line.rstrip() for line in out.splitlines()]
+    assert lines[lines.index("All good.") - 1] == "" and lines[0].startswith("● run true")
+    out, _ = render([{"type": "text_delta", "text": "Just an answer.\n"}, {"type": "done", "reason": "answer"}])
+    assert out.splitlines()[0].startswith("Just an answer.")

@@ -6,6 +6,7 @@ from pathlib import Path
 
 
 EFFORTS = ("off", "high", "xhigh")
+THEMES = ("ember", "ember-light", "terminal")
 _TRUE, _FALSE = {"true", "yes", "on", "1"}, {"false", "no", "off", "0"}
 
 
@@ -33,6 +34,7 @@ class Config:
     ask_writes: bool = False
     check_ran_code: bool = True
     check_requirements: bool = False
+    theme: str = "ember"
 
     @classmethod
     def load(cls, path: Path | None = None, **overrides) -> "Config":
@@ -49,6 +51,8 @@ class Config:
         cfg.state_dir = Path(cfg.state_dir)
         if cfg.engine not in ("strata", "llamacpp"):
             raise ValueError(f"engine must be 'strata' or 'llamacpp', got {cfg.engine!r}")
+        if cfg.theme not in THEMES:
+            raise ValueError(f"theme must be one of {', '.join(THEMES)}, got {cfg.theme!r}")
         if cfg.reasoning_effort not in EFFORTS:
             raise ValueError(f"reasoning_effort must be one of {', '.join(EFFORTS)}, got {cfg.reasoning_effort!r}")
         return cfg
