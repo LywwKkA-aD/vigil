@@ -318,6 +318,31 @@ async def test_ctrl_c_during_run_is_one_line_and_exit_code_130(mock_server, tmp_
     assert process.returncode == 130 and "Traceback" not in err.decode() and err.decode().strip() == "vigil: stopped"
 
 
+async def test_ctrl_c_while_the_task_is_read_from_standard_input_is_one_line(mock_server, tmp_path):
+    srv = await mock_server([{"content": "late"}])
+    reader, writer = os.pipe()                                # a writer that never finishes: vigil waits for the task
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, "-m", "vigil", "--set", f"base_url={srv.url}", "--set", f"embed_url={DOWN}", "run", "--task", "-",
+        stdin=reader, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=_env(tmp_path), cwd=tmp_path)
+    os.close(reader)
+    wchan = Path(f"/proc/{process.pid}/wchan")
+    try:
+        for _ in range(1200):                                 # up to a minute until it blocks reading the pipe
+            if process.returncode is not None or "pipe" in (wchan.read_text() if wchan.exists() else ""):
+                break
+            await asyncio.sleep(0.05)
+        if not wchan.exists() or process.returncode is not None:
+            pytest.skip("cannot see where the program waits")
+        process.send_signal(signal.SIGINT)
+        _, err = await asyncio.wait_for(process.communicate(), 60)
+    finally:
+        os.close(writer)
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+    assert process.returncode == 130 and err.decode().strip() == "vigil: stopped" and not srv.requests
+
+
 @pytest.mark.parametrize("option", [["-c"], ["--resume", "20261207-101010-abcd"]])
 async def test_continue_before_run_continues_the_last_session_or_is_refused(mock_server, tmp_path, task, option):
     srv = await mock_server([{"content": "one"}, {"content": "two"}])

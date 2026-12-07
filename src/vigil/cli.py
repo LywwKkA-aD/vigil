@@ -78,7 +78,11 @@ def main(argv: list[str] | None = None, stdin: str | None = None) -> int:
         print(f"vigil: workspace {cfg.workspace} is not a directory; give one with --workspace DIR", file=sys.stderr)
         return 2
     if args.command == "run":
-        return _run(cfg, args, stdin)
+        try:
+            return _run(cfg, args, stdin)
+        except KeyboardInterrupt:          # Ctrl-C, while the task is read or during the run (cancelled, session closed)
+            print("vigil: stopped", file=sys.stderr)
+            return 130
     if args.command == "model":
         from vigil.remote import RemoteError, models
         try:
@@ -132,11 +136,7 @@ def _run(cfg: Config, args, stdin: str | None) -> int:
     if problem:                                              # found before any model work is spent on the run
         print(f"vigil: cannot write the result to {args.json}: {problem}", file=sys.stderr)
         return 2
-    try:
-        result = asyncio.run(run_task(cfg, text, skills=args.skill))
-    except KeyboardInterrupt:                                # Ctrl-C: the run is cancelled and its session closed
-        print("vigil: stopped", file=sys.stderr)
-        return 130
+    result = asyncio.run(run_task(cfg, text, skills=args.skill))
     if hasattr(sys.stdout, "reconfigure"):                   # a locale that cannot show every character: the answer
         sys.stdout.reconfigure(errors="replace")             # is printed with ?, and --json keeps it whole
     if result["answer"]:
