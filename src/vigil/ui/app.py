@@ -504,6 +504,9 @@ class App:
                 self._problem()
             interrupted = 0.0
             while True:
+                if self.session.log_problem:                  # said once, where the engineer sees it: above the input line
+                    self._say(sanitize(self.session.log_problem), "warn")
+                    self.session.log_problem = None
                 try:
                     line = _valid(await prompt.prompt_async(handle_sigint=False)).strip()
                 except KeyboardInterrupt:

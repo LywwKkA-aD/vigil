@@ -206,8 +206,8 @@ async def test_an_approved_host_command_shows_that_it_runs_and_a_stop_says_it_wa
 
 async def test_a_failure_in_the_turn_of_an_approval_asked_again_at_start_does_not_end_the_program(mock_server, tmp_path,
                                                                                                   launch):
-    """`vigil -c` into a session that waited for an approval asks it at once; a failure in that turn (here the
-    session log on a full disk) must be one line like in any other turn, not the end of the program."""
+    """`vigil -c` into a session that waited for an approval asks it at once; trouble in that turn (here a disk
+    too full for the session log and the checkpoint) must be a line on the screen, not the end of the program."""
     srv = await mock_server([call("run_host", command="echo x > host.txt")])
     term = launch(srv.url)
     await input_line(term)
@@ -219,9 +219,9 @@ async def test_a_failure_in_the_turn_of_an_approval_asked_again_at_start_does_no
     term = launch(srv.url, "-c", prefix=("prlimit", "--fsize=250000"))
     await term.wait_for("y = yes")
     term.send("y\r")
-    await term.wait_for("internal error", timeout=30)
+    await term.wait_for("could not write the session log", timeout=30)     # said once, and the turn went on
     await input_line(term)
-    assert term.process.poll() is None, term.text()
+    assert term.process.poll() is None and "Traceback" not in term.raw, term.text()
 
 
 # ---- signals while vigil ends
