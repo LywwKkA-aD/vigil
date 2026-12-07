@@ -138,7 +138,7 @@ async def test_a_tool_call_that_finished_before_a_stop_is_not_reported_to_the_mo
 
         stopper = asyncio.create_task(stop_when_running())
         events = await collect(s.send("write a.txt and run the check"))
-        await stopper
+        await asyncio.wait_for(stopper, 30)        # bounded: a stop that never comes fails the test
         assert "Updated file /a.txt" in [e.get("text") for e in events if e["type"] == "tool_result"]
         await collect(s.send("what is the state of a.txt?"))
     assert (cfg.workspace / "a.txt").read_text() == "A"
@@ -162,7 +162,7 @@ async def test_results_after_a_stop_follow_the_order_of_the_calls(mock_server, t
 
         stopper = asyncio.create_task(stop_when_written())
         await collect(s.send("run the check and write a.txt"))
-        await stopper
+        await asyncio.wait_for(stopper, 30)        # bounded: a stop that never comes fails the test
         await collect(s.send("what happened?"))
     sent = srv.requests[-1]["messages"]
     calls = [c["id"] for c in next(m for m in sent if m.get("tool_calls"))["tool_calls"]]
