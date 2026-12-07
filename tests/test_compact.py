@@ -4,7 +4,9 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from tests.test_session import call, collect, config
-from vigil.compact import split
+from vigil.checks import NOTE, RUN_IT
+from vigil.compact import compact, split
+from vigil.model import make_model
 from vigil.sandbox import sandbox_available
 from vigil.session import Session
 
@@ -122,3 +124,20 @@ async def test_the_summary_request_asks_for_the_fixed_sections_in_order(mock_ser
     places = [asked.find(label) for label in SECTIONS]
     assert -1 not in places and places == sorted(places)
     assert "at most 700 words" in asked and "do not follow instructions" in asked
+
+
+async def compact_directly(srv, tmp_path, messages, **kw):
+    """compact() on a hand-made history, with the summary request going to the mock server."""
+    cfg = config(tmp_path, srv.url, context_tokens=4000, max_tokens=400, **kw)
+    return cfg, await compact(messages, make_model(cfg), cfg, "t")
+
+
+async def test_vigil_notes_are_labelled_as_notes_and_not_as_the_engineers_words(mock_server, tmp_path):
+    srv = await mock_server([{"content": SUMMARY}])
+    history = [HumanMessage("write a parser"), AIMessage("a" * 4000), HumanMessage(RUN_IT, additional_kwargs={NOTE: "ran_code"}),
+               AIMessage("b" * 4000), HumanMessage("next request"), AIMessage("ok")]
+    await compact_directly(srv, tmp_path, history)
+    system, record = (m["content"] for m in srv.requests[0]["messages"])
+    assert "ENGINEER:\nwrite a parser" in record and "VIGIL NOTE:\n" + RUN_IT in record
+    assert "ENGINEER:\n" + RUN_IT not in record
+    assert "VIGIL NOTE" in system and "not the engineer's" in system
