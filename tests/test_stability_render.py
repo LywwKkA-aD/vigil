@@ -665,3 +665,19 @@ def test_a_call_id_used_again_by_a_later_reply_still_shows_its_step():
         renderer.feed({"type": "tool_result", "id": "call_0", "name": "run", "text": "[exit code 0]", "ok": True})
     shown = out.getvalue()
     assert "● run echo one" in shown and "● run echo two" in shown, shown
+
+
+def test_a_broken_call_is_shown_with_its_error_where_it_was_made():
+    """Its result comes only with the model's next reply (LangChain answers it there), after that reply's text."""
+    out = io.StringIO()
+    renderer = Renderer(Console(file=out, width=100), refresh_s=0)
+    error = 'arguments are not valid JSON (Unterminated string); the arguments received were:\n{"command": "echo broken'
+    for event in ({"type": "text_delta", "text": "Checking more."},
+                  {"type": "tool_call", "id": "bad", "name": "run", "args": "{}", "error": error},
+                  {"type": "text_delta", "text": "All done here."},
+                  {"type": "tool_result", "id": "bad", "name": "run", "text": "could not be executed", "ok": False},
+                  {"type": "done", "reason": "answer"}):
+        renderer.feed(event)
+    shown = out.getvalue()
+    assert shown.index("✘") < shown.index("All done here."), shown
+    assert shown.count("✘") == 1 and '  │ {"command": "echo broken' in shown, shown

@@ -236,6 +236,9 @@ class Renderer:
         elif kind == "tool_call":
             self._settle()
             self._calls[event["id"]] = (event, time.monotonic())
+            if "error" in event:          # it does not run: shown at once, its result (if any comes) is not waited for
+                self._finish_call({"id": event["id"], "name": event["name"], "text": "", "ok": False})
+                return
             name = sanitize(event["name"])
             body = Text.assemble((name, self.look.strong), " ", self._fit(summary(event["name"], event["args"]), len(name) + 12),
                                  (" …", self.look.dim))
@@ -372,7 +375,8 @@ class Renderer:
             self._print(self._under(f"the whole output is in {set_aside[1]}", self.look.dim))
         args = call["args"] if isinstance(call["args"], dict) else {}
         if "error" in call:
-            self._print(self._under(sanitize(str(call["error"])), self.look.dim, wrap=True))
+            for line in sanitize(str(call["error"])).splitlines():
+                self._print(self._under(line, self.look.dim, wrap=True))
         elif ok and name == "edit_file":
             self._diff(str(args.get("old_string", "")), str(args.get("new_string", "")))
         elif ok and name == "write_file":
