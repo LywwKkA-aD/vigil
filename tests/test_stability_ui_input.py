@@ -147,3 +147,18 @@ async def test_keys_typed_ahead_with_slash_trust_do_not_answer_its_question(mock
     term.send("/quit\r")
     assert await term.wait_exit() == 0
     assert not (tmp_path / "state" / "trust.json").exists() or "AGENTS.md" not in (tmp_path / "state" / "trust.json").read_text()
+
+
+# ---- what the input line takes
+
+async def test_a_byte_that_is_not_utf8_does_not_end_the_program(mock_server, launch):
+    srv = await mock_server([{"content": "ok answer"}])
+    term = launch(srv.url)
+    await input_line(term)
+    os.write(term._master, b"caf\xe9 menu\r")              # e.g. a terminal or an ssh client set to Latin-1
+    await term.wait_for("ok answer")
+    assert term.process.poll() is None, term.text()
+    assert srv.requests[0]["messages"][-1]["content"] == "caf\ufffd menu"
+    await input_line(term)
+    term.send("/quit\r")
+    assert await term.wait_exit() == 0

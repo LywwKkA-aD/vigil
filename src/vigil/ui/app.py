@@ -34,6 +34,15 @@ from vigil.ui.sanitize import sanitize
 from vigil.ui.theme import look
 
 
+def _valid(text: str) -> str:
+    """The input library keeps bytes that are not UTF-8 (a terminal set to Latin-1) as lone surrogates, which no
+    file, log or request can hold: put a replacement character in their place."""
+    try:
+        return text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    except UnicodeEncodeError:
+        return text.encode("utf-8", "replace").decode("utf-8")
+
+
 class App:
     def __init__(self, cfg: Config, session_id: str | None = None, continue_last: bool = False) -> None:
         self.cfg = cfg
@@ -94,7 +103,7 @@ class App:
     async def _question_line(self, message) -> str:
         """Ask the engineer a question. Only keys typed after it is shown can answer it."""
         self._drop_typed_keys()
-        return await self._question.prompt_async(message)
+        return _valid(await self._question.prompt_async(message))
 
     @contextmanager
     def _stop_keys(self):
@@ -334,7 +343,7 @@ class App:
             interrupted = 0.0
             while True:
                 try:
-                    line = (await prompt.prompt_async()).strip()
+                    line = _valid(await prompt.prompt_async()).strip()
                 except KeyboardInterrupt:
                     if time.monotonic() - interrupted < 3:
                         return 0
