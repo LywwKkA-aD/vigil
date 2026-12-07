@@ -87,3 +87,10 @@ def test_thinking_is_sent_back_by_default_and_can_be_switched_off(tmp_path):
     assert Config.load(None, workspace=tmp_path, send_thinking="off").send_thinking == "off"
     with pytest.raises(ValueError, match="send_thinking"):
         Config.load(None, workspace=tmp_path, send_thinking="tail")
+
+
+def test_instruction_files_are_all_used_by_default_and_the_setting_takes_only_known_values(tmp_path):
+    assert Config.load(None, workspace=tmp_path).instructions == "all"
+    assert Config.load(None, workspace=tmp_path, instructions="off").instructions == "off"
+    with pytest.raises(ValueError, match="instructions must be one of all, user, off"):
+        Config.load(None, workspace=tmp_path, instructions="none")

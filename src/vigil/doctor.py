@@ -128,6 +128,15 @@ def _index_check(cfg: Config) -> Check:
     return Check("document index", True, detail, required=False)
 
 
+def _instructions_check(cfg: Config) -> Check:
+    from vigil.instructions import WORKSPACE_FILES, find, user_file
+    files = find(cfg).files
+    if not files:
+        return Check("instruction files", True, f"none ({user_file()}, {', '.join(WORKSPACE_FILES)})", required=False)
+    detail = "; ".join(f"{f.shown} ({f.kb}, {f.state(cfg.instructions)})" for f in files)
+    return Check("instruction files", all(f.fine() for f in files), detail, required=False)
+
+
 def _tracing_check() -> Check:
     on = [k for k in ("LANGSMITH_TRACING", "LANGCHAIN_TRACING_V2", "LANGSMITH_TRACING_V2")
           if os.environ.get(k, "").lower() in ("true", "1", "yes")]
@@ -168,6 +177,7 @@ async def _checks(cfg: Config, remote: list[Check]) -> list[Check]:
         _tracing_check(),
         await asyncio.to_thread(_embedding_check, cfg),
         await asyncio.to_thread(_index_check, cfg),
+        _instructions_check(cfg),
     ]
 
 
