@@ -59,24 +59,36 @@ async def detached(fn, *args, **kwargs):
     return await future
 
 
+def _in_place(target: Path, data: bytes) -> None:
+    with os.fdopen(os.open(target, os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW), "wb") as handle:
+        handle.write(data)
+
+
 def _replace(target: Path, data: bytes) -> None:
-    """Make `data` the content of the existing file `target` without a moment in which it is half written: the bytes
-    go into a new file beside it, which then takes its place with its mode. A full disk leaves the old file whole.
-    Where no new file can be made beside it (a folder that is not writable), the file is written in place."""
-    mode = stat.S_IMODE(os.stat(target).st_mode)
+    """Make `data` the content of the existing file `target`. The bytes go into a new file beside it first, so a full
+    disk leaves the old file whole. The new file then takes the old one's place with its mode, without a moment in
+    which the file is half written. A file that would not be the same file afterwards (it has a second name, or it
+    belongs to somebody else: a rename would cut the other name off and change the owner) is written in place
+    instead, once the new file has shown that the bytes fit. So is a file in a folder where no new file can be made."""
+    before = os.stat(target)
     if not os.access(target, os.W_OK):                  # a rename would replace a file the engineer made read-only
         raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(target))
     try:
         fd, temporary = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".vigil-new", dir=target.parent)
     except PermissionError:
-        with os.fdopen(os.open(target, os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW), "wb") as handle:
-            handle.write(data)
-        return
+        return _in_place(target, data)
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(data)
-        os.chmod(temporary, mode)
-        os.replace(temporary, target)
+        if before.st_nlink > 1 or before.st_uid != os.geteuid():
+            os.unlink(temporary)                        # its space is free again for the write in place
+            return _in_place(target, data)
+        os.chmod(temporary, stat.S_IMODE(before.st_mode))
+        try:
+            os.replace(temporary, target)
+        except PermissionError:                         # e.g. a sticky folder
+            os.unlink(temporary)
+            return _in_place(target, data)
     except BaseException:
         try:
             os.unlink(temporary)

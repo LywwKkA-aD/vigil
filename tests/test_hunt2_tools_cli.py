@@ -2,6 +2,7 @@
 states the right behaviour for a defect it found."""
 import asyncio
 import os
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -220,3 +221,21 @@ def test_reading_or_editing_a_folder_or_a_pipe_does_not_say_it_is_not_there(tmp_
         for error in (files.read(name).error, files.edit(name, "a", "b").error):
             assert "not found" not in error and "not a regular file" in error, error
     assert "not found" in files.read("/missing.txt").error
+
+
+def test_replacing_a_file_with_a_second_name_keeps_both_names_on_the_same_file(tmp_path):
+    """A hard-linked file (a second name for the same file) must stay one file after an edit: a rename would leave
+    the other name with the old content. The new bytes are still written beside it first, so a full disk is noticed
+    before the file is touched."""
+    from vigil.files import _replace
+    target, other = tmp_path / "config.yaml", tmp_path / "same-file.yaml"
+    target.write_bytes(b"a: 1\n")
+    os.link(target, other)
+    _replace(target, b"a: 2\nb: 3\n")
+    assert other.read_bytes() == b"a: 2\nb: 3\n" and os.stat(target).st_ino == os.stat(other).st_ino
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["config.yaml", "same-file.yaml"]          # no scraps
+    single = tmp_path / "single.txt"
+    single.write_bytes(b"old\n")
+    single.chmod(0o640)
+    _replace(single, b"new\n")
+    assert single.read_bytes() == b"new\n" and stat.S_IMODE(os.stat(single).st_mode) == 0o640
