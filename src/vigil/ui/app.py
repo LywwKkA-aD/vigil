@@ -329,7 +329,7 @@ class App:
                 self._say(f"usage: /model {'|'.join(ACTIONS)}")
             else:
                 where = "here" if self.cfg.remote == "none" else f"on {self.cfg.remote}"
-                self._say(f"{arg}: asking the model servers {where}…")
+                self._say(f"{arg}: asking the model servers {where}… (Esc stops)")
                 try:
                     code, text = await self._stoppable(models(self.cfg, arg))
                 except _Stopped:

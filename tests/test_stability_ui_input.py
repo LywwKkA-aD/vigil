@@ -663,3 +663,14 @@ async def test_continue_picks_the_last_conversation_not_a_session_that_was_only_
         pass
     async with Session.open(cfg, continue_last=True) as s:
         assert s.id == worked and len(await s.messages()) == 2
+
+
+def test_every_question_goes_through_the_line_that_drops_keys_typed_before_it():
+    """A new question (a confirmation in new code) must use App._question_line, or keys typed ahead could answer it."""
+    src = Path(__file__).parent.parent / "src" / "vigil"
+    calls = [(path.name, line.strip()) for path in src.rglob("*.py")
+             for line in path.read_text().splitlines() if "prompt_async(" in line or "input(" in line.replace("_input(", "")]
+    assert sorted(calls) == sorted([
+        ("app.py", "return _valid(await self._question.prompt_async(message, handle_sigint=False))"),
+        ("app.py", "line = _valid(await prompt.prompt_async(handle_sigint=False)).strip()"),
+    ]), calls
