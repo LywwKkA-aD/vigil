@@ -3,6 +3,7 @@ import os
 import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
+from urllib.parse import urlparse
 
 
 EFFORTS = ("off", "high", "xhigh")
@@ -89,6 +90,11 @@ class Config:
         cfg.workspace = Path(cfg.workspace).expanduser().resolve()
         cfg.state_dir = Path(cfg.state_dir).expanduser()
         cfg.data_dir = Path(cfg.data_dir).expanduser()
+        for key in ("base_url", "embed_url"):
+            url = getattr(cfg, key)
+            problem = _url_problem(url) if url or key == "base_url" else None     # an empty embed_url: no server
+            if problem:
+                raise ValueError(f"{key}: {url!r} is not a valid URL: {problem}")
         if cfg.engine not in ("strata", "llamacpp"):
             raise ValueError(f"engine must be 'strata' or 'llamacpp', got {cfg.engine!r}")
         if not 0 < cfg.max_tokens < cfg.context_tokens:
@@ -138,6 +144,21 @@ def _typed(key: str, value):
         shown = repr(value)
         raise ValueError(f"{key} must be {_KINDS[kind]}, got {shown if len(shown) <= 60 else shown[:57] + '...'}")
     return value
+
+
+def _url_problem(url: str) -> str | None:
+    """What is wrong with a model server URL, or None. Caught here, a typo is not reported later as a server that is
+    down, or as a traceback from the HTTP client."""
+    try:
+        parsed = urlparse(url)
+        parsed.port                                   # raises on a port that is not a number or out of range
+    except ValueError as problem:
+        return str(problem)
+    if parsed.scheme not in ("http", "https"):
+        return "it must start with http:// or https://"
+    if not parsed.hostname or any(c.isspace() for c in url):
+        return "the host is missing or has a space in it"
+    return None
 
 
 def default_config_path() -> Path | None:

@@ -166,3 +166,23 @@ async def test_a_settings_file_that_is_not_toml_is_named_in_the_message(tmp_path
     code, _, err = await vigil(tmp_path, "--config", str(settings), "doctor")
     assert code == 2 and str(settings) in err and "Traceback" not in err
 
+
+
+@pytest.mark.parametrize("url", ["http://[::1/v1", "http://127.0.0.1:99999/v1", "http:///v1", "http://a b/v1"])
+async def test_a_malformed_base_url_is_refused_when_the_settings_are_read(tmp_path, task, url):
+    code, _, err = await vigil(tmp_path, "run", "--task", str(task), "--set", f"base_url={url}", url=url)
+    assert "Traceback" not in err and code == 2 and "base_url" in err
+
+
+async def test_a_base_url_without_a_scheme_is_not_reported_as_a_server_that_is_down(mock_server, tmp_path, task):
+    srv = await mock_server([{"content": "hello"}])
+    url = srv.url.removeprefix("http://")                    # a server is listening there
+    code, _, err = await vigil(tmp_path, "run", "--task", str(task), url=url)
+    assert code == 2 and "check that it is running" not in err and "http://" in err.replace(url, "")
+
+
+@pytest.mark.parametrize("value", ["127.0.0.1:8092/v1", "http://127.0.0.1:0x/v1"])
+def test_a_malformed_embed_url_is_refused_and_an_empty_one_is_kept(tmp_path, value):
+    with pytest.raises(ValueError, match="embed_url"):
+        Config.load(None, workspace=tmp_path, embed_url=value)
+    assert Config.load(None, workspace=tmp_path, embed_url="").embed_url == ""
