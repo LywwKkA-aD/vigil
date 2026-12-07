@@ -15,6 +15,7 @@ from vigil.checks import RanCodeCheck, RequirementCheck
 from vigil.compact import Compaction
 from vigil.config import Config
 from vigil.hosttool import make_run, make_run_host, scratch
+from vigil.index.lookup import make_lookup
 from vigil.model import LocalChat, make_model, silent
 from vigil.prompts import system_prompt
 from vigil.repair import ToolCallRepair
@@ -94,6 +95,6 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
         *([RequirementCheck(model)] if cfg.check_requirements else []),
         *extra_middleware,
     ]
-    tools = [make_run(cfg), make_run_host(cfg)]
+    tools = [make_run(cfg), make_run_host(cfg), make_lookup(cfg)]
     return create_agent(model, tools, system_prompt=system_prompt(workspace), middleware=middleware,
                         checkpointer=checkpointer)

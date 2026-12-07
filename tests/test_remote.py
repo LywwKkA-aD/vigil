@@ -125,3 +125,28 @@ async def test_doctor_checks_the_remote_machine_and_reaches_the_model_through_it
     assert not bad["remote machine"].ok and "cannot connect" in bad["remote machine"].detail and not bad["model endpoint"].ok
     here = {c.name for c in await run_checks(Config.load(None, workspace=tmp_path / "ws", state_dir=tmp_path / "state"))}
     assert "remote machine" not in here
+
+
+async def test_both_model_ports_are_forwarded_and_one_that_already_listens_here_is_left_alone(mock_server, tmp_path, ssh_server):
+    chat = await mock_server([{"content": "chat through the tunnel"}])
+    far_embed = await mock_server([])                        # stands for the embedding server on the model machine
+    embed_here = free_port()
+    cfg = config(tmp_path, ssh_server, port_of(chat.url), embed_url=f"http://127.0.0.1:{embed_here}/v1",
+                 remote_embed_port=port_of(far_embed.url))
+    tunnel = Tunnel(cfg)
+    await tunnel.start()
+    try:
+        with socket.socket() as s:                           # the embedding port is forwarded too
+            assert s.connect_ex(("127.0.0.1", embed_here)) == 0
+    finally:
+        await tunnel.stop()
+
+    taken = socket.socket()                                  # now something else already listens on that port here
+    taken.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    taken.bind(("127.0.0.1", embed_here))
+    taken.listen()
+    try:
+        result = await run_task(cfg, "hi")
+        assert result["answer"] == "chat through the tunnel" and result["error"] is None
+    finally:
+        taken.close()

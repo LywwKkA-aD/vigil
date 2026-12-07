@@ -55,12 +55,12 @@ class Tunnel:
         return self._process is not None and self._process.returncode is None
 
     async def start(self, timeout: float = 25.0) -> None:
-        """Open the connection and wait until the forwarded ports answer. If something already listens on the chat
-        port here (another vigil with its own tunnel), use that instead of opening a second one."""
+        """Open the connection and wait until the forwarded ports answer. A port that something already listens on
+        here (another vigil with its own tunnel, or a server of this machine) is used as it is and not forwarded."""
         if not self.wanted or self.alive():
             return
-        ports = forwards(self.cfg)
-        if await _listening(ports[0][0]):
+        ports = [pair for pair in forwards(self.cfg) if not await _listening(pair[0])]
+        if not ports:
             return
         argv = ["ssh", "-N", *_SSH, *_KEEP, *shlex.split(self.cfg.ssh_options)]
         for here, there in ports:
@@ -78,7 +78,7 @@ class Tunnel:
             if self._process.returncode is not None:
                 await self._reader
                 raise RemoteError(f"cannot connect to {self.cfg.remote}: {self._last() or 'ssh ended without a message'}")
-            if await _listening(ports[0][0]):
+            if all([await _listening(here) for here, _ in ports]):
                 return
             if asyncio.get_running_loop().time() > deadline:
                 await self.stop()

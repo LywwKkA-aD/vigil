@@ -14,10 +14,15 @@ def _default_state_dir() -> Path:
     return Path(os.environ.get("VIGIL_STATE_DIR") or Path.home() / ".local/state/vigil")
 
 
+def _default_data_dir() -> Path:
+    return Path(os.environ.get("VIGIL_DATA_DIR") or Path.home() / ".local/share/vigil")
+
+
 @dataclass
 class Config:
     workspace: Path = field(default_factory=Path.cwd)
     state_dir: Path = field(default_factory=_default_state_dir)
+    data_dir: Path = field(default_factory=_default_data_dir)     # the document index lives here
     base_url: str = "http://127.0.0.1:8091/v1"
     model: str = "qwen4"
     engine: str = "strata"                 # "strata" or "llamacpp": how the thinking level is sent
@@ -40,7 +45,10 @@ class Config:
     remote: str = "none"             # "none": the models run on this machine; otherwise a host alias from ~/.ssh/config
     ssh_options: str = ""            # extra options for ssh, rarely needed: the alias should carry everything
     remote_chat_port: int = 0        # the chat server's port on the remote machine; 0 = the same as in base_url
+    remote_embed_port: int = 0       # the same for the embedding server (embed_url)
     models_command: str = ""         # the command that takes start | stop | status, e.g. ~/Llm/run/models.sh
+    embed_url: str = "http://127.0.0.1:8092/v1"   # OpenAI-style /embeddings endpoint for the document index
+    embed_model: str = "Qwen3-Embedding-0.6B"      # sent as the model name; vectors of another model are not mixed
 
     @classmethod
     def load(cls, path: Path | None = None, **overrides) -> "Config":
@@ -55,6 +63,7 @@ class Config:
         cfg = cls(**values)
         cfg.workspace = Path(cfg.workspace).resolve()
         cfg.state_dir = Path(cfg.state_dir)
+        cfg.data_dir = Path(cfg.data_dir)
         if cfg.engine not in ("strata", "llamacpp"):
             raise ValueError(f"engine must be 'strata' or 'llamacpp', got {cfg.engine!r}")
         if not 0 < cfg.max_tokens < cfg.context_tokens:

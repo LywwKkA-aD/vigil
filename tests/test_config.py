@@ -66,3 +66,17 @@ def test_default_settings_file_is_read_from_the_config_directory(tmp_path, monke
     (tmp_path / "vigil").mkdir()
     (tmp_path / "vigil" / "config.toml").write_text('model = "other"\n')
     assert Config.load(default_config_path()).model == "other"
+
+
+def test_index_settings_have_defaults_and_the_data_dir_comes_from_the_environment(tmp_path, monkeypatch):
+    cfg = Config.load(None, workspace=tmp_path)
+    assert cfg.embed_url == "http://127.0.0.1:8092/v1" and cfg.embed_model == "Qwen3-Embedding-0.6B"
+    monkeypatch.setenv("VIGIL_DATA_DIR", str(tmp_path / "data"))
+    assert Config.load(None, workspace=tmp_path).data_dir == tmp_path / "data"
+    monkeypatch.delenv("VIGIL_DATA_DIR")
+    assert Config.load(None, workspace=tmp_path).data_dir == Path.home() / ".local/share/vigil"
+
+
+def test_tests_never_use_the_real_data_dir():
+    import os
+    assert "VIGIL_DATA_DIR" in os.environ and "state-default" not in os.environ["VIGIL_DATA_DIR"]

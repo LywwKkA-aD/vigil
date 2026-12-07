@@ -1,4 +1,5 @@
-"""Command line: `vigil` (terminal), `vigil run` (one request, no terminal), `vigil doctor` (self-check)."""
+"""Command line: `vigil` (terminal), `vigil run` (one request, no terminal), `vigil doctor` (self-check),
+`vigil docs ...` (the document index)."""
 import argparse
 import asyncio
 import json
@@ -34,6 +35,17 @@ def _parser() -> argparse.ArgumentParser:
     model = sub.add_parser("model", parents=[_common(True)], help="start or stop the model servers, or ask their status")
     model.add_argument("action", choices=["start", "stop", "status"])
     sub.add_parser("doctor", parents=[_common(True)], help="check that this machine is ready")
+    docs = sub.add_parser("docs", help="the document index the lookup tool searches")
+    docs_sub = docs.add_subparsers(dest="docs_command")
+    add = docs_sub.add_parser("add", parents=[_common(True)], help="index a directory or file (Markdown, HTML, text, PDF)")
+    add.add_argument("path", help="directory or file to index")
+    add.add_argument("--name", help="name of this document set (default: the directory name)")
+    docs_sub.add_parser("list", parents=[_common(True)], help="list the indexed document sets")
+    remove = docs_sub.add_parser("remove", parents=[_common(True)], help="remove a document set from the index")
+    remove.add_argument("name")
+    reindex = docs_sub.add_parser("reindex", parents=[_common(True)],
+                                  help="re-read changed files and make missing vectors")
+    reindex.add_argument("names", nargs="*", metavar="NAME", help="only these document sets (default: all)")
     return parser
 
 
@@ -69,6 +81,9 @@ def main(argv: list[str] | None = None, stdin: str | None = None) -> int:
     if args.command == "doctor":
         from vigil.doctor import main as doctor_main
         return doctor_main(cfg)
+    if args.command == "docs":
+        from vigil.index.commands import main as docs_main
+        return docs_main(cfg, args)
     if args.resume is not None:
         from vigil.session import Session
         if args.resume not in {item["id"] for item in Session.listing(cfg)}:
