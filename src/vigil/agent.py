@@ -15,6 +15,7 @@ from vigil.budget import StepBudget
 from vigil.checks import RanCodeCheck, RequirementCheck
 from vigil.compact import Compaction, ThinkingSent
 from vigil.config import Config
+from vigil.formatguard import FormatGuard
 from vigil.frame import Frame, make_frame
 from vigil.hosttool import make_run, make_run_host, scratch
 from vigil.index.lookup import make_lookup
@@ -96,6 +97,8 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
         ModelRetryMiddleware(max_retries=2, on_failure="error",
                              retry_on=lambda exc: isinstance(exc, openai.APIConnectionError) and not silent(exc)),
         *([ThinkingSent()] if cfg.send_thinking == "all" else []),     # inside the retry: one report per request sent
+        # FormatGuard before the checks: after_model hooks run in reverse order, so it sees only the accepted answer
+        *([FormatGuard()] if cfg.answer_checks else []),
         # checks that may send an answer back: after ModelCallLimitMiddleware, see checks.steps_left
         *([RanCodeCheck(cfg.run_limit)] if cfg.check_ran_code else []),
         *([RequirementCheck(model, cfg.run_limit)] if cfg.check_requirements else []),
