@@ -1,6 +1,7 @@
 """The grep tool's search: ripgrep's plain output read as bytes. The framework parsed `rg --json`, which leaves a line
 that is not UTF-8 empty and drops files whose names are not UTF-8; here such bytes are shown as replacement
-characters."""
+characters. A matching line longer than MAX_COLUMNS bytes is cut there by ripgrep itself (a minified JSON or bundle
+is one line of megabytes; with --json each of its matches became a Python object, 650 MB for a 9 MB file)."""
 import subprocess
 import threading
 from collections.abc import Callable
@@ -8,6 +9,7 @@ from pathlib import Path
 
 from deepagents.backends.protocol import DEFAULT_GREP_TIMEOUT
 
+MAX_COLUMNS = 1000
 Results = dict[str, list[tuple[int, str]]]
 
 
@@ -17,7 +19,7 @@ def ripgrep(rg: str, pattern: str, base: Path, include_glob: str | None, max_cou
     failed and the caller should search another way. `virtual` names a found file as the model sees it, or None to
     leave it out."""
     argv = [rg, "--no-config", "--fixed-strings", "--null", "--with-filename", "--line-number", "--no-heading",
-            "--color", "never"]
+            "--color", "never", "--max-columns", str(MAX_COLUMNS), "--max-columns-preview"]
     if max_count is not None:
         argv += ["--max-count", str(max_count + 1)]       # per file; one more than the cap shows that more exist
     if include_glob:
@@ -52,7 +54,8 @@ def ripgrep(rg: str, pattern: str, base: Path, include_glob: str | None, max_cou
                 truncated = True
                 process.terminate()
                 break
-            results.setdefault(path, []).append((int(number), text.rstrip(b"\n").removesuffix(b"\r").decode("utf-8", "replace")))
+            text = text.rstrip(b"\n").removesuffix(b"\r").decode("utf-8", "replace")
+            results.setdefault(path, []).append((int(number), text))
             total += 1
     finally:
         timer.cancel()

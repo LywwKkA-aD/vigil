@@ -274,3 +274,45 @@ def test_grep_finds_lines_and_files_whose_bytes_are_not_utf8(tmp_path):
     shown = sorted((m["path"], m["line"], m["text"]) for m in found.matches)
     assert shown == [("/logs/plain.log", 2, "from 198.51.100.8"), ("/logs/web-\ufffdt\ufffd.log", 1, "GET /\ufffd\ufffd 198.51.100.7")]
     assert WorkspaceFiles(tmp_path).grep("198.51.100", "/logs", max_count=1).truncated
+
+
+_GREP_CHILD = """
+import asyncio, json, resource, sys
+from tests.mockserver import MockServer
+from vigil.config import Config
+from vigil.session import Session
+
+async def main(ws, state):
+    srv = MockServer([{"tool_calls": [{"id": "g", "name": "grep", "arguments": json.dumps({"pattern": "k", "output_mode": "count"})}]},
+                      {"content": "ok"}])
+    await srv.start()
+    async with Session.open(Config.load(None, workspace=ws, state_dir=state, base_url=srv.url)) as s:
+        [e async for e in s.send("how many records?")]
+    print("maxrss_mb", resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024)
+
+asyncio.run(main(sys.argv[1], sys.argv[2]))
+"""
+
+
+def test_grep_over_one_long_line_does_not_take_memory_out_of_proportion(tmp_path):
+    import resource
+    (tmp_path / "ws").mkdir()
+    (tmp_path / "ws" / "export.json").write_text("[" + ",".join(['{"k": 1}'] * 1_000_000) + "]")      # 9 MB, one line
+
+    def cap():
+        resource.setrlimit(resource.RLIMIT_AS, (4 << 30, 4 << 30))
+
+    done = subprocess.run([sys.executable, "-c", _GREP_CHILD, str(tmp_path / "ws"), str(tmp_path / "state")], capture_output=True,
+                          text=True, timeout=300, preexec_fn=cap, cwd=os.path.dirname(os.path.dirname(__file__)))
+    used = re.search(r"maxrss_mb (\d+)", done.stdout)
+    assert used, done.stderr[-2000:]
+    assert int(used[1]) < 400, f"{used[1]} MB for grep over a 9 MB file"
+
+
+def test_grep_shows_the_start_of_a_very_long_matching_line_not_all_of_it(tmp_path):
+    from vigil.files import WorkspaceFiles
+    (tmp_path / "bundle.js").write_text("var k=1;" * 200_000 + "\nshort k line\n")       # 1.6 MB on one line
+    found = WorkspaceFiles(tmp_path).grep("k", "/")
+    texts = {m["line"]: m["text"] for m in found.matches}
+    assert texts[1].startswith("var k=1;") and len(texts[1]) < 2000 and "omitted" in texts[1]
+    assert texts[2] == "short k line"
