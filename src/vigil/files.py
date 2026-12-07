@@ -1,6 +1,7 @@
 """The file tools' view of a folder: the framework's file system backend with the changes a long, unattended
 session needs. Images, audio, video and PDFs are not loaded: the model reads text only, and their bytes would be
-sent again with every later request. A write never opens a named pipe, socket or device (it would wait for a reader forever), and every
+sent again with every later request. An edit changes only the text it replaces: the other bytes of the file stay as
+they were, Windows line endings included. A write never opens a named pipe, socket or device (it would wait for a reader forever), and every
 file operation runs in a thread that the program does not wait for when it ends, so one that never returns (a hung
 network mount) cannot keep the program from exiting."""
 import asyncio
@@ -10,8 +11,12 @@ import threading
 from functools import partial
 
 from deepagents.backends import FilesystemBackend
-from deepagents.backends.protocol import ASYNC_GREP_TIMEOUT, GrepResult, ReadResult, WriteResult, _apply_grep_max_count
-from deepagents.backends.utils import _get_backend_read_file_type
+from deepagents.backends.protocol import (ASYNC_GREP_TIMEOUT, EditResult, GrepResult, ReadResult, WriteResult,
+                                          _apply_grep_max_count)
+from deepagents.backends.utils import _get_backend_read_file_type, perform_string_replacement
+
+
+_READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK        # a pipe made after the check does not block
 
 
 def _settle(future: asyncio.Future, result, error: BaseException | None) -> None:
@@ -83,6 +88,35 @@ class WorkspaceFiles(FilesystemBackend):
             return WriteResult(error=f"Error writing file '{file_path}': it is not a regular file (a named pipe, socket, "
                                      "device or directory); nothing was written")
         return super().write(file_path, content)
+
+    def edit(self, file_path: str, old_string: str, new_string: str, replace_all: bool = False) -> EditResult:
+        """The framework's edit read the file with universal newlines and wrote it back with LF only, so a one-line
+        edit turned every CRLF of the file into LF. Here the file's bytes are kept: the texts are matched with the
+        file's own line endings, and bytes that are not UTF-8 are written back unchanged."""
+        try:
+            target = self._resolve_path(file_path)
+        except (OSError, RuntimeError) as problem:
+            return EditResult(error=f"Error editing file '{file_path}': {problem}")
+        try:
+            if not target.is_file():
+                return EditResult(error=f"Error: File '{file_path}' not found")
+            with os.fdopen(os.open(target, _READ_FLAGS), "rb") as handle:
+                text = handle.read().decode("utf-8", "surrogateescape")
+            old = old_string.replace("\r\n", "\n").replace("\r", "\n")
+            new = new_string.replace("\r\n", "\n").replace("\r", "\n")
+            tries = [(old.replace("\n", "\r\n"), new.replace("\n", "\r\n"))] if "\r\n" in text and "\n" in old else []
+            for old, new in [*tries, (old, new)]:          # the file's CRLF first; LF parts of a mixed file next
+                result = perform_string_replacement(text, old, new, replace_all)
+                if not isinstance(result, str):
+                    break
+            if isinstance(result, str):
+                return EditResult(error=result)
+            changed, occurrences = result
+            with os.fdopen(os.open(target, os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW), "wb") as handle:
+                handle.write(changed.encode("utf-8", "surrogateescape"))
+            return EditResult(path=file_path, occurrences=int(occurrences))
+        except (OSError, UnicodeError) as problem:
+            return EditResult(error=f"Error editing file '{file_path}': {problem}")
 
     # The framework runs these in the event loop's default executor, whose threads the program waits for at exit.
     async def als(self, path):

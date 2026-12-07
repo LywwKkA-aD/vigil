@@ -227,3 +227,25 @@ async def test_reading_an_image_says_what_the_file_is_and_how_to_look_at_it(mock
         [e async for e in s.send("what does the advisory say?")]
     said = srv.requests[1]["messages"][-1]["content"]
     assert "PDF" in said and "2.9 KB" in said and "run" in said, said
+
+
+async def test_editing_one_line_keeps_the_windows_line_endings_of_the_file(mock_server, tmp_path):
+    srv = await mock_server([call("edit_file", file_path="/deploy.bat", old_string="set A=1", new_string="set A=3"),
+                             {"content": "changed"}])
+    cfg = config(tmp_path, srv.url)
+    (cfg.workspace / "deploy.bat").write_bytes(b"@echo off\r\nset A=1\r\nset B=2\r\n")
+    async with Session.open(cfg) as s:
+        [e async for e in s.send("set A to 3")]
+    assert (cfg.workspace / "deploy.bat").read_bytes() == b"@echo off\r\nset A=3\r\nset B=2\r\n"
+
+
+def test_an_edit_keeps_line_endings_and_bytes_that_are_not_utf8_and_matches_text_over_several_lines(tmp_path):
+    from vigil.files import WorkspaceFiles
+    files = WorkspaceFiles(tmp_path)
+    (tmp_path / "a.bat").write_bytes(b"@echo off\r\nset A=1\r\nset B=2\r\nrem \xff\r\n")
+    assert files.edit("/a.bat", "set A=1\nset B=2\n", "set A=3\nset B=4\nset C=5\n").error is None
+    assert (tmp_path / "a.bat").read_bytes() == b"@echo off\r\nset A=3\r\nset B=4\r\nset C=5\r\nrem \xff\r\n"
+    (tmp_path / "mixed.txt").write_bytes(b"one\r\ntwo\nthree\n")
+    assert files.edit("/mixed.txt", "two\nthree", "2\n3").error is None
+    assert (tmp_path / "mixed.txt").read_bytes() == b"one\r\n2\n3\n"
+    assert "not found" in files.edit("/missing.txt", "a", "b").error
