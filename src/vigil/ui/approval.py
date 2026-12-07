@@ -1,13 +1,12 @@
 """The approval question: what exactly will run, where, and what the answer means."""
 import difflib
 import json
-import re
 
 from rich.console import Console
 from rich.text import Text
 
 from vigil.ui.render import REJECTED  # noqa: F401 - the answer the model gets for a plain no
-from vigil.ui.sanitize import reveal, sanitize
+from vigil.ui.sanitize import reveal, sanitize, shorten_blanks
 from vigil.ui.theme import Look
 from vigil.ui.theme import look as _look
 
@@ -23,7 +22,6 @@ def question() -> list[tuple[str, str]]:
     return pieces
 
 
-_BLANKS = re.compile(r"[ \t]{40,}")
 HIDDEN = "  ! it contains control characters that could hide what it does; shown escaped:"
 
 
@@ -33,10 +31,10 @@ def _exact(console: Console, text: str, look: Look) -> None:
     if sanitize(text) != text:
         console.print(Text(HIDDEN, style=look.err + look.strong))
         text = text.encode("unicode_escape").decode("ascii")
-    if _BLANKS.search(text):
+    if shorten_blanks(text) != text:
         console.print(Text("  ! it contains long runs of blanks that could push part of it out of sight; shown shortened:",
                            style=look.err + look.strong))
-        text = _BLANKS.sub(lambda run: f" <{len(run[0])} blanks> ", text)
+        text = shorten_blanks(text)
     for line in text.splitlines() or [""]:
         console.print(Text("    " + line, style=look.strong), soft_wrap=True)
 
