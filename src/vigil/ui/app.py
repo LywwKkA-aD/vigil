@@ -113,6 +113,13 @@ class App:
         for line, warn in [*session.skills.report(), *session.instructions.report()]:
             self._say(sanitize(line), "warn" if warn else "dim")
 
+    async def _waiting(self) -> None:
+        """An approval that was open when the session was closed (vigil killed at the question) is asked again."""
+        waiting = await self.session.pending()
+        if waiting:
+            self._say("an approval was waiting when this session was closed:")
+            await self._turn(self.session.resume(await self._ask(waiting)))
+
     # ---- one answer
 
     def _drop_typed_keys(self) -> None:
@@ -316,6 +323,8 @@ class App:
                     await self._open(arg)
                 except ValueError as problem:                # open in another vigil
                     self._say(str(problem), "warn")
+                else:
+                    await self._waiting()
         else:
             self._say(f"unknown command /{name}; /help lists the commands")
         return False
@@ -407,10 +416,7 @@ class App:
             await self.tunnel.start()
             await self._open(*self._first)
             self._stop = None
-            waiting = await self.session.pending()
-            if waiting:
-                self._say("an approval was waiting when this session was closed:")
-                await self._turn(self.session.resume(await self._ask(waiting)))
+            await self._waiting()
             interrupted = 0.0
             while True:
                 try:

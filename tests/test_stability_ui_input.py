@@ -495,3 +495,24 @@ async def test_resume_of_the_session_that_is_open_says_so(mock_server, launch):
     said = after(term, f"› /resume {sid}").split(RULE)[0]
     assert said.strip(), "no word at all"
 
+
+# ---- what a session shows when it is opened
+
+async def test_resume_inside_the_program_shows_an_approval_that_was_waiting(mock_server, launch, tmp_path):
+    srv = await mock_server([call("run_host", command="echo from-host > host.txt"), {"content": "done"}])
+    term = launch(srv.url, controlling=False)
+    await input_line(term)
+    sid = re.search(r"session (\S+)", term.text())[1]
+    term.send("write on the host\r")
+    await term.wait_for("y = yes")
+    term.process.kill()
+    term.process.wait()
+    term = launch(srv.url, controlling=False)
+    await input_line(term)
+    term.send(f"/resume {sid}\r")
+    await term.wait_for("continuing session", timeout=30)
+    await term.wait_for("y = yes", timeout=30)
+    term.send("n\r")
+    await term.wait_for("done", timeout=30)
+    assert not (tmp_path / "ws" / "host.txt").exists()
+
