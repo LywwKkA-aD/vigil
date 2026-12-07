@@ -316,3 +316,34 @@ def test_grep_shows_the_start_of_a_very_long_matching_line_not_all_of_it(tmp_pat
     texts = {m["line"]: m["text"] for m in found.matches}
     assert texts[1].startswith("var k=1;") and len(texts[1]) < 2000 and "omitted" in texts[1]
     assert texts[2] == "short k line"
+
+
+# ---- the sandbox and the workspace
+
+async def test_git_metadata_of_a_repository_inside_the_workspace_cannot_be_changed(mock_server, tmp_path):
+    srv = await mock_server([call("write_file", file_path="/repo/.git/config", content="[core]\n"),
+                             call("run", id="r", command="echo junk >> repo/.git/HEAD"), {"content": "ok"}, {"content": "ok"}])
+    cfg = config(tmp_path, srv.url)
+    subprocess.run(["git", "init", "-q", str(cfg.workspace / "repo")], check=True)
+    config_before, head_before = (cfg.workspace / "repo/.git/config").read_text(), (cfg.workspace / "repo/.git/HEAD").read_text()
+    async with Session.open(cfg) as s:
+        [e async for e in s.send("go")]
+    assert (cfg.workspace / "repo/.git/config").read_text() == config_before
+    assert (cfg.workspace / "repo/.git/HEAD").read_text() == head_before
+
+
+async def test_the_git_file_of_a_worktree_cannot_be_changed_by_file_tools(mock_server, tmp_path):
+    srv = await mock_server([call("edit_file", file_path="/.git", old_string="gitdir", new_string="broken"), {"content": "ok"}])
+    cfg = config(tmp_path, srv.url)
+    (cfg.workspace / ".git").write_text("gitdir: /home/me/proj/.git/worktrees/feature\n")
+    async with Session.open(cfg) as s:
+        [e async for e in s.send("go")]
+    assert (cfg.workspace / ".git").read_text() == "gitdir: /home/me/proj/.git/worktrees/feature\n"
+
+
+async def test_the_git_file_of_a_worktree_or_submodule_is_read_only_in_the_sandbox(tmp_path):
+    from vigil.sandbox import run_sandboxed
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / ".git").write_text("gitdir: ../.git/modules/sub\n")
+    result = await run_sandboxed(tmp_path, "echo junk >> sub/.git; cat sub/.git")
+    assert (tmp_path / "sub" / ".git").read_text() == "gitdir: ../.git/modules/sub\n", result.output

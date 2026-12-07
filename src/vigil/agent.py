@@ -30,7 +30,7 @@ from vigil.repair import ToolCallRepair
 from vigil.skilltool import make_skill_tool
 
 FILE_TOOLS = ["ls", "read_file", "write_file", "edit_file", "glob", "grep"]
-PROTECTED = ["/.git/**", "/.env*", "/**/.env*"]
+PROTECTED = ["/**/.git", "/**/.git/**", "/.env*", "/**/.env*"]     # every .git: a repository's folder, a worktree's file
 
 
 def _tool_error(exc: Exception, request) -> str:

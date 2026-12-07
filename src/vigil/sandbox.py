@@ -1,5 +1,5 @@
-"""Commands run inside bubblewrap: no network, the file system read-only, only the workspace writable, `.git`
-read-only, the contents of `.env*` files hidden. Where a systemd user session exists, each command also gets a
+"""Commands run inside bubblewrap: no network, the file system read-only, only the workspace writable, every `.git`
+in it (the folder of a repository, the file of a worktree or submodule, at any depth) read-only, the contents of `.env*` files hidden. Where a systemd user session exists, each command also gets a
 memory and a process-count limit (a transient scope)."""
 import functools
 import os
@@ -51,11 +51,15 @@ def limits_available() -> bool:
 
 def _protections(workspace: Path) -> list[str]:
     args: list[str] = []
-    git = workspace / ".git"
-    if git.exists():
-        args += ["--ro-bind", str(git), str(git)]
     covered: set[str] = set()
     for root, dirs, files in os.walk(workspace):
+        for name in (*dirs, *files):
+            if name != ".git":
+                continue
+            target = os.path.realpath(os.path.join(root, name))     # a link: protect what it points to, if inside
+            if target not in covered and Path(target).is_relative_to(workspace) and os.path.exists(target):
+                covered.add(target)
+                args += ["--ro-bind", target, target]
         dirs[:] = [d for d in dirs if d not in _SKIP_DIRS]
         for name in files:
             if not name.startswith(".env"):
