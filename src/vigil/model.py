@@ -1,7 +1,8 @@
 """The model client: ChatOpenAI for a local OpenAI-compatible server, with these corrections.
 
 1. `reasoning_content` (the model's thinking) is kept in `additional_kwargs`; the stock client drops it. With
-   `send_thinking` it is also sent back on later requests (see thinking.py).
+   `send_thinking` it is also sent back on later requests (see thinking.py). Servers that name the field
+   `reasoning` (newer vLLM) are read the same way.
 2. Every tool call gets a fresh id of our own, so results and approvals pair up whatever ids the server sends.
 3. A tool call that was cut off (finish_reason "length") or whose arguments are not a JSON object is never
    returned as a valid call. The stock client's streaming path completes a cut-off JSON string and would run it.
@@ -43,6 +44,14 @@ def clean(value: Any) -> Any:
     if isinstance(value, list):
         return [clean(item) for item in value]
     return value
+
+
+def _reasoning(message: dict) -> str | None:
+    """The thinking in a message or delta from the server, under either name the servers use."""
+    for key in ("reasoning_content", "reasoning"):
+        if isinstance(message.get(key), str):
+            return message[key]
+    return None
 
 
 def _strict_args(raw: str) -> tuple[dict | None, str | None]:
@@ -115,7 +124,7 @@ class LocalChat(ChatOpenAI):
                                     "args": (c.get("function") or {}).get("arguments") or ""} for c in calls])
         result = super()._create_chat_result(data, generation_info)
         for generation, choice, raw in zip(result.generations, data.get("choices") or [], raw_per_choice):
-            reasoning = (choice.get("message") or {}).get("reasoning_content")
+            reasoning = _reasoning(choice.get("message") or {})
             if reasoning is not None:
                 generation.message.additional_kwargs["reasoning_content"] = reasoning
             if raw:
@@ -127,7 +136,7 @@ class LocalChat(ChatOpenAI):
         generation = super()._convert_chunk_to_generation_chunk(chunk, default_chunk_class, base_generation_info)
         choices = chunk.get("choices") or []
         if generation is not None and choices:
-            piece = (choices[0].get("delta") or {}).get("reasoning_content")
+            piece = _reasoning(choices[0].get("delta") or {})
             if piece:
                 generation.message.additional_kwargs["reasoning_content"] = piece
         return generation

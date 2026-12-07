@@ -303,3 +303,12 @@ async def test_tool_call_markup_written_on_the_last_step_is_not_given_as_the_ans
     srv = await mock_server([call("run", command="echo 1"), call("run", command="echo 2"), {"content": markup}, {"content": markup}])
     result = await run_task(config(tmp_path, srv.url, run_limit=3, check_ran_code=False), "go")
     assert "<tool_call>" not in result["answer"] and result["error"], result["answer"]
+
+
+# ---- thinking under the newer field name
+
+async def test_thinking_sent_in_the_reasoning_field_is_kept(bad_server, tmp_path):
+    srv = await bad_server([{"sse": [START, chunk({"reasoning": "check the rules first"}), chunk({"content": "done"}),
+                                     chunk({}, "stop"), DONE]}])
+    [events] = await ask(config(tmp_path, srv.url), "hello")
+    assert "".join(said(events, "thinking_delta")) == "check the rules first", events
