@@ -32,6 +32,7 @@ REQUEST_CHARS = 8000
 WORTH = 1000                           # tokens: a smaller part is not replaced, its summary would not be shorter
 TRIM_TO = 0.5                          # share of the context that dropping old thinking must reach, or summarise
 KEEP_THINKING = 2                      # the latest replies always keep their thinking
+RETRY_AFTER = 10                       # messages (about five steps) before a failed automatic compaction is tried again
 
 INSTRUCTIONS = """\
 You are compacting the working record of a terminal assistant that helps a DevSecOps engineer. The record below is
@@ -236,17 +237,27 @@ async def compact(messages: list[AnyMessage], model, cfg: Config, session_id: st
 
 
 class Compaction(AgentMiddleware):
-    """Before a model call that would get too close to the context size, compact first."""
+    """Before a model call that would get too close to the context size, compact first. When that fails, it is not
+    tried again before every step: only after RETRY_AFTER more messages, in the next run, or when the next request
+    would not fit at all."""
 
     def __init__(self, cfg: Config, model, session_id: str, reattach: tuple = ()) -> None:
         super().__init__()
         self.cfg, self.model, self.session_id, self.reattach = cfg, model, session_id, reattach
+        self._failed_at: int | None = None         # how many messages there were when the last attempt failed
+
+    async def abefore_agent(self, state, runtime):
+        self._failed_at = None                     # a new run tries again
+        return None
 
     async def abefore_model(self, state, runtime):
         messages = state["messages"]
         thinking = self.cfg.send_thinking == "all"
         size, most = estimate(messages, thinking), self.cfg.context_tokens
-        if size < most * self.cfg.compact_at and size + self.cfg.max_tokens < most:
+        fits = size + self.cfg.max_tokens < most
+        if size < most * self.cfg.compact_at and fits:
+            return None
+        if fits and self._failed_at is not None and len(messages) < self._failed_at + RETRY_AFTER:
             return None
         write = get_stream_writer()
         trimmed = trim_thinking(messages, int(most * TRIM_TO)) if thinking else None
@@ -259,6 +270,7 @@ class Compaction(AgentMiddleware):
         try:
             done = await compact(messages, self.model, self.cfg, self.session_id, self.reattach)
         except RuntimeError as problem:
+            self._failed_at = len(messages)
             write({"type": "compaction", "error": str(problem)})
             return None
         if done is None:

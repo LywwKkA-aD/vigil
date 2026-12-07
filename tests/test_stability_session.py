@@ -169,3 +169,20 @@ async def test_results_after_a_stop_follow_the_order_of_the_calls(mock_server, t
     results = [m for m in sent if m["role"] == "tool"]
     assert [m["tool_call_id"] for m in results] == calls
     assert "did not complete" in results[0]["content"] and results[1]["content"].startswith("Updated file /a.txt"), results
+
+
+# ---- automatic compaction that fails
+
+
+async def test_a_failed_automatic_compaction_is_not_tried_again_before_every_step(mock_server, tmp_path):
+    steps = [{**call("run", command=f"echo {i}"), "usage": OVER} for i in range(6)]
+    script = [steps[0]]
+    for step in steps[1:]:
+        script += [{"status": 500, "error": "summary failed"}, step]
+    script += [{"status": 500, "error": "summary failed"}, {"content": "done"}]
+    srv = await mock_server(script)
+    async with Session.open(small(tmp_path, srv.url)) as s:
+        events = await collect(s.send("go " + "q" * 3000))
+    failed = [e for e in events if e["type"] == "compaction" and e.get("error")]
+    summaries = [r for r in srv.requests if "tools" not in r]
+    assert len(summaries) <= 2 and len(failed) <= 2, (len(summaries), len(failed))
