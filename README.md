@@ -38,5 +38,8 @@ State (sessions, checkpoints, logs) lives in `~/.local/state/vigil`, private to 
 
     uv run pytest -q
 
+One test is left out of the default run because it makes the kernel kill a process (the desktop shows a memory
+warning each time): `uv run pytest -m oom` runs it; do that after changing `src/vigil/sandbox.py`.
+
 Everything runs against `tests/mockserver.py`; no model and no GPU are needed. `tests/test_app.py` drives the real
 program in a pseudo-terminal.

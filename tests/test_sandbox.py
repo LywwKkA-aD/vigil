@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from vigil.sandbox import limits_available, run_sandboxed, sandbox_available
+from vigil.sandbox import limits_available, run_sandboxed, sandbox_argv, sandbox_available
 
 pytestmark = pytest.mark.skipif(not sandbox_available(), reason="bwrap is not installed")
 needs_limits = pytest.mark.skipif(not limits_available(), reason="no systemd user session to set limits with")
@@ -122,11 +122,26 @@ async def test_env_file_that_is_a_link_does_not_break_the_sandbox_and_stays_hidd
 
 
 @needs_limits
+@pytest.mark.oom
 async def test_memory_limit_stops_a_command_that_takes_too_much(tmp_path):
+    """Not in the default run: the kernel kills the command for real, and the desktop shows a "memory is nearly
+    full" notification for every such kill. Run with `uv run pytest -m oom` after changing sandbox.py."""
     r = await run_sandboxed(tmp_path, "python3 -c 'x = bytearray(2 * 10**9); print(len(x))'; echo rc=$?", memory_mb=300)
     assert "2000000000" not in r.output and "rc=0" not in r.output
+
+
+@needs_limits
+async def test_a_command_within_the_memory_limit_runs_normally(tmp_path):
     ok = await run_sandboxed(tmp_path, "python3 -c 'x = bytearray(5 * 10**7); print(len(x))'", memory_mb=300)
-    assert "50000000" in ok.output
+    assert "50000000" in ok.output and ok.exit_code == 0
+
+
+@needs_limits
+def test_limits_are_put_on_the_command_line_of_every_sandboxed_command(tmp_path):
+    argv = sandbox_argv(tmp_path, "true", memory_mb=300, processes=40)
+    assert argv[:5] == ["systemd-run", "--user", "--scope", "--quiet", "--collect"]
+    assert "MemoryMax=300M" in argv and "MemorySwapMax=0" in argv and "TasksMax=40" in argv
+    assert argv.index("bwrap") > argv.index("TasksMax=40") and sandbox_argv(tmp_path, "true")[0] == "bwrap"
 
 
 @needs_limits
