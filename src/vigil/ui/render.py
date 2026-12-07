@@ -359,13 +359,17 @@ class Renderer:
         elif name in ("run", "run_host") or not ok:
             body = _EXIT.sub("", text) if code else text
             shown = [] if body.strip() == "(no output)" else body.strip("\n").splitlines()
-            self._snippet(shown, "exit code " + code[1] if code and code[1] != "0" else "")
+            self._snippet(shown, "exit code " + code[1] if code and code[1] != "0" else "", end=not ok)
 
     def _under(self, text: str, style, wrap: bool = False) -> Text:
         """A line that belongs to the step above it."""
         return Text.assemble(("  │ ", self.look.border), (text, style), no_wrap=not wrap, overflow="fold" if wrap else "ellipsis")
 
-    def _snippet(self, lines: list[str], last: str, limit: int = 6) -> None:
+    def _snippet(self, lines: list[str], last: str, limit: int = 6, end: bool = False) -> None:
+        """The first lines of the output; the last ones when the step failed, where the error is."""
+        if end and len(lines) > limit:
+            self._print(self._under(f"… {len(lines) - limit} lines above", self.look.dim))
+            lines = lines[-limit:]
         for line in lines[:limit]:
             self._print(self._under(line, self.look.dim))
         if len(lines) > limit:

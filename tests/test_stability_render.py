@@ -457,3 +457,22 @@ def test_a_step_with_tabs_keeps_its_mark_on_its_own_line():
                    "text": "\t".join(f"column-{i}" for i in range(12)) + "\n[exit code 0]"})
     lines = out.getvalue().splitlines()
     assert len(lines) == 2 and "\u2714" in lines[0] and all(len(line) <= 60 for line in lines), lines
+
+
+def test_a_failed_command_shows_the_error_at_the_end_of_its_output():
+    trace = ["Traceback (most recent call last):"] + [f'  File "/app/m{i}.py", line {i}, in f{i}\n    g{i}()' for i in range(6)]
+    out = io.StringIO()
+    renderer = Renderer(Console(file=out, width=100), refresh_s=0)
+    renderer.feed({"type": "tool_call", "id": "1", "name": "run", "args": {"command": "python3 deploy.py"}})
+    renderer.feed({"type": "tool_result", "id": "1", "name": "run", "ok": True,
+                   "text": "\n".join(trace) + "\nValueError: TLS certificate for api.internal expired\n[exit code 1]"})
+    assert "ValueError: TLS certificate for api.internal expired" in out.getvalue()
+
+
+def test_a_command_that_worked_shows_the_start_of_its_output():
+    out = io.StringIO()
+    renderer = Renderer(Console(file=out, width=100), refresh_s=0)
+    renderer.feed({"type": "tool_call", "id": "1", "name": "run", "args": {"command": "seq 1 20"}})
+    renderer.feed({"type": "tool_result", "id": "1", "name": "run", "ok": True, "text": "\n".join(map(str, range(1, 21)))})
+    lines = [line.strip() for line in out.getvalue().splitlines()]
+    assert lines[1:] == ["│ 1", "│ 2", "│ 3", "│ 4", "│ 5", "│ 6", "│ … +14 lines"]
