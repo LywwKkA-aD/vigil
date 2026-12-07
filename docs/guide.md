@@ -1,0 +1,169 @@
+# vigil: user guide
+
+What the program does for you and for the model, and the settings that switch each part. The reasons behind the
+design are in `design.md`.
+
+Settings live in `~/.config/vigil/config.toml`; `--set key=value` on the command line overrides one for that start.
+Everything that reaches the model's system prompt (rules, environment sheet, instruction files, skill catalogue) is
+read once when a session starts and stays byte-identical for that session; a change takes effect in the next session
+(`/new`).
+
+## The terminal
+
+Enter sends, Alt-Enter (or Ctrl-J) starts a new line. Esc or Ctrl-C stops what is running: an answer, `/compact`,
+`/model`. At an approval question Esc, Ctrl-C or Ctrl-D stop the run: nothing that waited for your approval runs, and
+`/retry` asks again.
+
+Keys typed while vigil is busy are dropped, on purpose: nothing you typed before a question was on screen can answer
+it, and nothing is sent to the model unseen.
+
+| Command | What it does |
+|---|---|
+| `/help` | the commands |
+| `/new`, `/resume [id]` | a new session; list or continue earlier sessions of this workspace (`vigil -c` continues the last) |
+| `/retry` | ask the last request again; after a step limit or a stop it continues the run instead of starting over |
+| `/undo` | take back the last request and its answer (a request already replaced by a summary cannot be undone) |
+| `/compact` | replace the older part of the conversation with a summary now |
+| `/context` | how full the model's context is |
+| `/effort off\|high\|xhigh`, `/thinking on\|off` | reasoning effort; show or hide the model's thinking |
+| `/trust`, `/untrust` | read and trust the workspace's instruction files and skills |
+| `/skills`, `/skill <name>` | list the skills; attach one to the next request |
+| `/model start\|stop\|status` | the model servers (your `models_command`) |
+| `/theme <name>`, `/quit` | |
+
+## What the model can do
+
+- **File tools** in the workspace. `.git` (also in nested repositories) and `.env*` are refused; images, audio, video
+  and PDF are not loaded into the conversation; edits keep the file's line endings and bytes.
+- **`run`**: a bash command in a sandbox (bubblewrap): no network, only the workspace and a private `/tmp` writable,
+  limits on time (`run_timeout`, 120 s), memory, processes and file size. Nothing keeps running between commands.
+- **`run_host`**: a command outside the sandbox, only after you approve the exact command (y, n, or "always" for
+  this exact command in this session). Not offered in runs without a terminal.
+- **`lookup`**: search of the local document index. Offered only when the index holds documents.
+- **`skill`**: load the text of a skill from the catalogue (below).
+
+If the workspace is your home folder, vigil warns at the start and protects your dot-files and vigil's own
+configuration and state from sandboxed commands; start it in a project folder instead.
+
+### Programs in the sandbox
+
+The sandbox sees the system's programs. Extra command-line tools are taken from *tool directories*, shown read-only
+inside the sandbox and put last on its `PATH`, so the system's programs win:
+
+    tool_dirs = "auto"     # auto: the Homebrew prefix when there is one | off | "/opt/tools:/another/dir"
+
+`vigil tools` lists a catalogue of programs useful for DevSecOps work (yq, gawk, shellcheck, hadolint, kubectl, helm,
+kustomize, kubeconform, opentofu, gitleaks, semgrep, trivy, grype, syft, cosign, opa, conftest, step, …) and says
+which the sandbox has. `vigil tools install` installs the missing ones with Homebrew after asking (no root needed;
+`--yes` skips the question). `vigil doctor` reports the same as its "sandbox tools" check.
+
+### Environment sheet
+
+When a session opens, vigil runs one short probe inside the sandbox (an empty folder, 5 s limit) and adds an
+"Environment" section to the system prompt: the versions of bash, python3, jq, git and OpenSSL, which Python modules
+import, the awk and sort flavours, which catalogue tools are installed, and what is missing ("pytest is not
+installed; write tests as plain python3 scripts with assert", "There is no network…"). The model then neither spends
+steps probing nor assumes tools that are absent. Only fixed sentences and version numbers reach the prompt.
+
+## Long runs
+
+- **Step budget.** A request may use `run_limit` model calls (150). Every 25 calls the model gets a neutral
+  checkpoint; 5 calls before the end it is told to finish; the last call is always spent on the answer. After a step
+  limit, `/retry` continues with a fresh budget and keeps what was done.
+- **Thinking.** Earlier replies go back to the server with their thinking (`send_thinking = "all"`; `"off"` for
+  comparison), so a later step does not re-derive an earlier one. Near the context limit the thinking of the oldest
+  replies is dropped first, in one batch, without a model call.
+- **Compaction.** At `compact_at` (0.75) of `context_tokens` the older part of the conversation is replaced by a
+  summary with fixed sections (REQUEST, DONE, FILES, FACTS, FAILED, OPEN). vigil itself appends the list of files
+  written so far, your latest request word for word when it is no longer in the kept part, and the text of skills in
+  use. The full replaced text stays readable for the model under `/.vigil/history/`.
+- **Set-aside output.** Very long tool output and very large pasted text are stored per session
+  (`state_dir/artifacts/<session id>/`, `/.vigil/` for the model) and the model gets a preview with the path.
+
+## Help for the model that costs no model call
+
+`hints = "on"` (default; `"off"` leaves tool results exactly as the tools return them):
+
+- a written or edited file that does not parse (.py, .sh, .json, .yaml, .toml) gets `Syntax check: …` with the line;
+- a command that failed in a known way gets one line on what to do instead (a tool that is not installed, a
+  read-only path, a timeout, `/name` used for `./name`);
+- an `edit_file` whose text was not found gets the closest lines of the file;
+- the third identical call, and the third failing command in a row, get a note to change the approach;
+- files that were there when a command last passed are copied to `/.vigil/tested/`, and a later change to one is told
+  once where the passing version is. Nothing is blocked or reverted.
+
+`answer_checks = true` (default):
+
+- **Format guard.** When the request demands an answer that is only one JSON object or only one code block and the
+  answer holds exactly one plus other text, vigil keeps the object or block and shows what it removed.
+- **Deliverable check.** Before a final answer is accepted, every file the request asks for must exist, and every
+  file written in the run must parse. Otherwise the model gets one note naming each problem and answers again.
+
+`check_requirements = false` (default off): a second look at the answer against the request's requirements, with
+two short side requests to the model. A failed side request skips the check; it never costs you the answer.
+
+An answer the server cut off or broke off, or a reply with only thinking, is never passed off as the answer: vigil
+says so and `/retry` asks again.
+
+## Instruction files
+
+Standing instructions, read once when a session starts:
+
+- **Your own file**, `~/.config/vigil/instructions.md`: always used when it exists. House rules go here.
+- **Workspace files**, `AGENTS.md` and `.vigil/instructions.md` at the workspace root: used only after you have
+  trusted exactly their current content with `/trust`, which shows what would enter the prompt and records its
+  SHA-256. Any change to the file makes it untrusted again. `vigil run` uses a workspace file only when it is
+  already trusted.
+
+Each file contributes at most 8,000 characters; comments, control sequences and invisible characters are removed.
+Instruction files are prompt text only: they cannot change tools, approvals or the sandbox, and the current request
+wins over them.
+
+    instructions = "all"   # all | user (only your own file) | off
+
+## Skills
+
+A skill is a short procedure for one kind of work. The model sees a catalogue (one line per skill) and loads a
+skill's text with the `skill` tool when the request is that kind of work.
+
+- Built-in: `verify-code`, `rule-evaluation`, `report-to-schema`, `config-audit`.
+- Your own: `~/.config/vigil/skills/<name>/SKILL.md`. One with the name of a built-in skill replaces it.
+- The workspace: `.vigil/skills/<name>/SKILL.md`, only after `/trust`, never replacing a built-in or own skill.
+
+A `SKILL.md` has front matter and a Markdown body:
+
+    ---
+    name: my-runbook
+    description: One line that says when to use it.
+    ---
+    1. …
+    Stop when …
+
+`/skill <name>` attaches a skill to your next request; `vigil run --skill <name>` does the same without a terminal;
+`vigil skills` lists every skill found and why others are not loaded.
+
+    skills = "all"         # all | builtin | off
+    skill_hints = "off"    # on: a request that strongly matches a skill gets one line naming it
+
+## Without a terminal
+
+    vigil run --task FILE [--json OUT] [--skill NAME] [--set key=value …]
+
+Exit 0: an answer; 1: stopped or failed (cut off, step limit, no answer); 2: the run never started (the model server
+is not reachable, a bad setting); 130: Ctrl-C. `--json` holds the answer, the events, the counts and the usage; it is
+written before the answer is printed.
+
+## For measurements
+
+A comparable run switches off what depends on the person and the machine:
+
+    vigil run … --set instructions=off --set skills=builtin [--set hints=off] [--set answer_checks=off] [--set prompt=v1]
+
+`prompt = "v2"` is the current rules text of the system prompt; `"v1"` is the earlier one, kept byte for byte.
+
+## When something is wrong
+
+`vigil doctor` checks, one line each: python, the sandbox (starts, has no network, cannot write outside the
+workspace, limits), ripgrep, the sandbox tools, the state directory, the workspace, the remote machine, the model and
+embedding servers, the document index, instruction files and skills. Messages at a failure say what happened and
+what to do; a Python traceback on screen is a bug.
