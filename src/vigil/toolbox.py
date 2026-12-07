@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from vigil.config import Config
-from vigil.sandbox import HOMEBREW, run_sandboxed, tool_dirs
+from vigil.sandbox import HOMEBREW, failed_start, run_sandboxed, tool_dirs
 
 
 @dataclass(frozen=True)
@@ -77,7 +77,7 @@ async def survey(cfg: Config, tools: tuple[Tool, ...] | None = None) -> tuple[li
         result = await run_sandboxed(Path(empty), script, timeout=20, max_output_bytes=20_000, tools=tool_dirs(cfg.tool_dirs))
     lines = result.output.splitlines()
     if result.timed_out or "end" not in lines:
-        raise RuntimeError("the sandbox did not answer")
+        raise RuntimeError(failed_start(result) or "the sandbox did not answer")
     found = {line[4:] for line in lines if line.startswith("has ")}
     return [t for t in tools if t.name in found], [t for t in tools if t.name not in found]
 
