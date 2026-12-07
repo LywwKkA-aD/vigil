@@ -9,6 +9,7 @@ EFFORTS = ("off", "high", "xhigh")
 SEND_THINKING = ("all", "off")
 THEMES = ("ember", "ember-light", "terminal")
 INSTRUCTIONS = ("all", "user", "off")
+PROMPTS = ("v2", "v1")
 _TRUE, _FALSE = {"true", "yes", "on", "1"}, {"false", "no", "off", "0"}
 
 
@@ -54,6 +55,8 @@ class Config:
     embed_model: str = "Qwen3-Embedding-0.6B"      # sent as the model name; vectors of another model are not mixed
     instructions: str = "all"        # instruction files: all (the engineer's own and trusted workspace files),
                                      # user (only ~/.config/vigil/instructions.md) or off (none; measurements use this)
+    prompt: str = "v2"               # the rules text of the system prompt: v2, or v1 (the earlier text, kept byte for
+                                     # byte so that the two can be measured against each other)
 
     @classmethod
     def load(cls, path: Path | None = None, **overrides) -> "Config":
@@ -85,6 +88,8 @@ class Config:
             raise ValueError(f"reasoning_effort must be one of {', '.join(EFFORTS)}, got {cfg.reasoning_effort!r}")
         if cfg.instructions not in INSTRUCTIONS:
             raise ValueError(f"instructions must be one of {', '.join(INSTRUCTIONS)}, got {cfg.instructions!r}")
+        if cfg.prompt not in PROMPTS:
+            raise ValueError(f"prompt must be one of {', '.join(PROMPTS)}, got {cfg.prompt!r}")
         return cfg
 
 

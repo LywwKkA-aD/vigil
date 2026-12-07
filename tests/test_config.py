@@ -94,3 +94,10 @@ def test_instruction_files_are_all_used_by_default_and_the_setting_takes_only_kn
     assert Config.load(None, workspace=tmp_path, instructions="off").instructions == "off"
     with pytest.raises(ValueError, match="instructions must be one of all, user, off"):
         Config.load(None, workspace=tmp_path, instructions="none")
+
+
+def test_the_prompt_rules_are_v2_by_default_and_v1_can_be_chosen_for_measurement(tmp_path):
+    assert Config.load(None, workspace=tmp_path).prompt == "v2"
+    assert Config.load(None, workspace=tmp_path, prompt="v1").prompt == "v1"
+    with pytest.raises(ValueError, match="prompt must be one of v2, v1"):
+        Config.load(None, workspace=tmp_path, prompt="v3")
