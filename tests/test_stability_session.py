@@ -119,3 +119,53 @@ async def test_retry_after_the_step_limit_continues_the_run_and_keeps_its_steps(
         await collect(s.retry())
         kinds = [m.type for m in await s.messages()]
     assert kinds.count("tool") >= 2, kinds                      # the steps of the stopped run are still there
+
+
+# ---- a new request after a stop
+
+
+async def test_a_tool_call_that_finished_before_a_stop_is_not_reported_to_the_model_as_unfinished(mock_server, tmp_path):
+    both = {"tool_calls": [{"id": "a", "name": "write_file", "arguments": json.dumps({"file_path": "/a.txt", "content": "A"})},
+                           {"id": "b", "name": "run", "arguments": json.dumps({"command": "touch started; sleep 3"})}]}
+    srv = await mock_server([both, {"content": "noted"}])
+    cfg = config(tmp_path, srv.url, check_ran_code=False)
+    async with Session.open(cfg) as s:
+
+        async def stop_when_running():
+            while not (cfg.workspace / "started").exists():
+                await asyncio.sleep(0.02)
+            s.cancel()                                  # Esc, or vigil killed and continued with -c
+
+        stopper = asyncio.create_task(stop_when_running())
+        events = await collect(s.send("write a.txt and run the check"))
+        await stopper
+        assert "Updated file /a.txt" in [e.get("text") for e in events if e["type"] == "tool_result"]
+        await collect(s.send("what is the state of a.txt?"))
+    assert (cfg.workspace / "a.txt").read_text() == "A"
+    results = [m["content"] for m in srv.requests[-1]["messages"] if m["role"] == "tool"]
+    assert any(r.startswith("Updated file /a.txt") for r in results), results
+    assert len(results) == 2 and "did not complete" in results[1], results     # only the stopped call is patched
+
+
+async def test_results_after_a_stop_follow_the_order_of_the_calls(mock_server, tmp_path):
+    both = {"tool_calls": [{"id": "b", "name": "run", "arguments": json.dumps({"command": "touch started; sleep 3"})},
+                           {"id": "a", "name": "write_file", "arguments": json.dumps({"file_path": "/a.txt", "content": "A"})}]}
+    srv = await mock_server([both, {"content": "noted"}])
+    cfg = config(tmp_path, srv.url, check_ran_code=False)
+    async with Session.open(cfg) as s:
+
+        async def stop_when_written():
+            while not (cfg.workspace / "started").exists() or not (cfg.workspace / "a.txt").exists():
+                await asyncio.sleep(0.02)
+            await asyncio.sleep(0.2)
+            s.cancel()
+
+        stopper = asyncio.create_task(stop_when_written())
+        await collect(s.send("run the check and write a.txt"))
+        await stopper
+        await collect(s.send("what happened?"))
+    sent = srv.requests[-1]["messages"]
+    calls = [c["id"] for c in next(m for m in sent if m.get("tool_calls"))["tool_calls"]]
+    results = [m for m in sent if m["role"] == "tool"]
+    assert [m["tool_call_id"] for m in results] == calls
+    assert "did not complete" in results[0]["content"] and results[1]["content"].startswith("Updated file /a.txt"), results

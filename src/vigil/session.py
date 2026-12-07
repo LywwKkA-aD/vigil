@@ -15,8 +15,9 @@ from dataclasses import fields
 from pathlib import Path
 from typing import Any, AsyncIterator
 
-from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage
+from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage, ToolMessage
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+from langgraph.graph import END
 from langgraph.types import Command
 
 from vigil.agent import build_agent
@@ -35,6 +36,8 @@ from vigil.model import make_model
 from vigil.remote import RemoteError, Tunnel
 
 KEEP_CHECKPOINTS = 10
+UNFINISHED = ("Tool call {name} with id {id} did not complete - no result was recorded. "      # as the framework says it
+              "It may have been cancelled or interrupted.")
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 
 
@@ -266,6 +269,7 @@ class Session:
         if unknown:
             raise ValueError(f"no skill named {', '.join(unknown)} in this session")
         messages: list = [HumanMessage(text)]
+        await self._settle()
         history = await self.messages() if pinned or self.cfg.skill_hints == "on" else []
         if pinned:
             by_name = {f.name: f for f in self.frame.skills}
@@ -281,6 +285,34 @@ class Session:
             yield event
         async for event in self._run({"messages": messages}):
             yield event
+
+    async def _settle(self) -> None:
+        """A run that was stopped (cancel, crash) in the middle of a step keeps the results of the calls that had
+        finished only as pending writes, and a new request would drop them: the model would then be told that a file
+        it wrote was never written. Store those results now, and give each call that did not finish a result that
+        says so, in the order of the calls (the chat template pairs calls and results by position)."""
+        try:
+            if (await self.agent.aget_state(self._config)).next:
+                await self.agent.aupdate_state(self._config, None, as_node=END)
+                await self._answer_every_call(await self.messages())
+        except Exception as problem:       # noqa: BLE001 - without this the framework still answers every call
+            self._write({"type": "warning", "text": f"could not store the results of the stopped step: {problem}"})
+
+    async def _answer_every_call(self, messages: list) -> None:
+        last = max((i for i, m in enumerate(messages) if isinstance(m, AIMessage)), default=None)
+        after = messages[last + 1:] if last is not None else []
+        if last is None or not all(isinstance(m, ToolMessage) for m in after):
+            return
+        stored = {m.tool_call_id: m for m in after}
+        calls = [c for c in (*messages[last].tool_calls, *messages[last].invalid_tool_calls) if c["id"] is not None]
+        if not set(stored) <= {c["id"] for c in calls}:
+            return
+        ordered = [stored[c["id"]] if c["id"] in stored else
+                   ToolMessage(UNFINISHED.format(name=c["name"] or "unknown", id=c["id"]), name=c["name"] or "unknown",
+                               tool_call_id=c["id"], status="error") for c in calls]
+        if [m.id for m in ordered] != [m.id for m in after]:
+            await self.agent.aupdate_state(self._config, {"messages": [
+                *(RemoveMessage(id=m.id) for m in after), *(m.model_copy(update={"id": None}) for m in ordered)]})
 
     async def resume(self, decisions: dict[str, dict]) -> AsyncIterator[dict]:
         """Answer pending approvals: {request id: {"type": "approve"} | {"type": "reject", "message": "..."}}."""
