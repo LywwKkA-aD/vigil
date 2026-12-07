@@ -5,6 +5,9 @@
 2. Every tool call gets a fresh id of our own, so results and approvals pair up whatever ids the server sends.
 3. A tool call that was cut off (finish_reason "length") or whose arguments are not a JSON object is never
    returned as a valid call. The stock client's streaming path completes a cut-off JSON string and would run it.
+   A reply the server broke off (finish_reason "abort", or a stream that ended without any finish_reason) is
+   incomplete in the same way: its calls are not run and the reply is marked, so the run does not pass it off as
+   a finished answer.
 """
 import json
 import uuid
@@ -21,6 +24,8 @@ from vigil.thinking import KEY, sent_thinking
 
 _RAW = "vigil_raw_tool_calls"     # stream path: the calls exactly as the server sent them, as a JSON string
 TRUNCATED = "truncated by max_tokens: the tool call was cut off before it was complete"
+BROKEN_OFF = "the model server broke off the reply before it was complete (finish reason: {reason})"
+COMPLETE = ("stop", "tool_calls", "function_call")      # the finish reasons of a reply the server ended normally
 
 
 def _strict_args(raw: str) -> tuple[dict | None, str | None]:
@@ -45,12 +50,14 @@ def _refused(name: str, raw: str, error: str) -> dict:
 def finalize(msg: AIMessage) -> AIMessage:
     """Apply corrections 2 and 3 to a complete model reply."""
     kwargs = dict(msg.additional_kwargs)
-    cut_off = msg.response_metadata.get("finish_reason") == "length"
+    finish = msg.response_metadata.get("finish_reason")
+    cut_off = finish not in COMPLETE
+    why = TRUNCATED if finish == "length" else BROKEN_OFF.format(reason=finish or "none")
     valid, invalid = [], []
     for c in json.loads(kwargs.pop(_RAW, None) or "[]"):
         args, error = _strict_args(c["args"])
         if cut_off:
-            invalid.append(_refused(c["name"], c["args"], TRUNCATED))
+            invalid.append(_refused(c["name"], c["args"], why))
         elif error:
             invalid.append(_refused(c["name"], c["args"], error))
         else:
@@ -58,7 +65,9 @@ def finalize(msg: AIMessage) -> AIMessage:
     for c in valid + invalid:                      # ids from the server may be empty or repeat, also across replies
         c["id"] = "call_" + uuid.uuid4().hex[:24]
     if cut_off and not valid and not invalid:
-        kwargs["vigil_cut_off"] = True             # the answer itself ran into max_tokens; reported by the agent
+        kwargs["vigil_cut_off"] = True             # the answer itself is incomplete; reported by the agent
+        if finish != "length":
+            kwargs["vigil_broken_off"] = finish or "none"
     kwargs.pop("tool_calls", None)                 # the raw OpenAI copy would bypass the corrected lists
     return AIMessage(content=msg.content, additional_kwargs=kwargs, response_metadata=msg.response_metadata,
                      tool_calls=valid, invalid_tool_calls=invalid, usage_metadata=msg.usage_metadata, id=msg.id, name=msg.name)

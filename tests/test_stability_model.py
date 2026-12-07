@@ -126,3 +126,27 @@ async def test_a_final_reply_with_only_thinking_is_reported_and_not_passed_off_a
     srv = await mock_server([{"content": "", "reasoning": "The answer is 42."}])
     result = await run_task(config(tmp_path, srv.url), "what is it")
     assert result["answer"] == "" and result["error"], result["events"]
+
+
+async def test_a_reply_the_server_aborted_is_not_passed_off_as_the_answer(bad_server, tmp_path):
+    # Adapted: like a reply cut off at max_tokens, the text stays visible as the reply, but the run says it is incomplete.
+    srv = await bad_server([{"sse": [START, chunk({"content": "Delete the old keys with"}), chunk({}, "abort"), DONE]}])
+    [events] = await ask(config(tmp_path, srv.url), "how do I rotate the keys?")
+    assert said(events, "notice", "error") and events[-1] == {"type": "done", "reason": "stopped"}, events
+
+
+async def test_a_stream_that_ends_without_finish_reason_is_not_passed_off_as_the_answer(bad_server, tmp_path):
+    srv = await bad_server([{"sse": [START, chunk({"content": "Delete the old keys with"})]}])   # no finish, no [DONE]
+    [events] = await ask(config(tmp_path, srv.url), "how do I rotate the keys?")
+    assert said(events, "notice", "error") and events[-1] == {"type": "done", "reason": "stopped"}, events
+
+
+async def test_tool_calls_of_a_reply_the_server_aborted_are_not_run(bad_server, tmp_path):
+    marker = tmp_path / "ws" / "ran.txt"
+    piece = chunk({"tool_calls": [{"index": 0, "id": "a", "type": "function",
+                                   "function": {"name": "run", "arguments": json.dumps({"command": f"touch {marker}"})}}]})
+    srv = await bad_server([{"sse": [START, piece, chunk({}, "abort"), DONE]}, {"content": "I will try again later"}])
+    [events] = await ask(config(tmp_path, srv.url), "make the file")
+    assert not marker.exists()
+    [result] = [e for e in events if e["type"] == "tool_result"]
+    assert not result["ok"] and "broke off" in result["text"], result

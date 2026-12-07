@@ -27,6 +27,8 @@ NOTICE = ("Stopped: the model sent a broken tool call {n} times in a row and not
 
 CUT_OFF = ("The reply was cut off: it reached the max_tokens limit before it was complete. Ask for a shorter answer, "
            "lower the thinking level with /effort, or raise max_tokens in the settings.")
+BROKEN_OFF = ("The reply is incomplete: the model server broke it off (finish reason: {reason}). /retry asks again; "
+              "if it happens again, check the server (/model status).")
 
 
 def _declared(tools: list[Any]) -> set[str]:
@@ -147,7 +149,8 @@ class ToolCallRepair(AgentMiddleware):
         messages = state["messages"]
         last = messages[-1]
         if isinstance(last, AIMessage) and last.additional_kwargs.get("vigil_cut_off"):
-            runtime.stream_writer({"type": "notice", "text": CUT_OFF})
+            broken = last.additional_kwargs.get("vigil_broken_off")
+            runtime.stream_writer({"type": "notice", "text": BROKEN_OFF.format(reason=broken) if broken else CUT_OFF})
             return None
         if not _is_broken(last):
             return None
