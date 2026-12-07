@@ -64,6 +64,9 @@ class _History(FileHistory):
                                 "the disk may be full. vigil goes on without it")
 
 
+STOPPED_AT_QUESTION = "■ stopped: nothing that waited for your approval ran; /retry asks again"
+
+
 class _Stopped(Exception):
     """The engineer stopped a command with Esc or Ctrl-C."""
 
@@ -119,7 +122,7 @@ class App:
         waiting = await self.session.pending()
         if waiting:
             self._say("an approval was waiting when this session was closed:")
-            await self._turn(self.session.resume(await self._ask(waiting)))
+            await self._turn(await self._resume(waiting))
 
     # ---- one answer
 
@@ -189,7 +192,7 @@ class App:
             self._stop()
 
     async def _turn(self, stream) -> None:
-        while True:
+        while stream is not None:
             requests, reason = [], None
             try:
                 with self._stop_keys():
@@ -201,11 +204,19 @@ class App:
                             reason = event["reason"]
             finally:
                 self.renderer.close()
-            if reason != "approval" or not requests:
-                return
-            stream = self.session.resume(await self._ask(requests))
+            stream = await self._resume(requests) if reason == "approval" and requests else None
 
-    async def _ask(self, requests: list[dict]) -> dict[str, dict]:
+    async def _resume(self, requests: list[dict]):
+        """Ask the approvals; the stream that goes on with the run, or None when the engineer stopped at a question."""
+        decisions = await self._ask(requests)
+        if decisions is None:
+            self._say(STOPPED_AT_QUESTION, "warn")
+            return None
+        return self.session.resume(decisions)
+
+    async def _ask(self, requests: list[dict]) -> dict[str, dict] | None:
+        """The decisions, or None when Esc, Ctrl-C or Ctrl-D at a question stopped the run: then nothing of this
+        step is approved, the graph is not resumed and the model is not asked again."""
         decisions: dict[str, dict] = {}
         for request in requests:
             approval.show(self.console, request, self.cfg.workspace, self.look)
@@ -214,7 +225,7 @@ class App:
                 try:
                     decided = approval.decide(await self._question_line(approval.question()), request)
                 except (KeyboardInterrupt, EOFError):
-                    decided = approval.decide("n", request)
+                    return None
             decision, allow = decided
             if allow is not None:
                 self.session.allow_command(allow)
@@ -398,7 +409,14 @@ class App:
         prompt = PromptSession(self._input_line, history=history, multiline=True, key_bindings=keys,
                                input=self._input, prompt_continuation="  ", bottom_toolbar=self._status_bar, style=style,
                                erase_when_done=True)
-        self._question = PromptSession(input=self._input, style=style)
+        stops = KeyBindings()
+
+        @stops.add("escape")
+        def _(event) -> None:
+            """Esc at a question stops, like Ctrl-C."""
+            event.app.exit(exception=KeyboardInterrupt())
+
+        self._question = PromptSession(input=self._input, style=style, key_bindings=stops)
 
         loop, me = asyncio.get_running_loop(), asyncio.current_task()
         loop.add_signal_handler(signal.SIGINT, self._interrupt)

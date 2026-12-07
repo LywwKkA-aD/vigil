@@ -95,6 +95,15 @@ async def requests_reach(srv, count, timeout=20.0):
     raise AssertionError(f"the model server got {len(srv.requests)} requests, not {count}")
 
 
+async def shown_again(term, needle, count, timeout=30.0):
+    """Wait until `needle` is on the screen `count` times."""
+    for _ in range(int(timeout / 0.05)):
+        if term.text().count(needle) >= count:
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"{needle!r} is not on the screen {count} times:\n{term.text()}")
+
+
 def after(term, marker):
     """The screen below the last `marker`."""
     return term.text().split(marker)[-1]
@@ -551,3 +560,53 @@ async def test_the_context_gauge_of_a_continued_session_shows_its_size(mock_serv
     await term.wait_for("removed the last request")
     await input_line(term)
     assert " 12K/131K" in term.text().splitlines()[-1], term.text()
+
+
+# ---- Esc and Ctrl-C at an approval question
+
+async def test_ctrl_c_at_an_approval_ends_the_answer_instead_of_asking_the_model_again(mock_server, tmp_path, launch):
+    srv = await mock_server([call("run_host", command="echo x > host.txt"), call("run", command="touch went-on"),
+                             {"content": "carried on"}, {"content": "a new answer"}])
+    term = launch(srv.url)
+    await input_line(term)
+    term.send("do it on the host\r")
+    await term.wait_for("y = yes")
+    term.send("\x03")
+    await term.wait_for("/retry asks again", timeout=30)
+    await input_line(term)
+    assert not (tmp_path / "ws" / "host.txt").exists()
+    assert len(srv.requests) == 1 and not (tmp_path / "ws" / "went-on").exists()
+    srv.script = [{"content": "a new answer"}]
+    term.send("something else\r")                       # the stopped question does not block the next request
+    await term.wait_for("a new answer", timeout=30)
+    assert not (tmp_path / "ws" / "host.txt").exists()
+
+
+async def test_retry_after_a_stopped_approval_asks_it_again(mock_server, tmp_path, launch):
+    srv = await mock_server([call("run_host", command="echo x > host.txt"), {"content": "written"}])
+    term = launch(srv.url)
+    await input_line(term)
+    term.send("do it on the host\r")
+    await term.wait_for("y = yes")
+    term.send("\x1b")                                   # Esc stops as well
+    await term.wait_for("/retry asks again", timeout=30)
+    await input_line(term)
+    term.send("/retry\r")
+    await shown_again(term, "y = yes", 2)
+    term.send("y\r")
+    await term.wait_for("written", timeout=30)
+    assert (tmp_path / "ws" / "host.txt").exists()
+
+
+async def test_a_reply_with_many_host_commands_can_be_refused_without_answering_each_one(bad_server, launch):
+    calls = [{"id": "", "name": "run_host", "arguments": json.dumps({"command": f"echo {i}"})} for i in range(30)]
+    srv = await bad_server([{"tool_calls": calls}, {"content": "nothing ran"}])
+    term = launch(srv.url, controlling=False)
+    await input_line(term)
+    term.send("hello\r")
+    await term.wait_for("y = yes")
+    term.send("\x1b")                                   # Esc: one key gets the engineer out of all thirty
+    await term.wait_for("/retry asks again", timeout=30)
+    await input_line(term)
+    assert term.text().count("y = yes") <= 1 and "0K/131K" in term.text().splitlines()[-1], term.text()
+    assert len(srv.requests) == 1
