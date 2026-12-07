@@ -379,3 +379,17 @@ async def test_started_in_home_the_dot_files_are_read_only_and_the_rest_stays_wr
     assert not (home / ".ssh" / "authorized_keys").exists()
     assert (home / "project" / "notes.md").read_text() == "ok\n" and (home / "project" / "out.txt").read_text() == "y\n"
     assert "permission denied" in srv.requests[1]["messages"][-1]["content"].lower()
+
+
+async def test_a_workspace_that_holds_the_home_folder_is_named_when_the_program_starts(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    term = PtyTerminal([sys.executable, "-m", "vigil", "--set", f"base_url={DOWN}", "--set", f"embed_url={DOWN}"],
+                       _env(tmp_path, HOME=str(home)), str(home))
+    try:
+        screen = await term.wait_for("0K/131K", timeout=60)
+        assert "home folder" in screen, screen
+        term.send("/quit\r")
+        assert await term.wait_exit(timeout=60) == 0
+    finally:
+        term.close()
