@@ -452,3 +452,18 @@ async def test_a_command_the_sandbox_could_not_start_is_not_reported_as_the_comm
         [e async for e in s.send("check it")]
     said = srv.requests[1]["messages"][-1]["content"]
     assert said.startswith("The sandbox could not start") and "uid map" in said, said
+
+
+async def test_a_long_single_line_set_aside_is_not_said_to_be_readable_with_a_tool_that_does_not_exist(mock_server, tmp_path):
+    line = "python3 -c \"print(''.join(str(i % 10) for i in range(50000)))\""
+    srv = await mock_server([call("run", command=line), {"content": "noted"}])
+    async with Session.open(config(tmp_path, srv.url)) as s:
+        [e async for e in s.send("print it")]
+        result = srv.requests[1]["messages"][-1]["content"]
+        path = re.search(r"/\.vigil/\S+", result).group(0).rstrip(".,;:)'\"`")
+        srv.script += [call("read_file", id="again", file_path=path), {"content": "read"}]
+        [e async for e in s.send("read it")]
+    read = srv.requests[3]["messages"][-1]["content"]
+    assert "execute(" not in read and "fold -w" in read, read[-400:]     # no execute tool; /.vigil/ is not in the sandbox
+    grep = next(t for t in srv.requests[0]["tools"] if t["function"]["name"] == "grep")["function"]["description"]
+    assert "/.vigil/large_tool_results/" in grep, grep

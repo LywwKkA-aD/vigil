@@ -2,6 +2,7 @@
 import secrets
 from pathlib import Path
 
+import deepagents.middleware.filesystem as framework_files
 import openai
 from deepagents.backends import CompositeBackend
 from deepagents.middleware import FilesystemMiddleware, FilesystemPermission
@@ -31,6 +32,15 @@ from vigil.repair import ToolCallRepair
 from vigil.skilltool import make_skill_tool
 
 FILE_TOOLS = ["ls", "read_file", "write_file", "edit_file", "glob", "grep"]
+
+# The framework's advice for a read cut to fit names an `execute` tool that vigil does not have, and set-aside results
+# under /.vigil/ are not visible to sandboxed commands; say what works here. ({file_path} is filled in by the framework.)
+framework_files.READ_FILE_TRUNCATION_MSG = (
+    "\n\n[Output was cut to fit. Read further lines with a larger offset. The rest of a line too long to show here "
+    "cannot be read with read_file: run the command that printed it again with its output piped through "
+    "`fold -w 2000` (or `jq .` for JSON); for a file in the workspace, use `run` with `fold`, `cut -c` or `jq`.]")
+GREP_DESCRIPTION = framework_files._GREP_TOOL_DESCRIPTION_WITHOUT_EXECUTE.replace(
+    "under the artifacts root (`/large_tool_results/` by default)", "under `/.vigil/large_tool_results/`")
 PROTECTED = ["/**/.git", "/**/.git/**", "/.env*", "/**/.env*"]     # every .git: a repository's folder, a worktree's file
 
 
@@ -134,7 +144,7 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
         StepBudget(cfg.run_limit),       # outside the repair, so that it sees the reply after the repair
         ToolCallRepair(),
         FilesystemMiddleware(
-            backend=files, tools=FILE_TOOLS,
+            backend=files, tools=FILE_TOOLS, custom_tool_descriptions={"grep": GREP_DESCRIPTION},
             permissions=[FilesystemPermission(operations=["read", "write"], paths=PROTECTED, mode="deny"),
                          *([FilesystemPermission(operations=["write"], paths=own, mode="deny")] if own else [])],
             tool_token_limit_before_evict=4000),
