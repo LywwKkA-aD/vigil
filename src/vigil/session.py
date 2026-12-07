@@ -220,7 +220,7 @@ class Session:
 
     # ---- runs
 
-    async def _run(self, input: Any) -> AsyncIterator[dict]:
+    async def _run(self, input: Any, earlier: tuple[str, ...] = ()) -> AsyncIterator[dict]:
         queue: asyncio.Queue = asyncio.Queue()
 
         async def pump() -> None:
@@ -232,7 +232,7 @@ class Session:
                         queue.put_nowait(event)
                     return
                 async for event in stream_events(self.agent, input, self._config, base_url=self.cfg.base_url,
-                                                 timeout=self.cfg.request_timeout):
+                                                 timeout=self.cfg.request_timeout, earlier=earlier):
                     queue.put_nowait(event)
             except asyncio.CancelledError:
                 queue.put_nowait({"type": "done", "reason": "cancelled"})
@@ -343,7 +343,9 @@ class Session:
             stream = self._waiting([approval_event(i) for i in state.interrupts])
         elif state.next:                           # its request may have been compacted away: it continues all the same
             self._write({"type": "retry", "mode": "continue"})
-            stream = self._run(None)
+            # the model's replies so far belong to this run: one that a stopped check was looking at is still its answer
+            start = found[0] if found else 0
+            stream = self._run(None, tuple(m.id for m in messages[start:] if isinstance(m, AIMessage) and m.response_metadata))
         elif messages and isinstance(messages[-1], AIMessage) and messages[-1].additional_kwargs.get(LIMIT):
             self._write({"type": "retry", "mode": "continue"})       # the steps stay; a fresh budget goes on from them
             stream = self._run({"messages": [HumanMessage(CONTINUE, additional_kwargs={NOTE: "continue"})]})

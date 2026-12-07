@@ -239,6 +239,25 @@ async def test_a_failed_side_request_of_the_requirement_check_does_not_fail_the_
     assert {"type": "answer", "text": "the answer"} in events
 
 
+async def test_retry_after_a_cancel_during_the_requirement_check_still_gives_the_answer(mock_server, tmp_path):
+    srv = await mock_server([{"content": '["use json"]'}, {"content": "answer one"},
+                             {"content": '[{"item": 1, "met": true}]', "delay": 20}, {"content": '[{"item": 1, "met": true}]'}])
+    async with Session.open(config(tmp_path, srv.url, check_requirements=True)) as s:
+
+        async def stop_while_grading():
+            while len(srv.requests) < 3:
+                await asyncio.sleep(0.02)
+            await asyncio.sleep(0.2)
+            s.cancel()
+
+        stopper = asyncio.create_task(stop_while_grading())
+        assert (await collect(s.send("first")))[-1] == {"type": "done", "reason": "cancelled"}
+        await asyncio.wait_for(stopper, 30)
+        events = await collect(s.retry())
+    assert events[-1] == {"type": "done", "reason": "answer"}
+    assert {"type": "answer", "text": "answer one"} in events, events
+
+
 # ---- a session resumed with other settings
 
 
