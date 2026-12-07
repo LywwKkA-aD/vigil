@@ -178,8 +178,16 @@ def quiet_stdout() -> None:
         pass
 
 
+def _is_terminal(stream) -> bool:
+    try:
+        return stream is not None and stream.isatty()
+    except (OSError, ValueError):
+        return False
+
+
 def _run(cfg: Config, args, stdin: str | None) -> int:
     from vigil.headless import run_task
+    from vigil.ui.sanitize import sanitize
     text, problem = _read_task(args.task, stdin)
     if problem:
         print(f"vigil: {problem}", file=sys.stderr)
@@ -198,13 +206,15 @@ def _run(cfg: Config, args, stdin: str | None) -> int:
     if hasattr(sys.stdout, "reconfigure"):                   # a locale that cannot show every character: the answer
         sys.stdout.reconfigure(errors="replace")             # is printed with ?, and --json keeps it whole
     if result["answer"]:
+        answer = sanitize(result["answer"]) if _is_terminal(sys.stdout) else result["answer"]
         try:
-            print(result["answer"], flush=True)
+            print(answer, flush=True)
         except BrokenPipeError:                              # | head -1: the reader has what it wanted
             quiet_stdout()
     code = 0
     if result["error"]:
-        print(f"vigil: {result['error']}", file=sys.stderr)
+        error = sanitize(result["error"]) if _is_terminal(sys.stderr) else result["error"]
+        print(f"vigil: {error}", file=sys.stderr)
         code = 2 if result["unreachable"] or result["session"] is None else 1     # 2: nothing was done
     if unwritten:
         print(unwritten, file=sys.stderr)
