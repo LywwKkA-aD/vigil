@@ -210,3 +210,13 @@ def test_tools_install_says_when_the_sandbox_would_not_see_what_homebrew_install
     assert cli.main(["--workspace", str(tmp_path), "--set", "tool_dirs=auto", "tools", "install", "--yes"]) == 0
     said = capsys.readouterr()
     assert "tool_dirs" in said.out + said.err and str(tmp_path / "home" / ".linuxbrew") in said.out + said.err
+
+
+def test_reading_or_editing_a_folder_or_a_pipe_does_not_say_it_is_not_there(tmp_path):
+    (tmp_path / "src").mkdir()
+    os.mkfifo(tmp_path / "events")
+    files = WorkspaceFiles(tmp_path)
+    for name in ("/src", "/events"):
+        for error in (files.read(name).error, files.edit(name, "a", "b").error):
+            assert "not found" not in error and "not a regular file" in error, error
+    assert "not found" in files.read("/missing.txt").error

@@ -85,6 +85,14 @@ def _replace(target: Path, data: bytes) -> None:
         raise
 
 
+def _not_a_file(target: Path, file_path: str) -> str:
+    """"Not found" only for what is not there: a folder read as a file must not look like a folder that is missing."""
+    if not os.path.lexists(target):
+        return f"File '{file_path}' not found"
+    kind = "a folder (list it with ls)" if target.is_dir() else "a named pipe, socket or device"
+    return f"'{file_path}' is not a regular file: it is {kind}"
+
+
 class _TooLarge(OSError):
     def __str__(self) -> str:
         return self.strerror
@@ -136,7 +144,7 @@ class WorkspaceFiles(FilesystemBackend):
             return ReadResult(error=f"Error reading file '{file_path}': {problem}")
         try:
             if not target.is_file():
-                return ReadResult(error=f"File '{file_path}' not found")
+                return ReadResult(error=_not_a_file(target, file_path))
             raw = _read_bounded(target)
         except OSError as problem:
             return ReadResult(error=f"Error reading file '{file_path}': {problem}")
@@ -192,7 +200,7 @@ class WorkspaceFiles(FilesystemBackend):
             return EditResult(error=f"Error editing file '{file_path}': {problem}")
         try:
             if not target.is_file():
-                return EditResult(error=f"Error: File '{file_path}' not found")
+                return EditResult(error="Error: " + _not_a_file(target, file_path))
             text = _read_bounded(target).decode("utf-8", "surrogateescape")
             old = old_string.replace("\r\n", "\n").replace("\r", "\n")
             new = new_string.replace("\r\n", "\n").replace("\r", "\n")
