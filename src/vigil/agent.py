@@ -10,11 +10,13 @@ from langchain.agents import create_agent
 from langchain.agents.middleware import (AgentMiddleware, HumanInTheLoopMiddleware, ModelCallLimitMiddleware,
                                          ModelRetryMiddleware, ToolErrorMiddleware)
 
+from vigil.annotate import Annotations
 from vigil.artifacts import session_dir
 from vigil.budget import StepBudget
 from vigil.checks import RanCodeCheck, RequirementCheck
 from vigil.compact import Compaction, ThinkingSent
 from vigil.config import Config
+from vigil.envsheet import HEADING as ENVIRONMENT
 from vigil.frame import Frame, make_frame
 from vigil.hosttool import make_run, make_run_host, scratch
 from vigil.index.lookup import make_lookup
@@ -78,6 +80,7 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
     if cfg.ask_writes:
         gated["write_file"] = gated["edit_file"] = {"allowed_decisions": ["approve", "reject"]}
 
+    environment = any(section.startswith(ENVIRONMENT) for section in frame.sections)
     middleware = [
         PatchToolCallsMiddleware(),      # a call left without a result (cancel, unanswered approval) gets one
         StepBudget(cfg.run_limit),       # outside the repair, so that it sees the reply after the repair
@@ -91,6 +94,8 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
         Compaction(cfg, model, session_id, frame.reattach),
         ToolErrorMiddleware(_tool_error),
         RealPaths(workspace),
+        # after RealPaths: it sees paths as the file tools do
+        *([Annotations(cfg, scratch(cfg), artifacts, environment=environment)] if cfg.hints == "on" else []),
         # A connection that fails is tried again; a server that took the request and stayed silent is not: it is most
         # likely still working on it, and a second copy would only wait behind the first.
         ModelRetryMiddleware(max_retries=2, on_failure="error",

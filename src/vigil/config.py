@@ -10,6 +10,7 @@ SEND_THINKING = ("all", "off")
 THEMES = ("ember", "ember-light", "terminal")
 INSTRUCTIONS = ("all", "user", "off")
 PROMPTS = ("v2", "v1")
+HINTS = ("on", "off")
 _TRUE, _FALSE = {"true", "yes", "on", "1"}, {"false", "no", "off", "0"}
 
 
@@ -57,6 +58,8 @@ class Config:
                                      # user (only ~/.config/vigil/instructions.md) or off (none; measurements use this)
     prompt: str = "v2"               # the rules text of the system prompt: v2, or v1 (the earlier text, kept byte for
                                      # byte so that the two can be measured against each other)
+    hints: str = "on"                # on: vigil appends short facts to tool results (syntax errors, known failures,
+                                     # repeated calls, failing streaks, tested copies); off: results stay as they are
 
     @classmethod
     def load(cls, path: Path | None = None, **overrides) -> "Config":
@@ -90,6 +93,8 @@ class Config:
             raise ValueError(f"instructions must be one of {', '.join(INSTRUCTIONS)}, got {cfg.instructions!r}")
         if cfg.prompt not in PROMPTS:
             raise ValueError(f"prompt must be one of {', '.join(PROMPTS)}, got {cfg.prompt!r}")
+        if cfg.hints not in HINTS:
+            raise ValueError(f"hints must be one of {', '.join(HINTS)}, got {cfg.hints!r}")
         return cfg
 
 

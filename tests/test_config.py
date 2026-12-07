@@ -101,3 +101,10 @@ def test_the_prompt_rules_are_v2_by_default_and_v1_can_be_chosen_for_measurement
     assert Config.load(None, workspace=tmp_path, prompt="v1").prompt == "v1"
     with pytest.raises(ValueError, match="prompt must be one of v2, v1"):
         Config.load(None, workspace=tmp_path, prompt="v3")
+
+
+def test_tool_result_hints_are_on_by_default_and_the_setting_takes_only_on_or_off(tmp_path):
+    assert Config.load(None, workspace=tmp_path).hints == "on"
+    assert Config.load(None, workspace=tmp_path, hints="off").hints == "off"
+    with pytest.raises(ValueError, match="hints must be one of on, off"):
+        Config.load(None, workspace=tmp_path, hints="true")
