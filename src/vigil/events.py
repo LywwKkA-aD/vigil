@@ -8,6 +8,8 @@ thinking the request carried; None when thinking is not sent back); notice {text
 answer); error {text};
 thinking_trim {before, after, replies} (old thinking dropped near the context limit);
 answer {text} (the final reply as it stands at the end of the run; streamed text is only a preview of it);
+asked_again (the model is asked again within one step, vigil.again, after part of a reply streamed: that reply is
+not used);
 done {reason: answer | stopped | approval | error | cancelled}.
 """
 import time
@@ -73,7 +75,11 @@ async def stream_events(agent, input: Any, config: dict, *, base_url: str = "", 
                     text_streamed = True
                     yield {"type": "text_delta", "text": text}
             elif mode == "custom":
-                if isinstance(payload, dict) and isinstance(payload.get("type"), str):
+                if isinstance(payload, dict) and payload.get("type") == "asked_again":
+                    if text_streamed:                 # only a reply that was shown in part needs ending on screen
+                        text_streamed = False
+                        yield payload
+                elif isinstance(payload, dict) and isinstance(payload.get("type"), str):
                     stopped = stopped or payload["type"] == "notice"
                     yield payload
             else:

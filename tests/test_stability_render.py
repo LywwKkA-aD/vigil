@@ -23,6 +23,7 @@ from tests.ptyterm import PtyTerminal
 from tests.test_ui import screen_of
 from vigil.config import Config
 from vigil.sandbox import sandbox_available
+from vigil.session import Session
 from vigil.ui import trusting
 from vigil.ui.approval import show
 from vigil.ui.render import Renderer
@@ -508,3 +509,66 @@ def test_a_long_output_set_aside_for_the_model_is_shown_as_output_with_where_it_
     shown = out.getvalue()
     assert "read_file" not in shown and "/.vigil/large_tool_results/call_1" in shown
     assert ("Error: boom" in shown and "exit code 3" in shown) if code else ("│ 1\n" in shown and "✔" in shown)
+
+
+# ---- a reply that is not used is not glued to the next one
+
+
+def chunk(delta, finish_reason=None) -> bytes:
+    body = {"id": "chatcmpl-bad", "created": 0, "model": "mock", "object": "chat.completion.chunk",
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}]}
+    return b"data: " + json.dumps(body).encode() + b"\n\n"
+
+
+class BreakingServer(MockServer):
+    """A reply {"broken": text} streams text and then the connection breaks in the middle of a chunk, as when the
+    model server dies; other replies are as in MockServer."""
+
+    async def _chat(self, reader, writer, req):
+        reply = self.script[0] if self.script else {}
+        if "broken" not in reply:
+            return await super()._chat(reader, writer, req)
+        self.requests.append(req)
+        self.script.pop(0)
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
+        for piece in (chunk({"role": "assistant", "content": None}), chunk({"content": reply["broken"]})):
+            writer.write(b"%x\r\n%s\r\n" % (len(piece), piece))
+            await writer.drain()
+        writer.write(b"40\r\ndata: {\"id\"")                   # a chunk that announces 64 bytes and stops after 13
+        await writer.drain()
+        writer.transport.abort()
+
+
+@pty_only
+async def test_a_reply_broken_off_and_asked_again_is_not_glued_to_the_new_one_on_screen(launch):
+    srv = BreakingServer([{"broken": "The first half"}, {"content": "The full answer."}])
+    await srv.start()
+    try:
+        term = launch(srv.url)
+        await term.wait_for("0K/131K")
+        term.send("hello\r")
+        await term.wait_for("The full answer.")
+        await wait_any(term, "qwen4 · high")
+        assert "halfThe full answer." not in term.text(), term.text()
+        assert "The first half" in term.text() and term.text().count("The full answer.") == 1
+        term.send("/quit\r")
+        assert await term.wait_exit() == 0
+    finally:
+        await srv.stop()
+
+
+async def test_text_of_a_reply_dropped_on_the_last_step_is_not_glued_to_the_answer(mock_server, tmp_path):
+    srv = await mock_server([call("run", command="echo 1", id="a"), call("run", command="echo 2", id="b"),
+                             {**call("run", command="echo 3", id="c"), "content": "Let me check once more."},
+                             {"content": "The result is 2."}])
+    out = io.StringIO()
+    renderer = Renderer(Console(file=out, width=100, force_terminal=False, color_system=None))
+    (tmp_path / "ws").mkdir()
+    cfg = Config.load(None, workspace=tmp_path / "ws", state_dir=tmp_path / "state", base_url=srv.url, embed_url=DOWN,
+                      run_limit=3, check_ran_code=False)
+    async with Session.open(cfg) as s:
+        async for event in s.send("go"):
+            renderer.feed(event)
+    renderer.close()
+    shown = out.getvalue()
+    assert shown.count("The result is 2.") == 1 and "once more.The result" not in shown, shown

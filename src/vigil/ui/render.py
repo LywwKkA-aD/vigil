@@ -215,6 +215,10 @@ class Renderer:
             self._end_thinking()
             self._text += event["text"]
             self._draw_text(final=False)
+        elif kind == "asked_again":                         # the reply streamed so far is not used
+            if self._text:
+                self._end_text()
+                self._print(Text("◇ that reply was not used; the model is asked again", style=self.look.dim))
         elif kind == "usage":
             self._settle()
             used = (event.get("prompt_tokens") or 0) + (event.get("completion_tokens") or 0)
