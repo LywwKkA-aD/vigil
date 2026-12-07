@@ -154,3 +154,55 @@ async def test_progress_notes_count_only_the_current_request(mock_server, tmp_pa
     await agent.ainvoke({"messages": [HumanMessage("first")]}, thread)
     out = await agent.ainvoke({"messages": [HumanMessage("second")]}, thread)
     assert not any(REPEAT in m.content for m in out["messages"] if isinstance(m, ToolMessage))
+
+
+TESTED = ("/sol.py passed your last test run; a copy of that version is /.vigil/tested/sol.py. Change it only for an "
+          "explicit requirement of the request.")
+
+
+async def test_a_clean_run_keeps_a_copy_of_the_files_written_before_it_and_a_later_edit_is_told_once(mock_server, tmp_path):
+    script = [call("write_file", file_path="/sol.py", content="print(1)\n"), call("run", command="python3 sol.py"),
+              call("edit_file", file_path="/sol.py", old_string="1", new_string="2"),
+              call("write_file", file_path="/sol.py", content="print(3)\n"),
+              call("read_file", file_path="/.vigil/tested/sol.py")]
+    results, _ = await go(mock_server, tmp_path, script)
+    copy = tmp_path / "state" / "artifacts" / "s1" / "tested" / "sol.py"
+    assert copy.read_text() == "print(1)\n"
+    assert results[1].content == "1\n[exit code 0]"                   # the copy itself is silent
+    assert results[2].content == "Successfully replaced 1 instance(s) of the string in '/sol.py'\n\n" + TESTED
+    assert TESTED not in results[3].content
+    assert "print(1)" in results[4].content
+    assert not (tmp_path / "ws" / ".vigil").exists()
+
+
+async def test_a_run_that_failed_or_printed_a_failure_keeps_no_copy(mock_server, tmp_path):
+    script = [call("write_file", file_path="/sol.py", content="print(1)\n"),
+              call("run", command="python3 -c 'raise ValueError(1)'"),
+              call("run", command="echo '1 test FAILED'"),
+              call("edit_file", file_path="/sol.py", old_string="1", new_string="2")]
+    results, _ = await go(mock_server, tmp_path, script)
+    assert not (tmp_path / "state" / "artifacts" / "s1" / "tested").exists()
+    assert "passed your last test run" not in results[3].content
+
+
+async def test_only_files_written_since_the_last_clean_run_are_copied(mock_server, tmp_path):
+    script = [call("write_file", file_path="/a.py", content="a = 1\n"), call("run", command="true"),
+              call("write_file", file_path="/b.py", content="b = 1\n"), call("run", command="echo v2 > a.py"),
+              call("run", command="true")]
+    await go(mock_server, tmp_path, script)
+    tested = tmp_path / "state" / "artifacts" / "s1" / "tested"
+    assert (tested / "a.py").read_text() == "a = 1\n" and (tested / "b.py").read_text() == "b = 1\n"
+
+
+async def test_a_file_replaced_by_a_link_out_of_the_workspace_is_not_copied(mock_server, tmp_path):
+    secret = tmp_path / "secret.txt"
+    secret.write_text("key")
+    script = [call("write_file", file_path="/a.py", content="a = 1\n"), call("run", command=f"ln -sf {secret} a.py")]
+    await go(mock_server, tmp_path, script)
+    assert not (tmp_path / "state" / "artifacts" / "s1" / "tested" / "a.py").exists()
+
+
+async def test_files_outside_the_workspace_are_not_copied(mock_server, tmp_path):
+    script = [call("write_file", file_path="/tmp/x.py", content="x = 1\n"), call("run", command="true")]
+    await go(mock_server, tmp_path, script)
+    assert not (tmp_path / "state" / "artifacts" / "s1" / "tested").exists()

@@ -80,6 +80,7 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
     if cfg.ask_writes:
         gated["write_file"] = gated["edit_file"] = {"allowed_decisions": ["approve", "reject"]}
 
+    environment = any(section.startswith(ENVIRONMENT) for section in frame.sections)
     middleware = [
         PatchToolCallsMiddleware(),      # a call left without a result (cancel, unanswered approval) gets one
         StepBudget(cfg.run_limit),       # outside the repair, so that it sees the reply after the repair
@@ -94,8 +95,7 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
         ToolErrorMiddleware(_tool_error),
         RealPaths(workspace),
         # after RealPaths: it sees paths as the file tools do
-        *([Annotations(cfg, scratch(cfg), environment=any(s.startswith(ENVIRONMENT) for s in frame.sections))]
-          if cfg.hints == "on" else []),
+        *([Annotations(cfg, scratch(cfg), artifacts, environment=environment)] if cfg.hints == "on" else []),
         # A connection that fails is tried again; a server that took the request and stayed silent is not: it is most
         # likely still working on it, and a second copy would only wait behind the first.
         ModelRetryMiddleware(max_retries=2, on_failure="error",

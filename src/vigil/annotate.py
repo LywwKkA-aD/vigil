@@ -16,9 +16,10 @@ from vigil.checks import _run_messages
 from vigil.config import Config
 from vigil.hints import hints
 from vigil.nearmiss import closest
-from vigil.outcome import failed
+from vigil.outcome import clean, failed
 from vigil.progress import progress_note
 from vigil.syntax import syntax_note
+from vigil.tested import copy_tested, tested_note
 
 WRITERS = ("write_file", "edit_file")
 COMMANDS = ("run", "run_host")
@@ -39,10 +40,24 @@ def _digest(value) -> str:
 def _mark(call: dict, result: ToolMessage) -> dict:
     """What later results need to know about this one: which call it answered, a digest of what it said, and for a
     command whether it failed."""
-    mark = {"call": _digest([call.get("name"), call.get("args")]), "same": _digest(result.content)}
-    if call.get("name") in COMMANDS:
-        mark["failed"] = failed(result.content)
+    name, args = call.get("name"), call.get("args") or {}
+    mark = {"call": _digest([name, args]), "same": _digest(result.content)}
+    if name in COMMANDS:
+        mark["failed"], mark["clean"] = failed(result.content), clean(result.content)
+    if name in WRITERS and result.status != "error" and isinstance(args.get("file_path"), str):
+        mark["wrote"] = virtual(args["file_path"])
     return mark
+
+
+def _since_clean(earlier: list[dict]) -> list[str]:
+    """Files written or edited after the last clean command, each once."""
+    paths: dict[str, None] = {}
+    for mark in earlier:
+        if mark.get("clean"):
+            paths.clear()
+        elif "wrote" in mark:
+            paths[mark["wrote"]] = None
+    return list(paths)
 
 
 def _earlier(state) -> list[dict]:
@@ -53,10 +68,11 @@ def _earlier(state) -> list[dict]:
 
 
 class Annotations(AgentMiddleware):
-    def __init__(self, cfg: Config, scratch: Path, *, environment: bool = False) -> None:
-        """`scratch`: the folder commands see as /tmp. `environment`: the system prompt has the Environment section."""
+    def __init__(self, cfg: Config, scratch: Path, artifacts: Path, *, environment: bool = False) -> None:
+        """`scratch`: the folder commands see as /tmp; `artifacts`: the session's folder, /.vigil/ to the model.
+        `environment`: the system prompt has the Environment section."""
         super().__init__()
-        self.cfg, self.scratch, self.environment = cfg, Path(scratch), environment
+        self.cfg, self.scratch, self.artifacts, self.environment = cfg, Path(scratch), Path(artifacts), environment
         self.workspace = Path(cfg.workspace)
 
     def locate(self, path: str) -> tuple[Path, str] | None:
@@ -101,6 +117,14 @@ class Annotations(AgentMiddleware):
                                                          environment=self.environment)]
         if found := progress_note(earlier, mark):
             notes.append(found)
+        if mark.get("clean") and (pending := _since_clean(earlier)):
+            mark["tested"] = copy_tested(pending, self.workspace, self.artifacts)
+        path = mark.get("wrote")
+        if (path and any(path in m.get("tested", ()) for m in earlier)
+                and not any(m.get("tested_note") == path for m in earlier)
+                and (found := tested_note(path, self.artifacts))):
+            mark["tested_note"] = path
+            notes.append(("tested", found))
         return notes
 
     async def awrap_tool_call(self, request, handler):
