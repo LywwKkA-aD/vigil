@@ -21,7 +21,7 @@ def _format(result: ShellResult) -> str:
 _scratch_dirs: dict[str, Path] = {}
 
 
-def _scratch(cfg: Config) -> Path:
+def scratch(cfg: Config) -> Path:
     """The directory this program shows to sandboxed commands as /tmp: one per running program, private, removed
     when the program ends. Leftovers of programs that are gone are removed here."""
     root = Path(cfg.state_dir) / "scratch"
@@ -47,7 +47,7 @@ def make_run(cfg: Config) -> BaseTool:
     async def run(command: str) -> str:
         return _format(await run_sandboxed(cfg.workspace, command, timeout=cfg.run_timeout, max_output_bytes=OUTPUT_BYTES,
                                            memory_mb=cfg.sandbox_memory_mb, processes=cfg.sandbox_processes,
-                                           scratch=_scratch(cfg)))
+                                           scratch=scratch(cfg)))
 
     return run
 

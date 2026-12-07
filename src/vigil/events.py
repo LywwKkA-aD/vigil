@@ -78,7 +78,10 @@ async def stream_events(agent, input: Any, config: dict, *, base_url: str = "") 
                                     stopped = True
                                     yield {"type": "notice", "text": _text(msg.content)}
                                 continue
-                            if _text(msg.content) and not text_streamed:
+                            if msg.additional_kwargs.get("vigil_notice"):      # the run ended without an answer
+                                stopped = True
+                                yield {"type": "notice", "text": _text(msg.content)}
+                            elif _text(msg.content) and not text_streamed:
                                 yield {"type": "text_delta", "text": _text(msg.content)}
                             if node == "model":
                                 used = msg.usage_metadata or {}

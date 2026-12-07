@@ -85,7 +85,9 @@ async def test_file_writes_ask_when_ask_writes_is_on(mock_server, tmp_path):
 async def test_run_stops_at_the_model_call_limit(mock_server, tmp_path):
     script = [call("run", command=f"echo {i}") for i in range(6)]
     _, _, out, srv = await start(mock_server, tmp_path, script, run_limit=3)
-    assert len(srv.requests) == 3 and "limit" in out["messages"][-1].content.lower()
+    last = out["messages"][-1]                     # the last step is asked twice for an answer, then the run ends
+    assert len(srv.requests) == 4 and not last.tool_calls and "step limit" in last.content
+    assert not srv.requests[3].get("tools")
 
 
 async def test_env_file_cannot_be_read_by_file_tools_or_by_commands(mock_server, tmp_path):

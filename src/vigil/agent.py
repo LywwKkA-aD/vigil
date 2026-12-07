@@ -10,10 +10,11 @@ from langchain.agents import create_agent
 from langchain.agents.middleware import (AgentMiddleware, HumanInTheLoopMiddleware, ModelCallLimitMiddleware,
                                          ModelRetryMiddleware, ToolErrorMiddleware)
 
+from vigil.budget import StepBudget
 from vigil.checks import RanCodeCheck, RequirementCheck
 from vigil.compact import Compaction
 from vigil.config import Config
-from vigil.hosttool import make_run, make_run_host
+from vigil.hosttool import make_run, make_run_host, scratch
 from vigil.model import LocalChat, make_model
 from vigil.prompts import system_prompt
 from vigil.repair import ToolCallRepair
@@ -63,7 +64,9 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
         private.mkdir(parents=True, exist_ok=True)
         os.chmod(private, 0o700)
     files = CompositeBackend(default=FilesystemBackend(root_dir=workspace, virtual_mode=True),
-                             routes={"/.vigil/": FilesystemBackend(root_dir=artifacts, virtual_mode=True)},
+                             routes={"/.vigil/": FilesystemBackend(root_dir=artifacts, virtual_mode=True),
+                                     # the same directory that sandboxed commands see as /tmp
+                                     "/tmp/": FilesystemBackend(root_dir=scratch(cfg), virtual_mode=True)},
                              artifacts_root="/.vigil")
 
     gated: dict = {"run_host": {"allowed_decisions": ["approve", "reject"], "when": needs_approval}}
@@ -72,6 +75,7 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
 
     middleware = [
         PatchToolCallsMiddleware(),      # a call left without a result (cancel, unanswered approval) gets one
+        StepBudget(cfg.run_limit),       # outside the repair, so that it sees the reply after the repair
         ToolCallRepair(),
         FilesystemMiddleware(
             backend=files, tools=FILE_TOOLS,
