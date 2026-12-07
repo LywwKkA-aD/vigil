@@ -223,3 +223,39 @@ async def test_a_reply_that_is_not_a_stream_is_reported_as_the_model_servers_fau
     [events] = await ask(config(tmp_path, srv.url), "hello")
     [error] = said(events, "error")
     assert "model server" in error, error
+
+
+# ---- a request that does not fit into the context
+
+OVERFLOW = ("request exceeds the context window: prompt (153031 tokens) leaves no room to answer in the context "
+            "(131072); requests are never truncated")
+
+
+async def test_a_context_overflow_in_the_words_of_vllm_says_what_to_do(bad_server, tmp_path):
+    earlier = "Earlier findings about the firewall rules and their owners. " * 120
+    srv = await bad_server([{"content": earlier},
+                            {"status": 400, "error": "This model's maximum context length is 131072 tokens. However, you "
+                                                     "requested 140000 tokens (124000 in the messages, 16000 in the completion). "
+                                                     "Please reduce the length of the messages or completion."}])
+    _, events = await ask(config(tmp_path, srv.url, context_tokens=4000, max_tokens=400), "summarise the rules", "hello")
+    [error] = said(events, "error")
+    assert "/compact" in error, error
+
+
+async def test_a_context_overflow_in_the_words_of_sglang_says_what_to_do(bad_server, tmp_path):
+    earlier = "Earlier findings about the firewall rules and their owners. " * 120
+    srv = await bad_server([{"content": earlier},
+                            {"status": 400, "error": "The input (140000 tokens) is longer than the model's context length "
+                                                     "(131072 tokens)."}])
+    _, events = await ask(config(tmp_path, srv.url, context_tokens=4000, max_tokens=400), "summarise the rules", "hello")
+    [error] = said(events, "error")
+    assert "/compact" in error, error
+
+
+async def test_a_message_too_large_for_the_context_is_not_answered_with_advice_that_cannot_help(mock_server, tmp_path):
+    srv = await mock_server([{"status": 400, "error": OVERFLOW}])
+    async with Session.open(config(tmp_path, srv.url)) as s:
+        events = [e async for e in s.send("log:\n" + "2026-12-07 10.0.0.1 GET /x 200\n" * 5000)]
+        text = next(e for e in events if e["type"] == "error")["text"]
+        assert await s.compact() is None                    # there is nothing older to replace
+    assert "/compact" not in text and "/undo" in text, text

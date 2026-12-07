@@ -201,7 +201,7 @@ class Session:
                         queue.put_nowait(event)
                     return
                 async for event in stream_events(self.agent, input, self._config, base_url=self.cfg.base_url,
-                                                 timeout=self.cfg.request_timeout):
+                                                 timeout=self.cfg.request_timeout, context_tokens=self.cfg.context_tokens):
                     queue.put_nowait(event)
             except asyncio.CancelledError:
                 queue.put_nowait({"type": "done", "reason": "cancelled"})

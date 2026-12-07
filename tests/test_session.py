@@ -430,7 +430,8 @@ async def test_a_request_that_no_longer_fits_the_context_says_what_to_do(mock_se
     async with Session.open(config(tmp_path, srv.url)) as s:
         events = await collect(s.send("hi"))
     text = next(e for e in events if e["type"] == "error")["text"]
-    assert "/compact" in text and "/retry" in text and "153031" in text
+    # the request is the whole conversation, so /compact has nothing to replace and would not help
+    assert "/undo" in text and "/compact" not in text and "153031" in text
 
 
 async def test_a_server_that_takes_the_request_and_stays_silent_is_not_asked_again(mock_server, tmp_path):

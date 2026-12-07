@@ -19,7 +19,7 @@ from typing import Any, AsyncIterator
 import openai
 
 from vigil.answer import final_answer
-from vigil.compact import SENT
+from vigil.compact import KEEP, SENT, split
 from vigil.model import silent
 from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 
@@ -53,7 +53,16 @@ def _unreadable_stream(exc: BaseException) -> bool:
                for frame, _ in traceback.walk_tb(exc.__traceback__))
 
 
-def error_text(exc: BaseException, base_url: str, timeout: float = 1800) -> str:
+def overflow(exc: BaseException) -> bool:
+    """The server refused the request because it does not fit into the context (llama.cpp, vLLM, SGLang wordings)."""
+    if not isinstance(exc, openai.APIStatusError) or exc.status_code not in (400, 413):
+        return False
+    message = str(exc.message).lower()
+    return "context" in message and any(word in message for word in ("exceed", "context length", "longer than", "too long"))
+
+
+def error_text(exc: BaseException, base_url: str, timeout: float = 1800, compactable: bool | None = None) -> str:
+    """`compactable`: whether /compact could replace an older part of the conversation (None: not known)."""
     chain = _chain(exc)
     if any(_unreadable_stream(cause) for cause in chain):
         return (f"the model server sent a piece of its reply that could not be read ({exc}). "
@@ -73,14 +82,29 @@ def error_text(exc: BaseException, base_url: str, timeout: float = 1800) -> str:
     if any(isinstance(cause, (openai.APIConnectionError, ConnectionError)) for cause in chain):
         return UNREACHABLE.format(url=base_url)
     if isinstance(exc, openai.APIStatusError):
-        if exc.status_code == 400 and "context" in str(exc.message).lower() and "exceed" in str(exc.message).lower():
+        if overflow(exc) and compactable is False:
+            return (f"the request does not fit into the model's context, and there is no older part to replace by a summary "
+                    f"({exc.message}). Type /undo, then send the last request in smaller parts or as a file in the workspace; "
+                    "if it was short, check the server's context size.")
+        if overflow(exc):
             return (f"the conversation no longer fits into the model's context ({exc.message}). "
                     "Type /compact to replace its older part by a summary, then /retry.")
         return f"model server answered with an error (HTTP {exc.status_code}): {exc.message}"
     return f"{type(exc).__name__}: {exc}"
 
 
-async def stream_events(agent, input: Any, config: dict, *, base_url: str = "", timeout: float = 1800) -> AsyncIterator[dict]:
+async def _compactable(agent, config: dict, context_tokens: int | None) -> bool | None:
+    """Whether /compact would find an older part to replace, judged as it judges (None: it could not be told)."""
+    try:
+        messages = (await agent.aget_state(config)).values.get("messages", [])
+        return split(messages, int((context_tokens or 0) * KEEP)) is not None
+    except Exception:              # noqa: BLE001 - only the wording of an error message depends on it
+        return None
+
+
+async def stream_events(agent, input: Any, config: dict, *, base_url: str = "", timeout: float = 1800,
+                        context_tokens: int | None = None) -> AsyncIterator[dict]:
+    """`context_tokens`: the configured context, to tell whether /compact can help when a request does not fit."""
     reason = "answer"
     call_started = time.monotonic()        # when the current model call was sent
     first_token: float | None = None       # when its first piece arrived
@@ -159,7 +183,8 @@ async def stream_events(agent, input: Any, config: dict, *, base_url: str = "", 
                 yield {"type": "notice", "text": NO_ANSWER}
     except Exception as exc:       # noqa: BLE001 - every failure of a run becomes one plain event
         reason = "error"
-        yield {"type": "error", "text": error_text(exc, base_url, timeout)}
+        compactable = await _compactable(agent, config, context_tokens) if overflow(exc) else None
+        yield {"type": "error", "text": error_text(exc, base_url, timeout, compactable)}
     yield {"type": "done", "reason": "stopped" if stopped and reason == "answer" else reason}
 
 
