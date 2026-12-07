@@ -431,3 +431,24 @@ async def test_doctor_does_not_say_the_sandbox_reached_the_network_when_bwrap_ca
     _, out, _ = await vigil(tmp_path, "doctor", env=_env(tmp_path, PATH=f"{fake}:{os.environ['PATH']}"))
     line = next(line for line in out.splitlines() if "sandbox has no network" in line)
     assert "reached the network" not in line and "does not start" in line and "uid map" in line, line
+
+
+async def test_a_sandbox_that_cannot_start_is_reported_when_the_program_starts(mock_server, tmp_path, launch):
+    fake = _fake(tmp_path / "bin", "bwrap", 'echo "bwrap: setting up uid map: Permission denied" >&2\nexit 1\n')
+    srv = await mock_server([])
+    term = launch(srv.url, env=_env(tmp_path, PATH=f"{fake}:{os.environ['PATH']}"))
+    screen = await term.wait_for("0K/131K", timeout=60)
+    said = [line for line in screen.splitlines() if "pytest-of" not in line and "…" not in line]
+    assert any("sandbox" in line.lower() or "bwrap" in line for line in said), screen
+    term.send("/quit\r")
+    assert await term.wait_exit(timeout=60) == 0
+
+
+async def test_a_command_the_sandbox_could_not_start_is_not_reported_as_the_commands_failure(mock_server, tmp_path, monkeypatch):
+    fake = _fake(tmp_path / "bin", "bwrap", 'echo "bwrap: setting up uid map: Permission denied" >&2\nexit 1\n')
+    monkeypatch.setenv("PATH", f"{fake}:{os.environ['PATH']}")
+    srv = await mock_server([call("run", command="python3 check.py"), {"content": "ok"}])
+    async with Session.open(config(tmp_path, srv.url, check_ran_code=False)) as s:
+        [e async for e in s.send("check it")]
+    said = srv.requests[1]["messages"][-1]["content"]
+    assert said.startswith("The sandbox could not start") and "uid map" in said, said

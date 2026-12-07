@@ -7,6 +7,7 @@ import functools
 import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 from vigil.shell import ShellResult, run_command
@@ -22,6 +23,25 @@ SHELL = shutil.which("bash") or "/bin/sh"
 
 def sandbox_available() -> bool:
     return shutil.which("bwrap") is not None
+
+
+def failed_start(result: ShellResult) -> str | None:
+    """bwrap's own complaint when the sandbox did not start (the command never ran), else None."""
+    first = result.output.lstrip().partition("\n")[0]
+    return first.strip()[:200] if result.exit_code != 0 and first.startswith("bwrap: ") else None
+
+
+async def sandbox_problem() -> str | None:
+    """Why sandboxed commands cannot run on this machine, in one line for the engineer; None when the sandbox starts.
+    bwrap can be installed and still fail, for example when AppArmor forbids user namespaces."""
+    if not sandbox_available():
+        return "bwrap is not installed, so the run tool cannot work; install the bubblewrap package"
+    with tempfile.TemporaryDirectory(prefix="vigil-check-") as box:
+        result = await run_sandboxed(Path(box), "echo started", timeout=5, max_output_bytes=4000)
+    if result.exit_code == 0 and "started" in result.output:
+        return None
+    why = failed_start(result) or ("it did not answer within 5 s" if result.timed_out else f"exit code {result.exit_code}")
+    return f"the sandbox does not start here, so the run tool cannot work: {why}; `vigil doctor` shows more"
 
 
 _SCOPE = ["systemd-run", "--user", "--scope", "--quiet", "--collect"]

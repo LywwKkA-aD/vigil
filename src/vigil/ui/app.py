@@ -23,7 +23,7 @@ from rich.text import Text
 
 from vigil.config import EFFORTS, THEMES, Config
 from vigil.remote import ACTIONS, RemoteError, Tunnel, models
-from vigil.sandbox import home_inside, sandbox_available
+from vigil.sandbox import home_inside, sandbox_problem
 from vigil.session import Session
 from vigil.ui import approval, trusting
 from vigil.ui.commands import HELP, NOT_YET, parse
@@ -303,8 +303,8 @@ class App:
         if home_inside(ws):
             self._say("the workspace holds your home folder: the model can change files anywhere in it except your "
                       "dot-files; start vigil in a project folder instead", "warn")
-        if not sandbox_available():
-            self._say("bwrap is not installed, so the run tool cannot work; install the bubblewrap package", "err")
+        if problem := await sandbox_problem():
+            self._say(problem, "err")
         try:
             if self.tunnel.wanted:
                 self._say(f"connecting to {self.cfg.remote}…")
