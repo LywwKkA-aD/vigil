@@ -65,6 +65,10 @@ def main(argv: list[str] | None = None, stdin: str | None = None) -> int:
         args = parser.parse_args(argv)
     except SystemExit as exit_:
         return int(exit_.code or 0)
+    if args.command and (args.continue_last or args.resume is not None):
+        print(f"vigil: -c and --resume work only in the terminal interface; `vigil {args.command}` does not continue "
+              "a session", file=sys.stderr)
+        return 2
     try:
         cfg = _config(args)
     except (ValueError, OSError) as problem:

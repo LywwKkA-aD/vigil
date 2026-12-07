@@ -319,3 +319,11 @@ async def test_ctrl_c_during_run_is_one_line_and_exit_code_130(mock_server, tmp_
             process.kill()
             await process.wait()
     assert process.returncode == 130 and "Traceback" not in err.decode() and err.decode().strip() == "vigil: stopped"
+
+
+@pytest.mark.parametrize("option", [["-c"], ["--resume", "20261207-101010-abcd"]])
+async def test_continue_before_run_continues_the_last_session_or_is_refused(mock_server, tmp_path, task, option):
+    srv = await mock_server([{"content": "one"}, {"content": "two"}])
+    await vigil(tmp_path, "run", "--task", str(task), url=srv.url)
+    code, _, err = await vigil(tmp_path, *option, "run", "--task", str(task), url=srv.url)
+    assert code == 2 and len(srv.requests) == 1 and "terminal interface" in err      # not a new session in silence
