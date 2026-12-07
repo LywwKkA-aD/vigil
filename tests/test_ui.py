@@ -230,3 +230,16 @@ def test_the_final_answer_is_not_printed_twice_but_shown_when_a_check_changed_it
 def test_a_thinking_trim_is_one_line_and_the_status_shows_the_smaller_context():
     out, renderer = render([{"type": "thinking_trim", "before": 98_500, "after": 60_200, "replies": 12}])
     assert "thinking of 12 earlier steps dropped: 98K → 60K tokens" in out and renderer.status.context_used == 60_200
+
+
+def test_a_format_cut_is_shown_with_the_text_that_was_removed_from_the_answer():
+    shown = [{"type": "text_delta", "text": '{"a": 1}\nVerified twice.\n'}, {"type": "usage", "prompt_tokens": 10, "completion_tokens": 5}]
+    out, _ = render([*shown, {"type": "check", "kind": "format", "demand": "json",
+                              "removed": ["Verified twice.\nline 2\nline 3\nline 4\x1b[31m"]},
+                     {"type": "answer", "text": '{"a": 1}'}, {"type": "done", "reason": "answer"}])
+    assert "check: the request asks for only one JSON object; the text around it was removed from the answer" in out
+    assert "· Verified twice." in out and "line 3" in out and "line 4" not in out and "…" in out
+    assert "final answer" in out
+    out, _ = render([{"type": "check", "kind": "format", "demand": "block", "removed": ["Run it."]}])
+    assert "only one code block" in out
+

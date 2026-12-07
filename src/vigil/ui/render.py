@@ -334,6 +334,16 @@ class Renderer:
         unmet = event.get("unmet")
         if event.get("kind") == "ran_code":
             self._print(Text("◇ check: code was not run after it was written or changed — sent back to the model", style=self.look.dim))
+        elif event.get("kind") == "format":
+            what = "one JSON object" if event.get("demand") == "json" else "one code block"
+            self._print(Text(f"◇ check: the request asks for only {what}; the text around it was removed from the answer",
+                             style=self.look.dim))
+            for part in event.get("removed") or []:
+                lines = sanitize(str(part)).splitlines()
+                for line in lines[:3]:
+                    self._print(Text("  · " + line, style=self.look.dim))
+                if len(lines) > 3:
+                    self._print(Text("  · …", style=self.look.dim))
         elif unmet is None:
             self._print(Text("◇ check: the checker gave no readable verdict", style=self.look.dim))
         elif not unmet:
