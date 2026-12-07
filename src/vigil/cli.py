@@ -119,6 +119,10 @@ def main(argv: list[str] | None = None, stdin: str | None = None) -> int:
 
 def _confirmed(question: str) -> bool:
     """A yes typed after the question was shown: keys typed ahead of it are dropped first."""
+    if sys.stdin is None:                                    # started with <&-: nobody can answer
+        print("vigil: nobody can answer the question: standard input is closed; give --yes to install without it",
+              file=sys.stderr)
+        return False
     if sys.stdin.isatty():
         import termios
         termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)
