@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from vigil.config import tool_dir_problem
 from vigil.shell import ShellResult, run_command
 
 _SKIP_DIRS = {".git", "node_modules", ".venv", "__pycache__", ".tox", "target"}
@@ -23,9 +24,11 @@ HOMEBREW = Path("/home/linuxbrew/.linuxbrew")         # Homebrew on Linux: under
 def tool_dirs(setting: str) -> tuple[Path, ...]:
     """The directories of extra programs to show read-only inside the sandbox (Config.tool_dirs): `auto` is the
     Homebrew prefix when there is one, `off` or nothing is none, anything else names the directories, separated
-    by `:`. A directory that does not exist is left out."""
+    by `:`. A directory that does not exist or cannot be entered is left out (os.path.isdir: Path.is_dir raises
+    PermissionError, for example on the Homebrew prefix of another user)."""
     names = [str(HOMEBREW)] if setting == "auto" else [] if setting in ("", "off") else setting.split(":")
-    return tuple(Path(name) for name in names if name and Path(name).is_dir())
+    return tuple(Path(name) for name in names if name and os.path.isdir(name) and os.access(name, os.R_OK | os.X_OK)
+                 and tool_dir_problem(name) is None)
 
 
 # Models write bash (arrays, here-strings, [[ ]], process substitution); a plain sh would fail on those.
@@ -104,9 +107,10 @@ def _home_guard(workspace: Path) -> list[str]:
     return args
 
 
-def kept_read_only(workspace: Path, state_dir: Path | None = None) -> list[Path]:
+def kept_read_only(workspace: Path, state_dir: Path | None = None, tools: tuple[Path, ...] = ()) -> list[Path]:
     """What no command or file tool may change although it lies in the workspace: vigil's own instructions, skills and
-    trust records (its config folder and state folder), and, when the workspace holds the home folder, what the home's
+    trust records (its config folder and state folder), the tool directories (programs the engineer also runs outside
+    the sandbox), and, when the workspace holds the home folder, what the home's
     dot-files and dot-folders lead to when they are links (dot-files kept in ~/dotfiles, as stow does)."""
     workspace = Path(workspace).resolve()
     config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "vigil"
@@ -119,6 +123,7 @@ def kept_read_only(workspace: Path, state_dir: Path | None = None) -> list[Path]
                 real.mkdir(mode=0o700, parents=True, exist_ok=True)
             except OSError:
                 pass
+    candidates += tools                # after the loop: vigil never creates a tool folder
     home = home_inside(workspace)
     if home is not None:
         try:
@@ -155,9 +160,9 @@ def _held_in_place(workspace: Path, kept: list[Path]) -> list[Path]:
     return held
 
 
-def _protections(workspace: Path, state_dir: Path | None = None) -> list[str]:
+def _protections(workspace: Path, state_dir: Path | None = None, tools: tuple[Path, ...] = ()) -> list[str]:
     args: list[str] = _home_guard(workspace)
-    kept = kept_read_only(workspace, state_dir)
+    kept = kept_read_only(workspace, state_dir, tools)
     for folder in _held_in_place(workspace, kept):                # before the read-only binds inside them
         args += ["--bind", str(folder), str(folder)]
     for path in kept:                                             # before the .env hiding below, which must stay on top
@@ -206,7 +211,7 @@ def sandbox_argv(workspace: Path, command: str, *, memory_mb: int = 0, processes
     command; without it every command gets an empty /tmp. `tools`: directories of extra programs (see tool_dirs),
     shown read-only where they are, their bin and sbin put LAST on the PATH so that the system's programs win."""
     ws = str(workspace)
-    path = PATH + "".join(f":{folder / sub}" for folder in tools for sub in ("bin", "sbin") if (folder / sub).is_dir())
+    path = PATH + "".join(f":{folder / sub}" for folder in tools for sub in ("bin", "sbin") if os.path.isdir(folder / sub))
     argv: list[str] = []
     if (memory_mb or processes) and limits_available():
         argv += _scope()
@@ -222,7 +227,7 @@ def sandbox_argv(workspace: Path, command: str, *, memory_mb: int = 0, processes
         "--tmpfs", "/run", "--tmpfs", "/home", "--tmpfs", "/root",
         *[arg for folder in tools for arg in ("--ro-bind", str(folder), str(folder))],      # also after the tmpfs mounts
         "--bind", ws, ws, "--chdir", ws,              # after the tmpfs mounts: a workspace under /home or /tmp stays visible
-        *_protections(workspace, state_dir),
+        *_protections(workspace, state_dir, tools),
         "--clearenv", "--setenv", "PATH", path, "--setenv", "HOME", ws, "--setenv", "LANG", "C.UTF-8",
         "--", SHELL, "-c", _WRAPPER, SHELL, command]
 
