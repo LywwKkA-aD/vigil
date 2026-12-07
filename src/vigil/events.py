@@ -9,6 +9,8 @@ import time
 from typing import Any, AsyncIterator
 
 import openai
+
+from vigil.model import silent
 from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 
 UNREACHABLE = "model server is not reachable at {url}; check that it is running"
@@ -22,10 +24,13 @@ def _text(content: Any) -> str:
     return str(content)
 
 
-def error_text(exc: BaseException, base_url: str) -> str:
+def error_text(exc: BaseException, base_url: str, timeout: float = 1800) -> str:
     seen: set[int] = set()
     cause: BaseException | None = exc
     while cause is not None and id(cause) not in seen:          # the framework may wrap the connection error
+        if silent(cause):
+            return (f"the model server took the request and then sent nothing for {timeout:g} s, so the request was given up. "
+                    "Check the server (/model status); /retry asks again.")
         if isinstance(cause, (openai.APIConnectionError, ConnectionError)):
             return UNREACHABLE.format(url=base_url)
         seen.add(id(cause))
@@ -38,7 +43,7 @@ def error_text(exc: BaseException, base_url: str) -> str:
     return f"{type(exc).__name__}: {exc}"
 
 
-async def stream_events(agent, input: Any, config: dict, *, base_url: str = "") -> AsyncIterator[dict]:
+async def stream_events(agent, input: Any, config: dict, *, base_url: str = "", timeout: float = 1800) -> AsyncIterator[dict]:
     reason = "answer"
     call_started = time.monotonic()        # when the current model call was sent
     first_token: float | None = None       # when its first piece arrived
@@ -105,7 +110,7 @@ async def stream_events(agent, input: Any, config: dict, *, base_url: str = "") 
                             call_started, first_token, text_streamed = time.monotonic(), None, False
     except Exception as exc:       # noqa: BLE001 - every failure of a run becomes one plain event
         reason = "error"
-        yield {"type": "error", "text": error_text(exc, base_url)}
+        yield {"type": "error", "text": error_text(exc, base_url, timeout)}
     yield {"type": "done", "reason": "stopped" if stopped and reason == "answer" else reason}
 
 

@@ -175,3 +175,18 @@ async def test_slash_model_shows_what_the_users_models_command_says(mock_server,
     await term.wait_for("usage: /model start|stop|status")
     term.send("\x04")
     assert await term.wait_exit() == 0
+
+
+async def test_ctrl_c_clears_the_input_and_a_second_one_on_an_empty_line_leaves(mock_server, launch):
+    srv = await mock_server([])
+    term = launch(srv.url)
+    await term.wait_for("0K/131K")
+    term.send("half a thought")
+    await term.wait_for("half a thought")
+    term.send("\x03")
+    await asyncio.sleep(0.5)
+    assert "half a thought" not in term.text() and "Ctrl-C again" not in term.text()
+    term.send("\x03")
+    await term.wait_for("Ctrl-C again to leave")
+    term.send("\x03")
+    assert await term.wait_exit() == 0

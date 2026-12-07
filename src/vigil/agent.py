@@ -15,7 +15,7 @@ from vigil.checks import RanCodeCheck, RequirementCheck
 from vigil.compact import Compaction
 from vigil.config import Config
 from vigil.hosttool import make_run, make_run_host, scratch
-from vigil.model import LocalChat, make_model
+from vigil.model import LocalChat, make_model, silent
 from vigil.prompts import system_prompt
 from vigil.repair import ToolCallRepair
 
@@ -86,7 +86,10 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
         Compaction(cfg, model),
         ToolErrorMiddleware(_tool_error),
         RealPaths(workspace),
-        ModelRetryMiddleware(max_retries=2, retry_on=(openai.APIConnectionError,), on_failure="error"),
+        # A connection that fails is tried again; a server that took the request and stayed silent is not: it is most
+        # likely still working on it, and a second copy would only wait behind the first.
+        ModelRetryMiddleware(max_retries=2, on_failure="error",
+                             retry_on=lambda exc: isinstance(exc, openai.APIConnectionError) and not silent(exc)),
         *([RanCodeCheck()] if cfg.check_ran_code else []),
         *([RequirementCheck(model)] if cfg.check_requirements else []),
         *extra_middleware,

@@ -29,6 +29,7 @@ class Config:
     context_tokens: int = 131072
     run_limit: int = 40                    # model calls per user request
     run_timeout: int = 120                 # seconds per command
+    request_timeout: int = 1800            # seconds the model server may stay silent before the request is given up
     sandbox_memory_mb: int = 8192          # memory limit per sandboxed command (0: none); needs a systemd user session
     sandbox_processes: int = 512           # process limit per sandboxed command (0: none)
     ask_writes: bool = False
@@ -58,6 +59,8 @@ class Config:
             raise ValueError(f"engine must be 'strata' or 'llamacpp', got {cfg.engine!r}")
         if not 0 < cfg.max_tokens < cfg.context_tokens:
             raise ValueError(f"max_tokens ({cfg.max_tokens}) must be smaller than context_tokens ({cfg.context_tokens})")
+        if cfg.request_timeout <= 0:
+            raise ValueError(f"request_timeout must be positive, got {cfg.request_timeout!r}")
         if not 0.3 <= cfg.compact_at <= 0.95:
             raise ValueError(f"compact_at must be between 0.3 and 0.95, got {cfg.compact_at!r}")
         if cfg.theme not in THEMES:

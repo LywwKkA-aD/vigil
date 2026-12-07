@@ -3,6 +3,7 @@
 State lives under `cfg.state_dir` (0700): `checkpoints.sqlite` for every session, `sessions/<id>.jsonl` per session.
 """
 import asyncio
+import fcntl
 import json
 import os
 import re
@@ -87,6 +88,14 @@ class Session:
         log_path = state / "sessions" / f"{session_id}.jsonl"
         known = log_path.exists()
         _private_file(log_path)
+        lock = os.open(log_path, os.O_RDONLY)             # one program per session: two would interleave their turns
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(lock)
+            if own:
+                await tunnel.stop()
+            raise ValueError(f"session {session_id} is already open in another vigil") from None
         db = state / "checkpoints.sqlite"
         _private_file(db)
         async with AsyncSqliteSaver.from_conn_string(str(db)) as saver:
@@ -106,6 +115,7 @@ class Session:
                     pass
                 for extra in state.glob("checkpoints.sqlite*"):
                     os.chmod(extra, 0o600)
+                os.close(lock)
                 if own:
                     await tunnel.stop()
 
@@ -175,7 +185,8 @@ class Session:
                     for event in ({"type": "error", "text": str(problem)}, {"type": "done", "reason": "error"}):
                         queue.put_nowait(event)
                     return
-                async for event in stream_events(self.agent, input, self._config, base_url=self.cfg.base_url):
+                async for event in stream_events(self.agent, input, self._config, base_url=self.cfg.base_url,
+                                                 timeout=self.cfg.request_timeout):
                     queue.put_nowait(event)
             except asyncio.CancelledError:
                 queue.put_nowait({"type": "done", "reason": "cancelled"})

@@ -68,6 +68,11 @@ def main(argv: list[str] | None = None, stdin: str | None = None) -> int:
     if args.command == "doctor":
         from vigil.doctor import main as doctor_main
         return doctor_main(cfg)
+    if args.resume is not None:
+        from vigil.session import Session
+        if args.resume not in {item["id"] for item in Session.listing(cfg)}:
+            print(f"vigil: no session {args.resume!r} in this workspace; start vigil and type /resume to list them", file=sys.stderr)
+            return 2
     from vigil.ui.app import main as terminal_main
     return terminal_main(cfg, session_id=args.resume, continue_last=args.continue_last)
 

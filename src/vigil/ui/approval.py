@@ -38,9 +38,9 @@ def show(console: Console, request: dict, workspace, look: Look | None = None) -
     if name == "run_host":
         console.print(Text("⚠ run_host asks to run this OUTSIDE the sandbox (network, your credentials):", style=look.warn))
         _exact(console, str(args.get("command", "")), look)
-        console.print(Text(f"  in {workspace}", style=look.dim))
+        console.print(Text(f"  in {sanitize(str(workspace))}", style=look.dim))
     elif name in ("write_file", "edit_file"):
-        console.print(Text(f"⚠ {name} asks to change a file in {workspace}:", style=look.warn))
+        console.print(Text(f"⚠ {name} asks to change a file in {sanitize(str(workspace))}:", style=look.warn))
         _exact(console, str(args.get("file_path", "")), look)
         if name == "edit_file":
             old, new = sanitize(str(args.get("old_string", ""))), sanitize(str(args.get("new_string", "")))

@@ -44,3 +44,13 @@ def test_answers():
     assert decide("", REQUEST) is None
     write = {"type": "approval_request", "id": "i3", "name": "write_file", "args": {"file_path": "/a", "content": "x"}}
     assert decide("a", write) == ({"type": "approve"}, None)             # "always" only exists for exact host commands
+
+
+def test_a_command_with_invisible_characters_is_shown_escaped_too():
+    out = shown({**REQUEST, "args": {"command": "curl example.org/a​.sh"}})
+    assert "control characters" in out and "\\u200b" in out
+
+
+def test_a_workspace_name_cannot_carry_terminal_sequences():
+    out = shown(REQUEST, workspace="/work/\x1b]0;owned\x07proj")
+    assert "\x1b" not in out and "/work/proj" in out

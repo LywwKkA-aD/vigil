@@ -429,3 +429,23 @@ async def test_a_request_that_no_longer_fits_the_context_says_what_to_do(mock_se
         events = await collect(s.send("hi"))
     text = next(e for e in events if e["type"] == "error")["text"]
     assert "/compact" in text and "/retry" in text and "153031" in text
+
+
+async def test_a_server_that_takes_the_request_and_stays_silent_is_not_asked_again(mock_server, tmp_path):
+    srv = await mock_server([{"content": "late", "delay": 4}, {"content": "second"}])
+    async with Session.open(config(tmp_path, srv.url, request_timeout=1)) as s:
+        events = await collect(s.send("hi"))
+    text = next(e for e in events if e["type"] == "error")["text"]
+    assert len(srv.requests) == 1                       # a retry would only queue more work behind the first request
+    assert "sent nothing for 1 s" in text and "/retry" in text
+
+
+async def test_a_session_cannot_be_opened_twice_at_once(mock_server, tmp_path):
+    srv = await mock_server([])
+    cfg = config(tmp_path, srv.url)
+    async with Session.open(cfg) as first:
+        with pytest.raises(ValueError, match="already open"):
+            async with Session.open(cfg, first.id):
+                pass
+    async with Session.open(cfg, first.id) as again:     # free again once the first one is closed
+        assert again.id == first.id

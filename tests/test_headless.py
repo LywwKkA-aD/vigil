@@ -121,3 +121,10 @@ async def test_cli_model_runs_the_users_models_command_and_passes_its_exit_code_
     capsys.readouterr()
     assert await cli("model", "status", "--workspace", str(tmp_path)) == 2
     assert "models_command is not set" in capsys.readouterr().err
+
+
+def test_resume_with_an_id_that_does_not_exist_says_so_and_starts_nothing(tmp_path, capsys):
+    (tmp_path / "ws").mkdir()
+    code = main(["--workspace", str(tmp_path / "ws"), "--set", f"state_dir={tmp_path / 'state'}", "--resume", "20260101-000000-abcd"])
+    assert code == 2 and "no session '20260101-000000-abcd'" in capsys.readouterr().err
+    assert not list((tmp_path / "state").glob("sessions/*"))

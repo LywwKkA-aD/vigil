@@ -29,6 +29,7 @@ In the terminal: Enter sends, Alt-Enter (or Ctrl-J) starts a new line, Esc or Ct
     base_url = "http://127.0.0.1:8091/v1"
     reasoning_effort = "high"        # off | high | xhigh
     run_timeout = 120                # seconds per command
+    request_timeout = 1800           # seconds the model server may stay silent before a request is given up
     check_requirements = false       # second check of the answer against the request's requirements
 
     theme = "ember"                  # ember | ember-light | terminal (also /theme in the program)

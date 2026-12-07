@@ -4,6 +4,7 @@ import logging
 import os
 import signal
 import sys
+import time
 import traceback
 from contextlib import AsyncExitStack, contextmanager
 from pathlib import Path
@@ -191,8 +192,11 @@ class App:
                     self._say("no earlier sessions in this workspace")
             elif arg not in {item["id"] for item in known}:
                 self._say(f"no session {sanitize(arg)!r} in this workspace; /resume lists them")
-            else:
-                await self._open(arg)
+            elif arg != self.session.id:
+                try:
+                    await self._open(arg)
+                except ValueError as problem:                # open in another vigil
+                    self._say(str(problem), "warn")
         else:
             self._say(f"unknown command /{name}; /help lists the commands")
         return False
@@ -230,6 +234,14 @@ class App:
         def _(event) -> None:
             event.current_buffer.insert_text("\n")
 
+        @keys.add("c-c")
+        def _(event) -> None:
+            """Ctrl-C empties the input line; on an empty line it is the first half of leaving."""
+            if event.current_buffer.text:
+                event.current_buffer.reset()
+            else:
+                event.app.exit(exception=KeyboardInterrupt())
+
         self._input = create_input()
         style = DynamicStyle(lambda: self.look.prompt)
         prompt = PromptSession(self._input_line, history=FileHistory(str(history)), multiline=True, key_bindings=keys,
@@ -257,13 +269,19 @@ class App:
             if waiting:
                 self._say("an approval was waiting when this session was closed:")
                 await self._turn(self.session.resume(await self._ask(waiting)))
+            interrupted = 0.0
             while True:
                 try:
                     line = (await prompt.prompt_async()).strip()
                 except KeyboardInterrupt:
+                    if time.monotonic() - interrupted < 3:
+                        return 0
+                    interrupted = time.monotonic()
+                    self._say("press Ctrl-C again to leave")
                     continue
                 except EOFError:
                     return 0
+                interrupted = 0.0
                 if not line:
                     continue
                 self.console.print(Text.assemble(("› ", self.look.mark), (line.replace("\n", "\n  "), self.look.strong)))

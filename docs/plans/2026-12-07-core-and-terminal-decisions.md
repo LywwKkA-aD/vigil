@@ -80,3 +80,13 @@ finding of the final review and what was done about it, and the minor findings t
 - Final: minor (deferred): the .env walk costs about 1 s per command at 120k files; directories named .env* and .env files inside node_modules/.venv/target are not hidden.
 - Final: minor (deferred): a read timeout (30 min) is retried twice like a connection error.
 - Final: minor (deferred): doctor accepts Python 3.11 although the project needs 3.13; --json output has default permissions; set-aside tool output is never cleaned up.
+
+## Deferred minors closed later (2026-12-07, branch live-model)
+
+- Hidden characters: zero-width, direction marks, line/paragraph separators, word joiner and BOM are removed from output and make an approval show its text escaped. Test: test_invisible_and_line_separator_characters_are_removed, test_a_command_with_invisible_characters_is_shown_escaped_too.
+- The workspace path in the approval is sanitised (the banner and status bar already were). Test: test_a_workspace_name_cannot_carry_terminal_sequences.
+- A second Ctrl-C on an empty input line leaves; the first one empties the line. Test: test_ctrl_c_clears_the_input_and_a_second_one_on_an_empty_line_leaves.
+- One program per session (a lock on the session log); `--resume` with an unknown id is refused. Tests: test_a_session_cannot_be_opened_twice_at_once, test_resume_with_an_id_that_does_not_exist_says_so_and_starts_nothing.
+- A server that takes the request and stays silent is not asked again, and the limit (request_timeout, 30 min) is now really applied: until this fix the limit set on the HTTP client was replaced by "no limit". Test: test_a_server_that_takes_the_request_and_stays_silent_is_not_asked_again.
+- The run limit: the last step is now always spent on the answer (StepBudget), which covers the practical side of "the limit starts again after each approval".
+- Still open: RanCodeCheck after README/YAML edits; no --ask-writes flag; table column widths while streaming; the .env walk on very large trees; doctor accepts Python 3.11; set-aside tool output is never cleaned up; --json output permissions.

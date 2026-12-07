@@ -107,6 +107,19 @@ class LocalChat(ChatOpenAI):
         return finalize(await super().ainvoke(input, config, **kwargs))
 
 
+def silent(exc: BaseException) -> bool:
+    """The server took the request and then sent nothing until the time limit. (Not reaching it at all is different.)
+    The libraries wrap the error several times, so the whole chain of causes is looked at."""
+    cause: BaseException | None = exc if isinstance(exc, openai.APITimeoutError) else None
+    for _ in range(8):
+        if cause is None:
+            return False
+        if type(cause).__name__ == "ReadTimeout":
+            return True
+        cause = cause.__cause__ or cause.__context__
+    return False
+
+
 def make_model(cfg: Config) -> LocalChat:
     extra: dict[str, Any] = {"top_k": cfg.top_k, "max_tokens": cfg.max_tokens}
     effort: str | None = cfg.reasoning_effort
@@ -116,5 +129,7 @@ def make_model(cfg: Config) -> LocalChat:
     return LocalChat(model=cfg.model, base_url=cfg.base_url, api_key="local", temperature=cfg.temperature, top_p=cfg.top_p,
                      reasoning_effort=effort, extra_body=extra, use_responses_api=False,
                      stream_usage=True, max_retries=0,
+                     # The limit must be given here: a limit set only on the HTTP client below is replaced by "none".
+                     timeout=openai.Timeout(cfg.request_timeout, connect=10),
                      # No proxy from the environment: the conversation goes to the configured address and nowhere else.
-                     http_async_client=openai.DefaultAsyncHttpxClient(trust_env=False, timeout=1800))
+                     http_async_client=openai.DefaultAsyncHttpxClient(trust_env=False))

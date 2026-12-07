@@ -12,8 +12,9 @@ _SEQUENCES = re.compile(
     r"|[\x90\x98\x9e\x9f][^\x1b\x9c\n]*(?:\x1b\\|\x9c)?"
     r"|\x1b[ -/]*[0-~]?"                                     # any other escape, also a lone ESC
 )
-# C0 controls except tab and newline, DEL, C1 controls, and the characters that reorder displayed text.
-_CONTROLS = re.compile("[\x00-\x08\x0b-\x1f\x7f\x80-\x9f‪-‮⁦-⁩]")
+# C0 controls except tab and newline, DEL, C1 controls, the characters that reorder displayed text, and the ones
+# that are invisible or break a line without being a newline (zero width, direction marks, separators, BOM).
+_CONTROLS = re.compile("[\x00-\x08\x0b-\x1f\x7f\x80-\x9f\u202a-\u202e\u2066-\u2069\u200b-\u200f\u2028\u2029\u2060\ufeff\u061c]")
 
 
 def sanitize(text: str) -> str:

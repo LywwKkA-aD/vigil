@@ -212,3 +212,8 @@ def test_a_compaction_is_one_line_and_the_status_shows_the_smaller_context():
     assert renderer.status.context_used == 9_200
     out, _ = render([{"type": "compaction", "error": "the summary request failed: boom"}])
     assert "could not be compacted" in out and "boom" in out
+
+
+@pytest.mark.parametrize("hidden", ["​", "‎", "‏", " ", " ", "⁠", "﻿", "؜"])
+def test_invisible_and_line_separator_characters_are_removed(hidden):
+    assert sanitize(f"rm{hidden} -rf") == "rm -rf"
