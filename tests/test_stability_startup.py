@@ -87,6 +87,19 @@ async def test_the_answer_is_printed_before_a_failing_json_write(mock_server, tm
     assert code == 1 and "the firewall is fine" in captured.out and "No space left on device" in captured.err
 
 
+async def test_the_json_result_is_kept_when_the_reader_of_the_answer_has_gone(mock_server, tmp_path, task):
+    srv = await mock_server([{"content": "finding\n" * 4000}])          # longer than the output buffer
+    reader, writer = os.pipe()
+    os.close(reader)                                          # like `vigil run ... | grep -q finding` after its match
+    out = tmp_path / "out.json"
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, "-m", "vigil", "--set", f"base_url={srv.url}", "--set", f"embed_url={DOWN}", "run", "--task", str(task),
+        "--json", str(out), stdout=writer, stderr=subprocess.PIPE, env=_env(tmp_path), cwd=tmp_path)
+    os.close(writer)
+    await asyncio.wait_for(process.communicate(), 120)
+    assert out.is_file() and "finding" in out.read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("kind", ["missing", "file"])
 async def test_a_workspace_that_is_not_a_directory_is_refused_before_the_model_is_asked(mock_server, tmp_path, task, kind):
     srv = await mock_server([{"tool_calls": [{"id": "id-run", "name": "run", "arguments": '{"command": "ls"}'}]},

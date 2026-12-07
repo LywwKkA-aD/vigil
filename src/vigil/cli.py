@@ -137,6 +137,12 @@ def _run(cfg: Config, args, stdin: str | None) -> int:
         print(f"vigil: cannot write the result to {args.json}: {problem}", file=sys.stderr)
         return 2
     result = asyncio.run(run_task(cfg, text, skills=args.skill))
+    unwritten = None
+    if args.json:                                            # first: a reader of the answer that has gone (| grep -q)
+        try:                                                 # must not cost the result file
+            _write_json(Path(args.json), result)
+        except OSError as problem:
+            unwritten = f"vigil: cannot write the result to {args.json}: {problem.strerror or problem}"
     if hasattr(sys.stdout, "reconfigure"):                   # a locale that cannot show every character: the answer
         sys.stdout.reconfigure(errors="replace")             # is printed with ?, and --json keeps it whole
     if result["answer"]:
@@ -145,12 +151,9 @@ def _run(cfg: Config, args, stdin: str | None) -> int:
     if result["error"]:
         print(f"vigil: {result['error']}", file=sys.stderr)
         code = 2 if result["unreachable"] or result["session"] is None else 1     # 2: nothing was done
-    if args.json:
-        try:
-            _write_json(Path(args.json), result)
-        except OSError as problem:
-            print(f"vigil: cannot write the result to {args.json}: {problem.strerror or problem}", file=sys.stderr)
-            code = code or 1
+    if unwritten:
+        print(unwritten, file=sys.stderr)
+        code = code or 1
     return code
 
 
