@@ -16,6 +16,7 @@ import unicodedata
 
 import pytest
 from rich.console import Console
+from rich.markdown import Markdown
 
 from tests.conftest import DOWN
 from tests.mockserver import MockServer
@@ -24,7 +25,7 @@ from tests.test_ui import screen_of
 from vigil.config import Config
 from vigil.sandbox import sandbox_available
 from vigil.session import Session
-from vigil.ui import trusting
+from vigil.ui import blocks, trusting
 from vigil.ui.approval import show
 from vigil.ui.render import Renderer
 from vigil.ui.sanitize import sanitize
@@ -304,18 +305,31 @@ def test_links_with_a_reference_at_the_end_show_their_address_while_streaming():
     assert shown.count("https://vendor.example/sa-2026-01") == 12
 
 
-def test_a_long_code_answer_streams_as_fast_as_the_model_writes_it():
+def test_a_long_code_answer_streams_as_fast_as_the_model_writes_it(monkeypatch):
+    """The screen is redrawn at most every refresh_s; a redraw that itself takes longer must not make every
+    following piece of the answer cause another full redraw. A clock that only the test moves: each redraw takes
+    0.25 s, a piece of the answer comes every 0.01 s."""
+    clock = [1000.0]
+    monkeypatch.setattr("vigil.ui.render.time.monotonic", lambda: clock[0])
     console = Console(file=io.StringIO(), force_terminal=True, width=100, height=40)
     renderer = Renderer(console, refresh_s=0.08)
+    drawn, render_lines = [], console.render_lines
+
+    def slow(renderable, *args, **kwargs):
+        if isinstance(renderable, Markdown):
+            drawn.append(renderable.markup)
+            clock[0] += 0.25
+        return render_lines(renderable, *args, **kwargs)
+
+    monkeypatch.setattr(console, "render_lines", slow)
     body = "".join(f"def handler_{i}(event, context):\n    return check(event['rule_{i}'])\n" for i in range(1500))
     renderer.feed({"type": "text_delta", "text": "```python\n" + body})
-    started = time.monotonic()
-    for i in range(20):
+    for i in range(40):                          # the model goes on writing: one token every 10 ms
+        clock[0] += 0.01
         renderer.feed({"type": "text_delta", "text": f"x{i} = 1\n"})
-        time.sleep(0.01)
-    took = time.monotonic() - started
+    assert len(drawn) <= 6, f"{len(drawn)} redraws for 41 pieces"
+    assert all(source.count("\n") <= blocks.PREVIEW_LINES + 1 for source in drawn)   # the live area draws the end only
     renderer.feed({"type": "done", "reason": "answer"})
-    assert took < 2.0, f"20 tokens written in 0.2 s took {took:.1f} s to show"
 
 
 
