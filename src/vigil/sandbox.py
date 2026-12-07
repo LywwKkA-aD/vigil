@@ -134,9 +134,30 @@ def kept_read_only(workspace: Path, state_dir: Path | None = None) -> list[Path]
     return kept
 
 
+def _held_in_place(workspace: Path, kept: list[Path]) -> list[Path]:
+    """The folders between the workspace and a kept folder that a command could rename: the read-only mount moves
+    with its folder, and a new config or state folder made where it was would be loaded as the engineer's own. A
+    folder that is a mount point cannot be renamed, so each is bound onto itself. Under the home folder only what
+    the home guard leaves writable (its non-dot entries) is bound: binding a dot-folder would make it writable."""
+    home = home_inside(workspace)
+    held: list[Path] = []
+    for path in kept:
+        for folder in reversed(path.parents):
+            if not folder.is_relative_to(workspace) or folder == workspace or folder in held:
+                continue
+            if home is not None and folder.is_relative_to(home):
+                if folder == home or folder.relative_to(home).parts[0].startswith("."):
+                    continue                    # read-only under the home guard: renaming in it fails already
+            held.append(folder)
+    return held
+
+
 def _protections(workspace: Path, state_dir: Path | None = None) -> list[str]:
     args: list[str] = _home_guard(workspace)
-    for path in kept_read_only(workspace, state_dir):             # before the .env hiding below, which must stay on top
+    kept = kept_read_only(workspace, state_dir)
+    for folder in _held_in_place(workspace, kept):                # before the read-only binds inside them
+        args += ["--bind", str(folder), str(folder)]
+    for path in kept:                                             # before the .env hiding below, which must stay on top
         args += ["--ro-bind", str(path), str(path)]
     covered: set[str] = set()
     for root, dirs, files in os.walk(workspace):
