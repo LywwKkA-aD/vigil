@@ -29,7 +29,7 @@ async def test_a_tool_call_on_the_last_step_is_not_run_and_the_model_is_asked_on
 
 @pytest.mark.parametrize("limit, notes", [
     (60, {25: "checkpoint", 50: "late", 55: "near", 59: "last"}),
-    (150, {25: "checkpoint", 50: "checkpoint", 75: "checkpoint", 100: "late", 125: "late", 145: "near", 149: "last"}),
+    (150, {25: "checkpoint", 50: "checkpoint", 75: "late", 100: "late", 125: "late", 145: "near", 149: "last"}),
     (30, {25: "near", 29: "last"}),                   # no checkpoint once the end is near
     (20, {15: "near", 19: "last"}),
 ])
@@ -55,7 +55,10 @@ def test_the_budget_notes_do_not_hurry_the_model():
     from vigil.budget import CHECKPOINT, LATE, NEAR
     for note in (CHECKPOINT, LATE, NEAR):
         assert "hurry" not in note.lower() and "cleaner" not in note.lower() and "rewrite" not in CHECKPOINT.lower()
-    assert "Do not rewrite what already passes" in LATE          # the last third is for delivering, not for redoing
+    assert "Do not rewrite what already passes" in LATE          # the second half is for delivering, not for redoing
+    # asked at two thirds only, a long task had 25 calls left for three deliverables; told "before you investigate
+    # further", the model first made "one big information-gathering batch" of 25 calls
+    assert "with your next tool calls" in LATE and "Put your best current reading where a fact is still open" in LATE
     assert "Do not start rewriting anything that already passes" in NEAR
 
 

@@ -68,7 +68,8 @@ steps probing nor assumes tools that are absent. Only fixed sentences and versio
 ## Long runs
 
 - **Step budget.** A request may use `run_limit` model calls (150). Every 25 calls the model gets a neutral
-  checkpoint; 5 calls before the end it is told to finish; the last call is always spent on the answer. After a step
+  checkpoint; from half of the budget on, the checkpoint asks for a first version of whatever the request wants and
+  does not exist yet; 5 calls before the end the model is told to finish; the last call is always spent on the answer. After a step
   limit, `/retry` continues with a fresh budget and keeps what was done.
 - **Thinking.** Earlier replies go back to the server with their thinking (`send_thinking = "all"`; `"off"` for
   comparison), so a later step does not re-derive an earlier one. Near the context limit the thinking of the oldest
