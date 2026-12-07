@@ -194,3 +194,19 @@ def test_a_settings_file_saved_with_a_byte_order_mark_is_read(tmp_path):
     path = tmp_path / "config.toml"
     path.write_bytes('\ufeffreasoning_effort = "xhigh"\n'.encode("utf-8"))
     assert Config.load(path, workspace=tmp_path).reasoning_effort == "xhigh"
+
+
+def test_tools_install_says_when_the_sandbox_would_not_see_what_homebrew_installs(tmp_path, monkeypatch, capsys):
+    from vigil import cli, toolbox
+
+    async def survey(cfg, tools=None):
+        return list(toolbox.TOOLS[1:]), list(toolbox.TOOLS[:1])
+
+    brew = tmp_path / "home" / ".linuxbrew" / "bin" / "brew"        # Homebrew's other place, which auto does not name
+    brew.parent.mkdir(parents=True)
+    monkeypatch.setattr(toolbox, "survey", survey)
+    monkeypatch.setattr(toolbox, "brew", lambda: str(brew))
+    monkeypatch.setattr(toolbox, "install", lambda tools: 0)
+    assert cli.main(["--workspace", str(tmp_path), "--set", "tool_dirs=auto", "tools", "install", "--yes"]) == 0
+    said = capsys.readouterr()
+    assert "tool_dirs" in said.out + said.err and str(tmp_path / "home" / ".linuxbrew") in said.out + said.err

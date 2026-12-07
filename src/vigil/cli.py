@@ -153,6 +153,9 @@ def _tools(cfg: Config, action: str, yes: bool) -> int:
         print(f"vigil: Homebrew is not installed. {toolbox.install_line(missing)[0].upper()}{toolbox.install_line(missing)[1:]}", file=sys.stderr)
         return 2
     print(f"This runs: {toolbox.install_line(missing)}")
+    if unseen := toolbox.unseen_prefix(cfg):
+        print(f"note: the sandbox does not show Homebrew's folder {unseen}, so commands would not find what it installs; "
+              f"add it to the setting tool_dirs (now {cfg.tool_dirs!r})")
     if not yes and not _confirmed("Install now? [y/N] "):
         return 1
     return toolbox.install(missing)
