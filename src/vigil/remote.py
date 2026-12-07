@@ -27,8 +27,9 @@ async def _orphan_guard() -> list[str]:
         if path:
             probe = None
             try:
-                probe = await asyncio.create_subprocess_exec(path, "--pdeathsig", "TERM", "true", stdin=asyncio.subprocess.DEVNULL,
-                                                             stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+                quiet = asyncio.subprocess.DEVNULL
+                probe = await asyncio.create_subprocess_exec(path, "--pdeathsig", "TERM", "true",
+                                                             stdin=quiet, stdout=quiet, stderr=quiet)
                 if await asyncio.wait_for(probe.wait(), 5) == 0:
                     _guard = [path, "--pdeathsig", "TERM"]
             except (OSError, asyncio.TimeoutError):
