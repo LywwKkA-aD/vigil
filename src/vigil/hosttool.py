@@ -43,7 +43,9 @@ def make_run(cfg: Config) -> BaseTool:
     @tool("run", description=(
         "Run a bash command in the sandbox: the working directory is the workspace, there is no network, and only "
         f"the workspace and /tmp are writable. Returns the combined output and the exit code. A command is stopped after "
-        f"{cfg.run_timeout} s; very long output keeps its beginning and its end."))
+        f"{cfg.run_timeout} s, and everything it started ends with it: a job put in the background (&, nohup) does not survive "
+        "to the next call, so run work in the foreground and keep it short enough. Very long output keeps its beginning "
+        "and its end."))
     async def run(command: str) -> str:
         return _format(await run_sandboxed(cfg.workspace, command, timeout=cfg.run_timeout, max_output_bytes=OUTPUT_BYTES,
                                            memory_mb=cfg.sandbox_memory_mb, processes=cfg.sandbox_processes,

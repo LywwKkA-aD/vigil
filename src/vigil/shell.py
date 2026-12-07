@@ -92,6 +92,7 @@ async def run_command(argv: list[str], *, cwd: str, env: dict[str, str], timeout
     if flooded:
         text += f"\n[stopped: the command printed more than {HARD_OUTPUT_LIMIT // (1024 * 1024)} MB]"
     if timed_out:
-        text += f"\n[timed out after {timeout:g} s; the command was killed]"
+        text += (f"\n[timed out after {timeout:g} s; the command was killed. A job put in the background does not survive "
+                 "either: make the work smaller (less input, fewer iterations) so that it finishes in time]")
     code = process.returncode if process.returncode is not None else -9
     return ShellResult(text, 124 if timed_out else code, truncated or flooded, timed_out)

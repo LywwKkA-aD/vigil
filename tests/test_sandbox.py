@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from vigil.config import Config
+from vigil.hosttool import make_run
 from vigil.sandbox import limits_available, run_sandboxed, sandbox_argv, sandbox_available
 
 pytestmark = pytest.mark.skipif(not sandbox_available(), reason="bwrap is not installed")
@@ -165,3 +167,45 @@ async def test_tmp_is_kept_from_one_command_to_the_next_and_is_not_the_machines_
     assert out.split()[:2] == ["kept", "x"] and not os.path.exists("/tmp/vigil-note-7f3a")
     other = make_run(Config.load(None, workspace=tmp_path / "ws", state_dir=tmp_path / "state2"))
     assert "No such file" in await other.ainvoke({"command": "cat /tmp/vigil-note-7f3a"})
+
+
+@pytest.mark.parametrize("command", ["nohup sleep 30 > /tmp/log 2>&1 &\necho started", "sleep 30 & echo started", "(sleep 30 &) ; echo started"])
+async def test_a_job_left_in_the_background_ends_with_the_command_and_the_model_is_told(tmp_path, command):
+    (tmp_path / "ws").mkdir()
+    run = make_run(Config.load(None, workspace=tmp_path / "ws", state_dir=tmp_path / "state"))
+    out = await run.ainvoke({"command": command})
+    assert "started" in out and "background" in out and "stopped when the command returned" in out
+    assert "sleep 30" not in (await run.ainvoke({"command": "ps -eo args"}))        # and it really is gone
+
+
+@pytest.mark.parametrize("command", ["echo a && echo b", "echo a 2>&1 | cat", "echo 'R&D' > f; cat f &> /dev/null; echo ok", "sleep 0.1 & wait; echo ok"])
+async def test_ordinary_commands_get_no_background_note(tmp_path, command):
+    (tmp_path / "ws").mkdir()
+    run = make_run(Config.load(None, workspace=tmp_path / "ws", state_dir=tmp_path / "state"))
+    assert "background" not in await run.ainvoke({"command": command})
+
+
+def test_the_run_tool_says_that_background_jobs_do_not_survive(tmp_path):
+    (tmp_path / "ws").mkdir()
+    run = make_run(Config.load(None, workspace=tmp_path / "ws", state_dir=tmp_path / "state"))
+    assert "background" in run.description and "does not survive" in run.description
+
+
+async def test_a_timeout_says_what_to_do_instead_of_waiting_in_the_background(tmp_path):
+    (tmp_path / "ws").mkdir()
+    run = make_run(Config.load(None, workspace=tmp_path / "ws", state_dir=tmp_path / "state", run_timeout=1))
+    out = await run.ainvoke({"command": "sleep 20"})
+    assert "timed out after 1 s" in out and "smaller" in out and "background" in out
+
+
+@needs_limits
+async def test_shell_variables_reach_bash_untouched_when_limits_are_set(tmp_path):
+    r = await run_sandboxed(tmp_path, 'x=abc; echo "${x%c}-${#x}"; [ "$$" -gt 0 ] && echo pid-ok', memory_mb=512, processes=64)
+    assert r.output.split() == ["ab-3", "pid-ok"]
+
+
+@needs_limits
+async def test_the_engineers_environment_is_not_pasted_into_a_sandboxed_command(tmp_path, monkeypatch):
+    monkeypatch.setenv("VIGIL_TEST_SECRET", "hunter2")
+    r = await run_sandboxed(tmp_path, 'echo "v=${VIGIL_TEST_SECRET}" "h=${HOME}"', memory_mb=512, processes=64)
+    assert "hunter2" not in r.output and r.output.split() == ["v=", f"h={tmp_path.resolve()}"]

@@ -20,17 +20,31 @@ def sandbox_available() -> bool:
     return shutil.which("bwrap") is not None
 
 
+_SCOPE = ["systemd-run", "--user", "--scope", "--quiet", "--collect"]
+# The probe passes only if ${...} reaches the shell as written. Newer systemd-run rewrites ${NAME} and $$ in the
+# command from ITS OWN environment, which would break shell syntax and paste the engineer's variables into a
+# sandboxed command; --expand-environment=no switches that off, and older versions neither know the option nor rewrite.
+_PROBE = ["-p", "MemoryMax=64M", "-p", "TasksMax=16", "--", "sh", "-c", 'vigil_probe=ok; [ "${vigil_probe}" = ok ]']
+
+
 @functools.lru_cache(maxsize=1)
+def _scope() -> tuple[str, ...] | None:
+    """The command prefix that starts a transient systemd scope and leaves the command text alone, or None."""
+    if shutil.which("systemd-run") is None:
+        return None
+    for prefix in ([*_SCOPE, "--expand-environment=no"], _SCOPE):
+        try:
+            probe = subprocess.run([*prefix, *_PROBE], capture_output=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if probe.returncode == 0:
+            return tuple(prefix)
+    return None
+
+
 def limits_available() -> bool:
     """Can this user start a transient systemd scope with resource limits?"""
-    if shutil.which("systemd-run") is None:
-        return False
-    try:
-        probe = subprocess.run(["systemd-run", "--user", "--scope", "--quiet", "--collect", "-p", "MemoryMax=64M",
-                                "-p", "TasksMax=16", "--", "true"], capture_output=True, timeout=10)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return probe.returncode == 0
+    return _scope() is not None
 
 
 def _protections(workspace: Path) -> list[str]:
@@ -55,6 +69,15 @@ def _protections(workspace: Path) -> list[str]:
     return args
 
 
+# Runs the command ($1) with the shell ($0), then looks at the sandbox's own process table: everything in it except
+# the first process and this shell was left behind by the command, and all of it stops when this shell returns.
+_WRAPPER = (
+    '"$0" -c "$1"; code=$?; left=0; '
+    'for p in /proc/[0-9]*; do p=${p#/proc/}; [ "$p" = 1 ] || [ "$p" = "$$" ] || left=$((left+1)); done; '
+    '[ "$left" -gt 0 ] && printf "\\n[note: %s process(es) left in the background were stopped when the command returned; '
+    'nothing keeps running between commands]\\n" "$left"; exit $code')
+
+
 def sandbox_argv(workspace: Path, command: str, *, memory_mb: int = 0, processes: int = 0,
                  scratch: Path | None = None) -> list[str]:
     """`scratch`: a directory to show as /tmp, so that files a command leaves there are still there for the next
@@ -62,7 +85,7 @@ def sandbox_argv(workspace: Path, command: str, *, memory_mb: int = 0, processes
     ws = str(workspace)
     argv: list[str] = []
     if (memory_mb or processes) and limits_available():
-        argv += ["systemd-run", "--user", "--scope", "--quiet", "--collect"]
+        argv += _scope()
         if memory_mb:
             argv += ["-p", f"MemoryMax={memory_mb}M", "-p", "MemorySwapMax=0"]
         if processes:
@@ -76,7 +99,7 @@ def sandbox_argv(workspace: Path, command: str, *, memory_mb: int = 0, processes
         "--bind", ws, ws, "--chdir", ws,              # after the tmpfs mounts: a workspace under /home or /tmp stays visible
         *_protections(workspace),
         "--clearenv", "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin", "--setenv", "HOME", ws, "--setenv", "LANG", "C.UTF-8",
-        "--", SHELL, "-c", command]
+        "--", SHELL, "-c", _WRAPPER, SHELL, command]
 
 
 async def run_sandboxed(workspace: Path, command: str, *, timeout: float = 120, max_output_bytes: int = 60_000,
