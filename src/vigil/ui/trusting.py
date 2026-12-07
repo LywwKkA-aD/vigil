@@ -1,13 +1,16 @@
 """/trust and /untrust: the engineer reads what a workspace's instruction files and skills would add to the prompt and
 decides whether they become instructions and skills. The decision holds for exactly the content shown and takes effect in the next
 session, because a session's prompt never changes while it runs."""
+import os
+from pathlib import Path
+
 from rich.console import Console
 from rich.text import Text
 
 from vigil.config import Config
 from vigil import skills
 from vigil.instructions import WORKSPACE_FILES, find
-from vigil.trust import revoke, trust
+from vigil.trust import revoke_where, trust
 from vigil.ui.sanitize import sanitize, shorten_blanks
 from vigil.ui.theme import Look
 
@@ -61,8 +64,12 @@ def record(cfg: Config, files: list) -> str:
 
 
 def forget(cfg: Config) -> str:
-    revoked = [name for name in WORKSPACE_FILES if revoke(cfg, cfg.workspace / name)]
-    revoked += [f.shown for f in skills.find(cfg).files if f.source == "workspace" and revoke(cfg, f.path)]
+    """Withdraw every trust given in this workspace, also for files that are not on disk right now."""
+    files = {os.path.abspath(cfg.workspace / name): name for name in WORKSPACE_FILES}
+    folder = os.path.abspath(skills.workspace_dir(cfg)) + os.sep
+    gone = revoke_where(cfg, lambda key: key in files or key.startswith(folder))
+    revoked = [name for key, name in files.items() if key in gone]
+    revoked += sorted(skills._shown(Path(key).parent, cfg) for key in gone if key not in files)
     if not revoked:
         return "nothing in this workspace was trusted"
     return (f"{', '.join(revoked)} no longer trusted: this session keeps what it loaded at its start; "

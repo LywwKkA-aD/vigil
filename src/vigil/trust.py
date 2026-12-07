@@ -53,6 +53,16 @@ def trust(cfg: Config, path: Path | str, digest: str) -> None:
     _write(cfg, records)
 
 
+def revoke_where(cfg: Config, wanted) -> list[str]:
+    """Forget every record whose path `wanted(path)` accepts, also of a file that is not on disk now (a branch
+    without it is checked out): it would be trusted again when it comes back. The paths forgotten."""
+    records = _read(cfg)
+    gone = [key for key in records if wanted(key)]
+    if gone:
+        _write(cfg, {key: record for key, record in records.items() if key not in gone})
+    return gone
+
+
 def revoke(cfg: Config, path: Path | str) -> bool:
     """Forget the trust of `path`. False: it was not trusted."""
     records = _read(cfg)

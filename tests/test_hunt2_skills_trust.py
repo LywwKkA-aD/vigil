@@ -93,3 +93,22 @@ def test_a_skill_saved_with_a_byte_order_mark_is_read(tmp_path):
     (folder / "SKILL.md").write_bytes(b"\xef\xbb\xbf" + skill_md("my-runbook").encode())
     [f] = find(cfg).files
     assert not f.problem and f.loaded and f.name == "my-runbook"
+
+
+def test_untrust_also_withdraws_a_trusted_skill_whose_folder_is_absent_right_now(tmp_path):
+    """The engineer trusted a skill on one branch, switched to a branch without it and ran /untrust. Back on the first
+    branch the skill was trusted again: /untrust withdrew only what was on disk at that moment."""
+    import hashlib
+    from tests.test_skills import config as skills_config
+    from vigil.skills import find
+    from vigil.trust import trust
+    from vigil.ui import trusting
+    cfg = skills_config(tmp_path)
+    path = write_skill(cfg.workspace / ".vigil" / "skills", "team-deploy")
+    trust(cfg, path, hashlib.sha256(path.read_bytes()).hexdigest())
+    shutil.move(path.parent, tmp_path / "elsewhere")             # git switch other-branch
+    said = trusting.forget(cfg)
+    shutil.move(tmp_path / "elsewhere", path.parent)             # git switch back
+    [f] = [f for f in find(cfg).files if f.source == "workspace"]
+    assert not f.trusted and not f.loaded
+    assert ".vigil/skills/team-deploy" in said
