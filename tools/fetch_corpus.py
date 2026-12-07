@@ -24,6 +24,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import xml.etree.ElementTree as ET
 import zipfile
@@ -53,23 +54,38 @@ def tree_size(path: Path) -> tuple[int, int]:
 
 
 def write(path: Path, text: str) -> None:
+    """Write through a temporary name, so a stopped run never leaves a half file that a resumed run would keep."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    part = path.with_name(path.name + ".part")
+    part.write_text(text)
+    os.replace(part, path)
 
 
 class Http:
-    def __init__(self, delay: float):
+    def __init__(self, delay: float, workers: int = 1):
         self.delay = delay
+        self.workers = workers
         self.client = httpx.Client(headers={"User-Agent": USER_AGENT}, timeout=60, follow_redirects=True)
-        self._last = 0.0
+        self._next = 0.0
+        self._lock = threading.Lock()
+
+    def _pace(self) -> None:
+        """Requests start at least `delay` seconds apart, however many workers there are."""
+        with self._lock:
+            now = time.monotonic()
+            start = max(now, self._next)
+            self._next = start + self.delay
+        if start > now:
+            time.sleep(start - now)
+
+    def map(self, fn, items):
+        with concurrent.futures.ThreadPoolExecutor(max_workers=self.workers) as pool:
+            return list(pool.map(fn, items))
 
     def get(self, url: str, accept: str | None = None) -> httpx.Response | None:
         """GET with a pause between requests and a few retries; None when the page does not exist."""
         for attempt in range(4):
-            wait = self.delay - (time.monotonic() - self._last)
-            if wait > 0:
-                time.sleep(wait)
-            self._last = time.monotonic()
+            self._pace()
             try:
                 reply = self.client.get(url, headers={"Accept": accept} if accept else None)
             except httpx.TransportError:
@@ -423,15 +439,28 @@ def man_to_markdown(text: str, name: str, section: str) -> str:
     summary = ""
     out = []
     current = ""
-    for line in lines:
+    subsection = False
+
+    def indent(text: str) -> int:
+        return len(text) - len(text.lstrip(" "))
+
+    for i, line in enumerate(lines):
+        following = lines[i + 1] if i + 1 < len(lines) else ""
+        previous = lines[i - 1] if i else ""
         if line and not line[0].isspace() and _MAN_SECTION.match(line.strip()):
-            current = line.strip()
+            current, subsection = line.strip(), False
             out += ["", f"## {line.strip()}", ""]
         elif re.match(r"^ {2,4}\S", line) and len(line.strip()) < 80 and current:
+            subsection = True
             out += ["", f"### {line.strip()}", ""]
+        elif (current not in ("NAME", "SYNOPSIS") and indent(line) == 7 and len(line.strip()) <= 80
+              and (not previous.strip() or re.match(r"^ {2,4}\S", previous)) and following.strip() and indent(following) > 7):
+            # an option or keyword entry: its tag at the body indent, its description indented further
+            out += ["", f"{'####' if subsection else '###'} {line.strip()}", ""]
         else:
             if current == "NAME" and not summary and line.strip():
-                summary = line.strip().split(" - ", 1)[-1] if " - " in line else ""
+                parts = re.split(r"\s[-\u2014\u2013]\s", line.strip(), maxsplit=1)
+                summary = parts[1] if len(parts) == 2 else ""
             out.append(line)
     title = f"# {name}({section})" + (f": {summary}" if summary else "")
     body = re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip("\n")
@@ -543,19 +572,21 @@ def fetch_aws(dest: Path, work: Path, http: Http) -> dict:
         links = llms_links(index.text, base)
         if pattern:
             links = [(t, u) for t, u in links if re.search(pattern, u[len(base):], re.IGNORECASE)]
-        fetched = 0
-        for title, url in links:
+        def one(link, name=name, base=base, label=label) -> bool:
+            title, url = link
             target = dest / name / local_name(url, base)
             if target.exists() and target.stat().st_size:
-                fetched += 1
-                continue
+                return True
             reply = http.get(url)
             if reply is None or not reply.text.strip():
-                failed += 1
-                continue
+                return False
             h1 = re.search(r"^#\s+(.+)$", reply.text, re.MULTILINE)
             write(target, _with_front_matter(reply.text, f"{label}: {h1.group(1).strip() if h1 else title}", url))
-            fetched += 1
+            return True
+
+        results = http.map(one, links)
+        fetched = sum(results)
+        failed += len(results) - fetched
         guides[name] = {"guide": base, "pages": fetched, "listed": len(links)}
         print(f"  aws {name}: {fetched} of {len(links)} pages", flush=True)
     return {"source": "https://docs.aws.amazon.com/ (each guide's llms.txt, pages as .md)", "licence":
@@ -645,19 +676,22 @@ def fetch_azure(dest: Path, work: Path, http: Http) -> dict:
             links = [(t, u) for t, u in links if re.search(include, u, re.IGNORECASE)]
         if exclude:
             links = [(t, u) for t, u in links if not re.search(exclude, u, re.IGNORECASE)]
-        fetched = 0
         root = LEARN + (allow[0] if allow else docset + "/")
-        for title, url in links:
+
+        def one(link, name=name, root=root) -> bool:
+            title, url = link
             target = dest / name / local_name(url, root)
             if target.exists() and target.stat().st_size:
-                fetched += 1
-                continue
+                return True
             reply = http.get(url, accept="text/markdown")
             if reply is None or "markdown" not in reply.headers.get("content-type", "") or not reply.text.strip():
-                failed += 1
-                continue
+                return False
             write(target, clean_learn_markdown(reply.text))
-            fetched += 1
+            return True
+
+        results = http.map(one, links)
+        fetched = sum(results)
+        failed += len(results) - fetched
         sets[name] = {"docset": base, "pages": fetched, "listed": len(links)}
         print(f"  azure {name}: {fetched} of {len(links)} pages", flush=True)
     return {"source": "https://learn.microsoft.com/en-us/ (each docset's toc.json, pages requested as text/markdown)",
@@ -680,6 +714,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dest", required=True, type=Path, help="corpus directory (created if missing)")
     parser.add_argument("--only", nargs="*", choices=sorted(SOURCES), help="fetch only these sources")
     parser.add_argument("--delay", type=float, default=0.25, help="seconds between page requests (default 0.25)")
+    parser.add_argument("--workers", type=int, default=4, help="pages in flight at once (default 4)")
     parser.add_argument("--man-dir", action="append", help="man page root (default: /usr/share/man)")
     parser.add_argument("--keep-work", action="store_true", help="keep downloads and clones in DEST/.work")
     args = parser.parse_args(argv)
@@ -696,7 +731,7 @@ def main(argv: list[str] | None = None) -> int:
         manifest_path.write_text(json.dumps(manifest, indent=1, ensure_ascii=False) + "\n")
         return manifest
 
-    http = Http(args.delay)
+    http = Http(args.delay, args.workers)
     status = 0
     for name in args.only or list(SOURCES):
         work = dest / ".work" / name

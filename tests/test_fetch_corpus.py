@@ -107,7 +107,7 @@ project 0.11                        2024-01-01                        BWRAP(1)
 def test_a_rendered_man_page_becomes_markdown_with_its_sections():
     md = fc.man_to_markdown(MAN, "bwrap", "1")
     assert md.startswith("# bwrap(1): container setup utility\n")
-    assert "\n## OPTIONS\n" in md and "\n### General options\n" in md and "       --unshare-all" in md
+    assert "\n## OPTIONS\n" in md and "\n### General options\n" in md and "\n#### --unshare-all\n" in md
     assert "User Commands" not in md and "2024-01-01" not in md
 
 
@@ -144,3 +144,15 @@ def test_learn_page_titles_lose_the_site_name():
 def test_file_names_are_safe(url, path):
     base = url.rsplit("/", 2)[0] + "/" if "learn" in url else url.rsplit("/", 1)[0] + "/"
     assert fc.local_name(url, base) == path
+
+
+def test_each_option_of_a_man_page_becomes_its_own_section():
+    page = ("SSHD_CONFIG(5)            File Formats Manual            SSHD_CONFIG(5)\n\nNAME\n       sshd_config \u2014 OpenSSH daemon "
+            "configuration file\n\nDESCRIPTION\n       The file contains keyword-argument pairs, one per line.\n       More text "
+            "of the paragraph.\n\n       PermitRootLogin\n              Specifies whether root can log in using ssh(1).\n\n"
+            "       PermitTTY\n              Specifies whether pty(4) allocation is permitted.\n")
+    md = fc.man_to_markdown(page, "sshd_config", "5")
+    assert md.startswith("# sshd_config(5): OpenSSH daemon configuration file\n")
+    assert "\n### PermitRootLogin\n" in md and "\n### PermitTTY\n" in md
+    assert "### The file contains" not in md and "### More text" not in md
+    assert "Specifies whether root can log in" in md

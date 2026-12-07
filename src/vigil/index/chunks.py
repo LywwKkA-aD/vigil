@@ -9,7 +9,7 @@ from html import unescape
 from html.parser import HTMLParser
 from pathlib import Path
 
-CHUNKER_VERSION = 1
+CHUNKER_VERSION = 2
 MAX_CHARS = 2800
 CODE_MAX_CHARS = 5600
 MIN_SECTION_CHARS = 100          # a smaller section is carried into the next one instead of standing alone
@@ -23,6 +23,7 @@ PDF = {".pdf"}
 _INVISIBLE = re.compile("[­᠎​-‏‪-‮⁠-⁤⁦-⁩﻿"
                         "\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
+_HEADING_ID = re.compile(r"\s*\{#[\w.-]+\}\s*$")          # Hugo and kramdown: "## Title {#anchor}"
 _FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
 _TOOLTIP = re.compile(r"\{\{[<%]\s*glossary_tooltip\b([^}]*)[>%]\}\}")
 _SHORTCODE = re.compile(r"\{\{[<%].*?[>%]\}\}")
@@ -141,7 +142,7 @@ def _sections(lines: list[str]) -> list[_Section]:
             continue
         if m := _HEADING.match(line):
             flush_para()
-            level, title = len(m.group(1)), m.group(2).strip()
+            level, title = len(m.group(1)), _HEADING_ID.sub("", m.group(2)).strip()
             while stack and stack[-1][0] >= level:
                 stack.pop()
             stack.append((level, title))

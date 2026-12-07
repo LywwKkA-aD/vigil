@@ -87,3 +87,8 @@ def test_read_document_picks_the_parser_by_extension(tmp_path):
     beta = read_document(tmp_path / "b.html")
     assert beta.title == "Beta page" and beta.chunks[0].start_line is None
     assert read_document(tmp_path / "notes.txt").title == "notes"
+
+
+def test_hugo_heading_ids_are_not_part_of_the_section_name():
+    doc = parse_markdown("# T\n\n## Kubernetes RBAC - privilege escalation risks {#privilege-escalation-risks}\n\n" + "r" * 300)
+    assert doc.chunks[0].section == "Kubernetes RBAC - privilege escalation risks"
