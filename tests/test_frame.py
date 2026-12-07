@@ -84,3 +84,13 @@ async def test_a_headless_run_offers_no_run_host(mock_server, tmp_path):
     await run_task(Config.load(None, workspace=tmp_path, base_url=srv.url), "2+2?")
     assert "run_host" not in [t["function"]["name"] for t in srv.requests[0]["tools"]]
     assert "run_host" not in srv.requests[0]["messages"][0]["content"]
+
+
+def test_the_run_line_points_to_the_environment_section_only_when_there_is_one(tmp_path):
+    from vigil.envsheet import HEADING
+    run_line = "- run: run a bash command in a sandbox"
+    plain = system_prompt(tmp_path, Frame(lookup=False, run_host=False))
+    assert run_line + ". It has no network" in plain and "Environment" not in plain
+    probed = system_prompt(tmp_path, Frame(lookup=False, run_host=False, sections=(f"{HEADING}\n- bash 5.3.",)))
+    assert run_line + " (what it has is listed under Environment below). It has no network" in probed
+    assert probed.count("Environment") == 2 and "lookup" not in probed and "run_host" not in probed

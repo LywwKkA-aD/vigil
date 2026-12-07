@@ -1,6 +1,6 @@
 """The system prompt. It must stay byte-identical for a whole session: no dates, times or counters."""
 
-
+from vigil.envsheet import HEADING as ENVIRONMENT
 from vigil.frame import Frame
 
 
@@ -10,6 +10,9 @@ def system_prompt(workspace, frame: Frame = Frame()) -> str:
         text = text.replace(_RUN_HOST, "").replace("Commands (run, run_host) start", "Commands (run) start")
     if not frame.lookup:
         text = text.replace(_LOOKUP, "").replace("verify it with lookup, a file,", "verify it with a file,")
+    if any(section.startswith(ENVIRONMENT) for section in frame.sections):
+        text = text.replace("- run: run a bash command in a sandbox.",
+                            "- run: run a bash command in a sandbox (what it has is listed under Environment below).")
     return text + "".join(f"\n{section.strip()}\n" for section in frame.sections)
 
 
