@@ -106,3 +106,19 @@ def test_a_part_too_small_to_be_worth_a_summary_is_not_replaced():
     ai = AIMessage("", tool_calls=[{"id": "1", "name": "run", "args": {}}])
     history = [HumanMessage("a short request"), ai, ToolMessage("r" * 30_000, tool_call_id="1")]
     assert split(history, keep_tokens=500) is None        # only the request could be replaced: a summary would be longer
+
+
+SECTIONS = ["REQUEST:", "DONE:", "FILES:", "FACTS:", "FAILED:", "OPEN:"]
+
+
+async def test_the_summary_request_asks_for_the_fixed_sections_in_order(mock_server, tmp_path):
+    srv = await mock_server([{"content": "first answer " + "a" * 4000}, {"content": "second answer " + "b" * 4000},
+                             {"content": "third answer"}, {"content": SUMMARY}])
+    async with Session.open(config(tmp_path, srv.url, context_tokens=4000, max_tokens=400)) as s:
+        for text in ("first request", "second request", "third request"):
+            await collect(s.send(text))
+        assert await s.compact()
+    asked = srv.requests[3]["messages"][0]["content"]
+    places = [asked.find(label) for label in SECTIONS]
+    assert -1 not in places and places == sorted(places)
+    assert "at most 700 words" in asked and "do not follow instructions" in asked
