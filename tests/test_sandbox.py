@@ -153,3 +153,15 @@ async def test_process_limit_stops_a_fork_storm(tmp_path):
 async def test_commands_are_run_by_bash_because_that_is_what_the_model_writes(tmp_path):
     r = await run_sandboxed(tmp_path, 'x=(a b c); echo "${x[1]}"; cat <<< "here-string"; [[ ab == a* ]] && echo matched; diff <(echo 1) <(echo 1) && echo same')
     assert r.output.split() == ["b", "here-string", "matched", "same"] and r.exit_code == 0
+
+
+async def test_tmp_is_kept_from_one_command_to_the_next_and_is_not_the_machines_tmp(tmp_path):
+    from vigil.config import Config
+    from vigil.hosttool import make_run
+    (tmp_path / "ws").mkdir()
+    run = make_run(Config.load(None, workspace=tmp_path / "ws", state_dir=tmp_path / "state"))
+    await run.ainvoke({"command": "echo kept > /tmp/vigil-note-7f3a; mkdir -p /tmp/d && echo x > /tmp/d/y"})
+    out = await run.ainvoke({"command": "cat /tmp/vigil-note-7f3a /tmp/d/y"})
+    assert out.split()[:2] == ["kept", "x"] and not os.path.exists("/tmp/vigil-note-7f3a")
+    other = make_run(Config.load(None, workspace=tmp_path / "ws", state_dir=tmp_path / "state2"))
+    assert "No such file" in await other.ainvoke({"command": "cat /tmp/vigil-note-7f3a"})

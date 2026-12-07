@@ -1,5 +1,9 @@
 """The two command tools: `run` (sandboxed, free to use) and `run_host` (unsandboxed, always approved first)."""
+import atexit
 import os
+import shutil
+import tempfile
+from pathlib import Path
 
 from langchain_core.tools import BaseTool, tool
 
@@ -14,14 +18,36 @@ def _format(result: ShellResult) -> str:
     return f"{result.output.rstrip() or '(no output)'}\n[exit code {result.exit_code}]"
 
 
+_scratch_dirs: dict[str, Path] = {}
+
+
+def _scratch(cfg: Config) -> Path:
+    """The directory this program shows to sandboxed commands as /tmp: one per running program, private, removed
+    when the program ends. Leftovers of programs that are gone are removed here."""
+    root = Path(cfg.state_dir) / "scratch"
+    key = str(root)
+    if key not in _scratch_dirs:
+        root.mkdir(parents=True, exist_ok=True)
+        os.chmod(root, 0o700)
+        for old in root.iterdir():
+            owner = old.name.partition("-")[0]
+            if owner.isdigit() and not os.path.exists(f"/proc/{owner}"):
+                shutil.rmtree(old, ignore_errors=True)
+        mine = Path(tempfile.mkdtemp(prefix=f"{os.getpid()}-", dir=root))
+        atexit.register(shutil.rmtree, mine, ignore_errors=True)
+        _scratch_dirs[key] = mine
+    return _scratch_dirs[key]
+
+
 def make_run(cfg: Config) -> BaseTool:
     @tool("run", description=(
         "Run a bash command in the sandbox: the working directory is the workspace, there is no network, and only "
-        f"the workspace is writable. Returns the combined output and the exit code. A command is stopped after "
+        f"the workspace and /tmp are writable. Returns the combined output and the exit code. A command is stopped after "
         f"{cfg.run_timeout} s; very long output keeps its beginning and its end."))
     async def run(command: str) -> str:
         return _format(await run_sandboxed(cfg.workspace, command, timeout=cfg.run_timeout, max_output_bytes=OUTPUT_BYTES,
-                                           memory_mb=cfg.sandbox_memory_mb, processes=cfg.sandbox_processes))
+                                           memory_mb=cfg.sandbox_memory_mb, processes=cfg.sandbox_processes,
+                                           scratch=_scratch(cfg)))
 
     return run
 

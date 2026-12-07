@@ -55,7 +55,10 @@ def _protections(workspace: Path) -> list[str]:
     return args
 
 
-def sandbox_argv(workspace: Path, command: str, *, memory_mb: int = 0, processes: int = 0) -> list[str]:
+def sandbox_argv(workspace: Path, command: str, *, memory_mb: int = 0, processes: int = 0,
+                 scratch: Path | None = None) -> list[str]:
+    """`scratch`: a directory to show as /tmp, so that files a command leaves there are still there for the next
+    command; without it every command gets an empty /tmp."""
     ws = str(workspace)
     argv: list[str] = []
     if (memory_mb or processes) and limits_available():
@@ -68,7 +71,8 @@ def sandbox_argv(workspace: Path, command: str, *, memory_mb: int = 0, processes
     return argv + [
         "bwrap", "--unshare-all", "--die-with-parent", "--new-session",
         "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
-        "--tmpfs", "/tmp", "--tmpfs", "/run", "--tmpfs", "/home", "--tmpfs", "/root",
+        *(["--bind", str(scratch), "/tmp"] if scratch else ["--tmpfs", "/tmp"]),
+        "--tmpfs", "/run", "--tmpfs", "/home", "--tmpfs", "/root",
         "--bind", ws, ws, "--chdir", ws,              # after the tmpfs mounts: a workspace under /home or /tmp stays visible
         *_protections(workspace),
         "--clearenv", "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin", "--setenv", "HOME", ws, "--setenv", "LANG", "C.UTF-8",
@@ -76,7 +80,7 @@ def sandbox_argv(workspace: Path, command: str, *, memory_mb: int = 0, processes
 
 
 async def run_sandboxed(workspace: Path, command: str, *, timeout: float = 120, max_output_bytes: int = 60_000,
-                        memory_mb: int = 0, processes: int = 0) -> ShellResult:
+                        memory_mb: int = 0, processes: int = 0, scratch: Path | None = None) -> ShellResult:
     workspace = Path(workspace).resolve()
-    argv = sandbox_argv(workspace, command, memory_mb=memory_mb, processes=processes)
+    argv = sandbox_argv(workspace, command, memory_mb=memory_mb, processes=processes, scratch=scratch)
     return await run_command(argv, cwd=str(workspace), env=dict(os.environ), timeout=timeout, max_output_bytes=max_output_bytes)
