@@ -2,11 +2,13 @@
 import secrets
 from pathlib import Path
 
+import deepagents.middleware.filesystem as framework_files
 import openai
-from deepagents.backends import CompositeBackend, FilesystemBackend
+from deepagents.backends import CompositeBackend
 from deepagents.middleware import FilesystemMiddleware, FilesystemPermission
 from deepagents.middleware.patch_tool_calls import PatchToolCallsMiddleware
 from langchain.agents import create_agent
+from langchain_core.messages import AIMessage, ToolMessage
 from langchain.agents.middleware import (AgentMiddleware, HumanInTheLoopMiddleware, ModelCallLimitMiddleware,
                                          ModelRetryMiddleware, ToolErrorMiddleware)
 
@@ -18,22 +20,61 @@ from vigil.compact import Compaction, ThinkingSent
 from vigil.config import Config
 from vigil.deliverables import DeliverableCheck
 from vigil.envsheet import HEADING as ENVIRONMENT
+from vigil.files import WorkspaceFiles
 from vigil.formatguard import FormatGuard
 from vigil.frame import Frame, make_frame
 from vigil.hosttool import make_run, make_run_host, scratch
 from vigil.index.lookup import make_lookup
 from vigil.model import LocalChat, make_model, silent
 from vigil.prompts import system_prompt
+from vigil.sandbox import home_inside, kept_read_only
 from vigil.repair import ToolCallRepair
 from vigil.skilltool import make_skill_tool
 
 FILE_TOOLS = ["ls", "read_file", "write_file", "edit_file", "glob", "grep"]
-PROTECTED = ["/.git/**", "/.env*", "/**/.env*"]
+
+# The framework's advice for a read cut to fit names an `execute` tool that vigil does not have, and set-aside results
+# under /.vigil/ are not visible to sandboxed commands; say what works here. ({file_path} is filled in by the framework.)
+framework_files.READ_FILE_TRUNCATION_MSG = (
+    "\n\n[Output was cut to fit. Read further lines with a larger offset. The rest of a line too long to show here "
+    "cannot be read with read_file: run the command that printed it again with its output piped through "
+    "`fold -w 2000` (or `jq .` for JSON); for a file in the workspace, use `run` with `fold`, `cut -c` or `jq`.]")
+GREP_DESCRIPTION = framework_files._GREP_TOOL_DESCRIPTION_WITHOUT_EXECUTE.replace(
+    "under the artifacts root (`/large_tool_results/` by default)", "under `/.vigil/large_tool_results/`")
+PROTECTED = ["/**/.git", "/**/.git/**", "/.env*", "/**/.env*"]     # every .git: a repository's folder, a worktree's file
 
 
 def _tool_error(exc: Exception, request) -> str:
     """Every exception raised by a tool goes back to the model as an error result instead of ending the run."""
     return f"`{request.tool_call['name']}` failed: {type(exc).__name__}: {exc}"
+
+
+def _reply(state) -> object:
+    """Which model reply the tool calls being run belong to: its message id (or position), None if unknown."""
+    messages = state.get("messages", []) if isinstance(state, dict) else getattr(state, "messages", [])
+    for index in range(len(messages) - 1, -1, -1):
+        if isinstance(messages[index], AIMessage):
+            return messages[index].id or index
+    return None
+
+
+class WorkspaceGone(AgentMiddleware):
+    """A workspace moved or deleted during the session is reported by every tool that works in it. Without this check
+    write_file created an empty folder at the old path and the session went on there, run_host included."""
+
+    TOOLS = (*FILE_TOOLS, "run", "run_host")
+
+    def __init__(self, workspace: Path) -> None:
+        super().__init__()
+        self._workspace = workspace
+
+    async def awrap_tool_call(self, request, handler):
+        call = request.tool_call
+        if call.get("name") in self.TOOLS and not self._workspace.is_dir():
+            return ToolMessage(f"Error: the workspace {self._workspace} no longer exists (moved or deleted during this "
+                               "session); nothing was done. Tell the engineer.", tool_call_id=call["id"],
+                               name=call["name"], status="error")
+        return await handler(request)
 
 
 class RealPaths(AgentMiddleware):
@@ -65,38 +106,59 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
     frame = frame or make_frame(cfg)
     model = model or make_model(cfg)
     allow = session_allow if session_allow is not None else set()
+    # When an allow was first seen: None for allows older than this agent, else the reply being resumed then. The
+    # predicate runs again when a run resumes, and must give the same answer: an allow given while the calls of one
+    # reply were being asked about ("a" to one of two identical calls) applies to later replies only, so the other
+    # call still gets the answer the engineer gave it.
+    granted: dict[tuple[str, str], object] = dict.fromkeys(allow)
 
     def needs_approval(request) -> bool:
         command = request.tool_call["args"].get("command")
-        return not isinstance(command, str) or (command, str(workspace)) not in allow
+        if not isinstance(command, str):                  # arguments of the wrong type are never run unasked
+            return True
+        key = (command, str(workspace))
+        if key not in allow:
+            return True
+        reply = _reply(request.state)
+        return reply is not None and granted.setdefault(key, reply) == reply
 
     # File tools see the workspace; tool output that is too long for the conversation is set aside in this session's
     # folder under the state directory and shown to the model as /.vigil/..., so nothing appears in the user's project.
     session_id = session_id or "agent-" + secrets.token_hex(4)
     artifacts = session_dir(cfg, session_id)
-    files = CompositeBackend(default=FilesystemBackend(root_dir=workspace, virtual_mode=True),
-                             routes={"/.vigil/": FilesystemBackend(root_dir=artifacts, virtual_mode=True),
+    files = CompositeBackend(default=WorkspaceFiles(workspace),
+                             routes={"/.vigil/": WorkspaceFiles(artifacts),
                                      # the same directory that sandboxed commands see as /tmp
-                                     "/tmp/": FilesystemBackend(root_dir=scratch(cfg), virtual_mode=True)},
+                                     "/tmp/": WorkspaceFiles(scratch(cfg))},
                              artifacts_root="/.vigil")
 
     gated: dict = {"run_host": {"allowed_decisions": ["approve", "reject"], "when": needs_approval}} if frame.run_host else {}
     if cfg.ask_writes:
         gated["write_file"] = gated["edit_file"] = {"allowed_decisions": ["approve", "reject"]}
 
+    # Started in ~ (or above it): the engineer's dot-files and dot-folders are not the model's to write, as in the sandbox.
+    # So are vigil's own config and state folders and what the home's dot-entries link to, where the workspace holds them.
+    home, own = home_inside(workspace), []
+    if home is not None:
+        prefix = "" if home == workspace else "/" + home.relative_to(workspace).as_posix()
+        own = [f"{prefix}/.*", f"{prefix}/.*/**"]
+    for kept in kept_read_only(workspace, Path(cfg.state_dir)):
+        own += [f"/{kept.relative_to(workspace.resolve()).as_posix()}", f"/{kept.relative_to(workspace.resolve()).as_posix()}/**"]
     environment = any(section.startswith(ENVIRONMENT) for section in frame.sections)
     middleware = [
         PatchToolCallsMiddleware(),      # a call left without a result (cancel, unanswered approval) gets one
         StepBudget(cfg.run_limit),       # outside the repair, so that it sees the reply after the repair
         ToolCallRepair(),
         FilesystemMiddleware(
-            backend=files, tools=FILE_TOOLS,
-            permissions=[FilesystemPermission(operations=["read", "write"], paths=PROTECTED, mode="deny")],
+            backend=files, tools=FILE_TOOLS, custom_tool_descriptions={"grep": GREP_DESCRIPTION},
+            permissions=[FilesystemPermission(operations=["read", "write"], paths=PROTECTED, mode="deny"),
+                         *([FilesystemPermission(operations=["write"], paths=own, mode="deny")] if own else [])],
             tool_token_limit_before_evict=4000),
         HumanInTheLoopMiddleware(gated, interrupt_mode="per_call"),
         ModelCallLimitMiddleware(run_limit=cfg.run_limit, exit_behavior="end"),
         Compaction(cfg, model, session_id, frame.reattach),
         ToolErrorMiddleware(_tool_error),
+        WorkspaceGone(workspace),
         RealPaths(workspace),
         # after RealPaths: it sees paths as the file tools do
         *([Annotations(cfg, scratch(cfg), artifacts, environment=environment)] if cfg.hints == "on" else []),

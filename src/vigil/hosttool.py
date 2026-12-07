@@ -8,7 +8,7 @@ from pathlib import Path
 from langchain_core.tools import BaseTool, tool
 
 from vigil.config import Config
-from vigil.sandbox import SHELL, run_sandboxed, tool_dirs
+from vigil.sandbox import SHELL, failed_start, run_sandboxed, tool_dirs
 from vigil.shell import ShellResult, run_command
 
 OUTPUT_BYTES = 60_000
@@ -47,9 +47,13 @@ def make_run(cfg: Config) -> BaseTool:
         "to the next call, so run work in the foreground and keep it short enough. Wrap experiments that could be slow "
         "in `timeout 20`. Very long output keeps its beginning and its end."))
     async def run(command: str) -> str:
-        return _format(await run_sandboxed(cfg.workspace, command, timeout=cfg.run_timeout, max_output_bytes=OUTPUT_BYTES,
-                                           memory_mb=cfg.sandbox_memory_mb, processes=cfg.sandbox_processes,
-                                           scratch=scratch(cfg), tools=tool_dirs(cfg.tool_dirs)))
+        result = await run_sandboxed(cfg.workspace, command, timeout=cfg.run_timeout, max_output_bytes=OUTPUT_BYTES,
+                                     memory_mb=cfg.sandbox_memory_mb, processes=cfg.sandbox_processes, scratch=scratch(cfg),
+                                     state_dir=Path(cfg.state_dir), tools=tool_dirs(cfg.tool_dirs))
+        if why := failed_start(result):
+            return (f"The sandbox could not start, so the command did not run ({why}). This is not a fault of the "
+                    "command; tell the engineer, `vigil doctor` shows the cause.")
+        return _format(result)
 
     return run
 

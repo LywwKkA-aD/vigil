@@ -1,10 +1,13 @@
-"""Commands run inside bubblewrap: no network, the file system read-only, only the workspace writable, `.git`
-read-only, the contents of `.env*` files hidden. Where a systemd user session exists, each command also gets a
+"""Commands run inside bubblewrap: no network, the file system read-only, only the workspace writable, every `.git`
+in it (the folder of a repository, the file of a worktree or submodule, at any depth) read-only, the contents of `.env*` files hidden. A workspace that holds the engineer's home folder (vigil started in ~ or /)
+keeps the home folder's dot-files and dot-folders read-only: shell start-up files, ~/.ssh, and vigil's own
+instructions and trust records under ~/.config and ~/.local, which no command may change without an approval. Where a systemd user session exists, each command also gets a
 memory and a process-count limit (a transient scope)."""
 import functools
 import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 from vigil.shell import ShellResult, run_command
@@ -31,6 +34,25 @@ SHELL = shutil.which("bash") or "/bin/sh"
 
 def sandbox_available() -> bool:
     return shutil.which("bwrap") is not None
+
+
+def failed_start(result: ShellResult) -> str | None:
+    """bwrap's own complaint when the sandbox did not start (the command never ran), else None."""
+    first = result.output.lstrip().partition("\n")[0]
+    return first.strip()[:200] if result.exit_code != 0 and first.startswith("bwrap: ") else None
+
+
+async def sandbox_problem() -> str | None:
+    """Why sandboxed commands cannot run on this machine, in one line for the engineer; None when the sandbox starts.
+    bwrap can be installed and still fail, for example when AppArmor forbids user namespaces."""
+    if not sandbox_available():
+        return "bwrap is not installed, so the run tool cannot work; install the bubblewrap package"
+    with tempfile.TemporaryDirectory(prefix="vigil-check-") as box:
+        result = await run_sandboxed(Path(box), "echo started", timeout=5, max_output_bytes=4000)
+    if result.exit_code == 0 and "started" in result.output:
+        return None
+    why = failed_start(result) or ("it did not answer within 5 s" if result.timed_out else f"exit code {result.exit_code}")
+    return f"the sandbox does not start here, so the run tool cannot work: {why}; `vigil doctor` shows more"
 
 
 _SCOPE = ["systemd-run", "--user", "--scope", "--quiet", "--collect"]
@@ -60,13 +82,64 @@ def limits_available() -> bool:
     return _scope() is not None
 
 
-def _protections(workspace: Path) -> list[str]:
-    args: list[str] = []
-    git = workspace / ".git"
-    if git.exists():
-        args += ["--ro-bind", str(git), str(git)]
+def home_inside(workspace: Path) -> Path | None:
+    """The engineer's home folder, if the workspace holds it."""
+    home = Path.home().resolve()
+    return home if home.is_relative_to(workspace) and home.is_dir() else None
+
+
+def _home_guard(workspace: Path) -> list[str]:
+    """The top level of the home folder read-only (no new ~/.bash_login either), its other entries writable again."""
+    home = home_inside(workspace)
+    if home is None:
+        return []
+    args = ["--ro-bind", str(home), str(home)]
+    try:
+        entries = sorted(os.scandir(home), key=lambda entry: entry.name)
+    except OSError:
+        return args
+    for entry in entries:
+        if not entry.name.startswith(".") and not entry.is_symlink():   # a link's target is not the home's to open
+            args += ["--bind", entry.path, entry.path]
+    return args
+
+
+def kept_read_only(workspace: Path, state_dir: Path | None = None) -> list[Path]:
+    """What no command or file tool may change although it lies in the workspace: vigil's own instructions, skills and
+    trust records (its config folder and state folder), and, when the workspace holds the home folder, what the home's
+    dot-files and dot-folders lead to when they are links (dot-files kept in ~/dotfiles, as stow does)."""
+    workspace = Path(workspace).resolve()
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "vigil"
+    default_state = Path(os.environ.get("VIGIL_STATE_DIR") or Path.home() / ".local/state/vigil")
+    candidates = [config, default_state, *([state_dir] if state_dir else [])]
+    home = home_inside(workspace)
+    if home is not None:
+        try:
+            candidates += [Path(entry.path) for entry in os.scandir(home) if entry.name.startswith(".") and entry.is_symlink()]
+        except OSError:
+            pass
+    kept: list[Path] = []
+    for candidate in candidates:
+        real = Path(os.path.realpath(candidate))
+        if (real.exists() and real.is_relative_to(workspace) and not workspace.is_relative_to(real)
+                and not (home and home.is_relative_to(real)) and real not in kept):
+            kept.append(real)
+    return kept
+
+
+def _protections(workspace: Path, state_dir: Path | None = None) -> list[str]:
+    args: list[str] = _home_guard(workspace)
+    for path in kept_read_only(workspace, state_dir):             # before the .env hiding below, which must stay on top
+        args += ["--ro-bind", str(path), str(path)]
     covered: set[str] = set()
     for root, dirs, files in os.walk(workspace):
+        for name in (*dirs, *files):
+            if name != ".git":
+                continue
+            target = os.path.realpath(os.path.join(root, name))     # a link: protect what it points to, if inside
+            if target not in covered and Path(target).is_relative_to(workspace) and os.path.exists(target):
+                covered.add(target)
+                args += ["--ro-bind", target, target]
         dirs[:] = [d for d in dirs if d not in _SKIP_DIRS]
         for name in files:
             if not name.startswith(".env"):
@@ -82,9 +155,14 @@ def _protections(workspace: Path) -> list[str]:
     return args
 
 
+# The largest file a sandboxed command may write: a runaway writer (`yes > out.txt`, a loop appending to a log) stops
+# with "File size limit exceeded" instead of filling the engineer's disk within the command's time limit.
+MAX_FILE_BYTES = 4 * 1024 ** 3
+
 # Runs the command ($1) with the shell ($0), then looks at the sandbox's own process table: everything in it except
 # the first process and this shell was left behind by the command, and all of it stops when this shell returns.
 _WRAPPER = (
+    f'ulimit -f {MAX_FILE_BYTES // 1024}; '          # in blocks of 1024 bytes in bash
     '"$0" -c "$1"; code=$?; left=0; '
     'for p in /proc/[0-9]*; do p=${p#/proc/}; [ "$p" = 1 ] || [ "$p" = "$$" ] || left=$((left+1)); done; '
     '[ "$left" -gt 0 ] && printf "\\n[note: %s process(es) left in the background were stopped when the command returned; '
@@ -92,7 +170,7 @@ _WRAPPER = (
 
 
 def sandbox_argv(workspace: Path, command: str, *, memory_mb: int = 0, processes: int = 0,
-                 scratch: Path | None = None, tools: tuple[Path, ...] = ()) -> list[str]:
+                 scratch: Path | None = None, state_dir: Path | None = None, tools: tuple[Path, ...] = ()) -> list[str]:
     """`scratch`: a directory to show as /tmp, so that files a command leaves there are still there for the next
     command; without it every command gets an empty /tmp. `tools`: directories of extra programs (see tool_dirs),
     shown read-only where they are, their bin and sbin put LAST on the PATH so that the system's programs win."""
@@ -113,14 +191,15 @@ def sandbox_argv(workspace: Path, command: str, *, memory_mb: int = 0, processes
         "--tmpfs", "/run", "--tmpfs", "/home", "--tmpfs", "/root",
         *[arg for folder in tools for arg in ("--ro-bind", str(folder), str(folder))],      # also after the tmpfs mounts
         "--bind", ws, ws, "--chdir", ws,              # after the tmpfs mounts: a workspace under /home or /tmp stays visible
-        *_protections(workspace),
+        *_protections(workspace, state_dir),
         "--clearenv", "--setenv", "PATH", path, "--setenv", "HOME", ws, "--setenv", "LANG", "C.UTF-8",
         "--", SHELL, "-c", _WRAPPER, SHELL, command]
 
 
 async def run_sandboxed(workspace: Path, command: str, *, timeout: float = 120, max_output_bytes: int = 60_000,
                         memory_mb: int = 0, processes: int = 0, scratch: Path | None = None,
-                        tools: tuple[Path, ...] = ()) -> ShellResult:
+                        state_dir: Path | None = None, tools: tuple[Path, ...] = ()) -> ShellResult:
     workspace = Path(workspace).resolve()
-    argv = sandbox_argv(workspace, command, memory_mb=memory_mb, processes=processes, scratch=scratch, tools=tools)
+    argv = sandbox_argv(workspace, command, memory_mb=memory_mb, processes=processes, scratch=scratch, state_dir=state_dir,
+                        tools=tools)
     return await run_command(argv, cwd=str(workspace), env=dict(os.environ), timeout=timeout, max_output_bytes=max_output_bytes)
