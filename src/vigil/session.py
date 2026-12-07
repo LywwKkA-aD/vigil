@@ -26,6 +26,7 @@ from vigil.compact import compact
 from vigil.config import Config
 from vigil.events import approval_event, stream_events
 from vigil.instructions import Found, add_to_frame, find
+from vigil import skills as skillset
 from vigil.model import make_model
 from vigil.remote import RemoteError, Tunnel
 
@@ -53,6 +54,7 @@ class Session:
         self.allow: set[tuple[str, str]] = set()          # (command, workspace) pairs allowed for this session
         self.frame = frame or make_frame(cfg)             # fixed for the life of the session
         self.instructions = Found()                       # the instruction files read at the start (in self.frame)
+        self.skills = skillset.Found()                    # the skills found at the start (their catalogue is in self.frame)
         self.agent = build_agent(cfg, saver, model=model, session_allow=self.allow, frame=self.frame, session_id=session_id)
         self._config = {"configurable": {"thread_id": session_id}, "recursion_limit": cfg.run_limit * 12 + 50}
         self._task: asyncio.Task | None = None
@@ -104,14 +106,15 @@ class Session:
         db = state / "checkpoints.sqlite"
         _private_file(db)
         async with AsyncSqliteSaver.from_conn_string(str(db)) as saver:
-            found = find(cfg)
-            # order of the prompt's sections: rules, environment, then the engineer's instructions
-            frame = add_to_frame(await probed_frame(cfg, interactive=interactive), found)
+            found, skills = find(cfg), skillset.find(cfg)
+            # order of the prompt's sections: rules, environment, skills, then the engineer's instructions
+            frame = add_to_frame(skillset.add_to_frame(await probed_frame(cfg, interactive=interactive), skills), found)
             session = cls(cfg, session_id, saver, log_path, model, frame)
-            session._tunnel, session.instructions = tunnel, found
+            session._tunnel, session.instructions, session.skills = tunnel, found, skills
             session._write({"type": "reopened" if known else "session", "id": session_id, "workspace": str(cfg.workspace),
                             "model": cfg.model, "instructions": [{"path": str(f.path), "sha256": f.digest, "cut": f.cut}
-                                                                 for f in found.files if f.loaded]})
+                                                                 for f in found.files if f.loaded],
+                            "skills": [{"name": f.name, "source": f.source, "sha256": f.digest} for f in skills.skills]})
             try:
                 yield session
             finally:

@@ -1,0 +1,61 @@
+"""The skill tool, and what the conversation holds of skills. A body reaches the model in one of three ways: as the
+result of the skill tool, in a note the engineer pinned to a request (/skill, --skill), or attached again after a
+compaction. All three are found from the messages themselves, so undo, retry, resume and compaction need no
+bookkeeping of their own: a body that is no longer in the conversation is not loaded."""
+from typing import Annotated
+
+from langchain.tools import ToolRuntime
+from langchain_core.messages import AnyMessage, HumanMessage, ToolMessage
+from langchain_core.tools import BaseTool, tool
+
+from vigil.checks import NOTE
+from vigil.reattach import NAMES, is_reattached
+
+TOOL = "skill"
+PINNED = "skill"                  # the NOTE value of a note that carries pinned skills
+SKILLS = "vigil_skills"           # additional_kwargs of that note: the names it carries
+PREFIX = "skill "                 # names of re-attached skills: "skill <name>"
+
+DESCRIPTION = ("Load a skill from the Skills list: a procedure for one kind of work. Returns its text; follow it where "
+               "it fits the request.")
+LOADED = "Skill {name} loaded. Follow it where it fits the request; the request wins where they differ."
+AGAIN = "Skill {name} is already loaded in this conversation; follow its text above. There is no need to load it again."
+UNKNOWN = 'There is no skill named "{name}". Skills: {names}.'
+PIN = "The engineer attached {what} to the request above. Follow it where it fits; the request wins where they differ."
+
+
+def block(skill) -> str:
+    return f'<skill name="{skill.name}">\n{skill.body}\n</skill>'
+
+
+def loaded(messages: list[AnyMessage]) -> list[str]:
+    """Names of the skills whose text is in these messages, in the order they arrived, each once."""
+    names: dict[str, None] = {}
+    for m in messages:
+        if isinstance(m, ToolMessage) and m.name == TOOL and isinstance(m.artifact, dict) and m.artifact.get(TOOL):
+            names.setdefault(str(m.artifact[TOOL]), None)
+        elif isinstance(m, HumanMessage) and m.additional_kwargs.get(NOTE) == PINNED:
+            for name in m.additional_kwargs.get(SKILLS) or []:
+                names.setdefault(str(name), None)
+        elif is_reattached(m):
+            for name in m.additional_kwargs.get(NAMES) or []:
+                if str(name).startswith(PREFIX):
+                    names.setdefault(str(name)[len(PREFIX):], None)
+    return list(names)
+
+
+def make_skill_tool(skills: tuple) -> BaseTool:
+    """`skills`: the session's catalogue, with the bodies read when it started."""
+    by_name = {s.name: s for s in skills}
+
+    @tool(TOOL, description=DESCRIPTION, response_format="content_and_artifact")
+    def skill(name: Annotated[str, "the skill's name as listed under Skills"], runtime: ToolRuntime) -> tuple[str, dict | None]:
+        wanted = name.strip().lower()
+        found = by_name.get(wanted)
+        if found is None:
+            return UNKNOWN.format(name=name.strip()[:80], names=", ".join(by_name)), None
+        if wanted in loaded((runtime.state or {}).get("messages", [])):
+            return AGAIN.format(name=wanted), None
+        return f"{LOADED.format(name=wanted)}\n{block(found)}", {TOOL: wanted}
+
+    return skill
