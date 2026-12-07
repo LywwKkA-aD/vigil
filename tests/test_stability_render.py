@@ -1,0 +1,110 @@
+"""What is drawn: answers, tool output, approvals and the /trust preview as the engineer sees them on the screen.
+Each test comes from a bug hunt and names the behaviour the engineer must be able to rely on."""
+import asyncio
+import fcntl
+import io
+import json
+import os
+import struct
+import sys
+import termios
+import time
+
+import pytest
+from rich.console import Console
+
+from tests.conftest import DOWN
+from tests.mockserver import MockServer
+from tests.ptyterm import PtyTerminal
+from tests.test_ui import screen_of
+from vigil.sandbox import sandbox_available
+from vigil.ui.approval import show
+from vigil.ui.render import Renderer
+
+pty_only = pytest.mark.skipif(not sandbox_available(), reason="bwrap is not installed")
+PASTE = "\x1b[200~{}\x1b[201~"          # what a terminal sends for a paste in bracketed paste mode
+
+
+def call(name, id="c1", **args):
+    return {"tool_calls": [{"id": id, "name": name, "arguments": json.dumps(args)}]}
+
+
+@pytest.fixture
+def launch(tmp_path):
+    terminals = []
+    (tmp_path / "ws").mkdir(exist_ok=True)
+
+    def start(url=DOWN, *extra, columns=120, rows=40):
+        env = {**os.environ, "VIGIL_STATE_DIR": str(tmp_path / "state"), "XDG_CONFIG_HOME": str(tmp_path / "cfg"),
+               "TERM": "xterm-256color"}
+        env.pop("NO_COLOR", None)
+        term = PtyTerminal([sys.executable, "-m", "vigil", "--workspace", str(tmp_path / "ws"), "--set", f"base_url={url}",
+                            "--set", f"embed_url={DOWN}", *extra], env, str(tmp_path), columns=columns, rows=rows)
+        terminals.append(term)
+        return term
+
+    yield start
+    for term in terminals:
+        term.close()
+
+
+class PacedServer(MockServer):
+    """Streams the content of each reply in small pieces with a pause between them, as a real server does."""
+
+    async def _chat(self, reader, writer, req):
+        self.requests.append(req)
+        text = self.script.pop(0)["content"]
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")
+        base = {"id": "x", "created": 0, "model": "m", "object": "chat.completion.chunk"}
+
+        async def send(delta, finish=None):
+            chunk = {**base, "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+            writer.write(b"data: " + json.dumps(chunk).encode() + b"\n\n")
+            await writer.drain()
+
+        await send({"role": "assistant", "content": ""})
+        for i in range(0, len(text), 7):
+            await send({"content": text[i:i + 7]})
+            await asyncio.sleep(0.005)
+        await send({}, "stop")
+        writer.write(b"data: [DONE]\n\n")
+        await writer.drain()
+
+
+async def wait_any(term, *needles, timeout=20.0):
+    for _ in range(int(timeout / 0.05)):
+        if any(needle in term.text() for needle in needles):
+            break
+        await asyncio.sleep(0.05)
+    return term.text()
+
+
+async def requests_reach(srv, count, timeout=20.0):
+    for _ in range(int(timeout / 0.05)):
+        if len(srv.requests) >= count:
+            return
+        await asyncio.sleep(0.05)
+
+
+def streamed(text, width, chunk=7):
+    """The screen after `text` streamed in pieces into a terminal `width` columns wide."""
+    out = io.StringIO()
+    renderer = Renderer(Console(file=out, force_terminal=True, color_system="standard", width=width, height=40), refresh_s=0)
+    for i in range(0, len(text), chunk):
+        renderer.feed({"type": "text_delta", "text": text[i:i + chunk]})
+    renderer.feed({"type": "done", "reason": "answer"})
+    return screen_of(out.getvalue(), width, 200)
+
+
+# ---- what sanitize lets through
+
+
+def test_model_text_with_a_lone_surrogate_is_drawn_without_an_error():
+    out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8", write_through=True)
+    renderer = Renderer(Console(file=out, force_terminal=True, width=80), refresh_s=0)
+    renderer.feed({"type": "tool_call", "id": "1", "name": "read_file", "args": {"file_path": "/report\udcff.txt"}})
+    renderer.feed({"type": "tool_result", "id": "1", "name": "read_file", "text": "secret finding", "ok": True})
+    renderer.feed({"type": "text_delta", "text": "The file /report\udcff.txt holds one finding.\n"})
+    renderer.feed({"type": "done", "reason": "answer"})
+    assert "/report\ufffd.txt holds one finding" in out.buffer.getvalue().decode()
+

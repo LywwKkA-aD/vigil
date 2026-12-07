@@ -15,7 +15,9 @@ _SEQUENCES = re.compile(
 # C0 controls except tab and newline, DEL, C1 controls, the characters that reorder displayed text, and the ones
 # that are invisible or break a line without being a newline (zero width, direction marks, separators, BOM).
 _CONTROLS = re.compile("[\x00-\x08\x0b-\x1f\x7f\x80-\x9f\u202a-\u202e\u2066-\u2069\u200b-\u200f\u2028\u2029\u2060\ufeff\u061c]")
+# A lone surrogate (a file name that is not UTF-8, a \\udXXX escape in JSON) cannot be written to a UTF-8 terminal at all.
+_SURROGATES = re.compile("[\ud800-\udfff]")
 
 
 def sanitize(text: str) -> str:
-    return _CONTROLS.sub("", _SEQUENCES.sub("", text.replace("\r\n", "\n")))
+    return _SURROGATES.sub("\ufffd", _CONTROLS.sub("", _SEQUENCES.sub("", text.replace("\r\n", "\n"))))
