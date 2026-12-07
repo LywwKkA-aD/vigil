@@ -1,10 +1,13 @@
 import hashlib
+import json
 import os
 
 from vigil.config import Config
 from vigil.frame import Frame
+from vigil.headless import run_task
 from vigil.instructions import CAP, add_to_frame, find, user_file
 from vigil.prompts import system_prompt
+from vigil.session import Session
 from vigil.trust import trust
 
 
@@ -168,3 +171,53 @@ def test_the_report_says_what_was_loaded_and_how_big_it_is(tmp_path):
     write_user("x" * 2000)
     [(line, warn)] = find(cfg).report()
     assert line == f"instructions: {user_file()} (2.0 KB)" and not warn
+
+
+async def test_a_session_freezes_its_instructions_for_every_request(mock_server, tmp_path):
+    srv = await mock_server([{"content": "one"}, {"content": "two"}, {"content": "three"}])
+    cfg = config(tmp_path, base_url=srv.url)
+    path = write_user("Reports go to out/.\n")
+    async with Session.open(cfg) as s:
+        [e async for e in s.send("first")]
+        path.write_text("Reports go to elsewhere/.\n")             # a change waits for the next session
+        [e async for e in s.send("second")]
+        s.reconfigure(reasoning_effort="off")
+        [e async for e in s.send("third")]
+        assert [f.shown for f in s.instructions.files if f.loaded] == [str(path)]
+    prompts = [r["messages"][0]["content"] for r in srv.requests]
+    assert "Reports go to out/." in prompts[0] and prompts[0] == prompts[1] == prompts[2]
+
+
+async def test_the_next_session_reads_the_file_again(mock_server, tmp_path):
+    srv = await mock_server([{"content": "one"}, {"content": "two"}])
+    cfg = config(tmp_path, base_url=srv.url)
+    path = write_user("Reports go to out/.\n")
+    async with Session.open(cfg) as s:
+        [e async for e in s.send("first")]
+    path.write_text("Reports go to elsewhere/.\n")
+    async with Session.open(cfg) as s:
+        [e async for e in s.send("second")]
+    assert "elsewhere/" in srv.requests[1]["messages"][0]["content"]
+
+
+async def test_a_run_without_a_terminal_uses_only_already_trusted_workspace_files(mock_server, tmp_path):
+    srv = await mock_server([{"content": "a"}, {"content": "b"}])
+    cfg = config(tmp_path, base_url=srv.url)
+    agents = cfg.workspace / "AGENTS.md"
+    agents.write_text("Use make check.\n")
+    await run_task(cfg, "go")
+    trust_file(cfg, agents)
+    await run_task(cfg, "go")
+    assert "make check" not in srv.requests[0]["messages"][0]["content"]
+    assert "make check" in srv.requests[1]["messages"][0]["content"]
+
+
+async def test_the_session_log_says_which_instruction_files_were_loaded(mock_server, tmp_path):
+    srv = await mock_server([])
+    cfg = config(tmp_path, base_url=srv.url)
+    path = write_user("rule\n")
+    (cfg.workspace / "AGENTS.md").write_text("not trusted\n")
+    async with Session.open(cfg) as s:
+        pass
+    head = json.loads((cfg.state_dir / "sessions" / f"{s.id}.jsonl").read_text().splitlines()[0])
+    assert head["instructions"] == [{"path": str(path), "sha256": hashlib.sha256(b"rule\n").hexdigest(), "cut": False}]
