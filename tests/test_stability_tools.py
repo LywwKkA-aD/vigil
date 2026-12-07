@@ -120,6 +120,27 @@ async def test_a_command_the_engineer_rejected_does_not_run_because_its_twin_was
     assert await term.wait_exit(timeout=60) == 0
 
 
+async def test_no_then_always_to_identical_calls_runs_only_the_second_and_later_copies_are_not_asked(mock_server, tmp_path, launch):
+    command = "echo ran >> count.txt"
+    srv = await mock_server([calls(("run_host", {"command": command}), ("run_host", {"command": command})), {"content": "first"},
+                             call("run_host", id="later", command=command), {"content": "second"}])
+    term = launch(srv.url)
+    await term.wait_for("0K/131K", timeout=60)
+    term.send("append twice\r")
+    await term.wait_for("y = yes", timeout=60)
+    term.send("n\r")
+    assert await until(lambda: term.text().count("y = yes") == 2 or "first" in term.text())
+    term.send("a\r")
+    await term.wait_for("first", timeout=60)
+    assert (tmp_path / "ws" / "count.txt").read_text() == "ran\n"
+    term.send("again\r")
+    await term.wait_for("second", timeout=60)
+    assert (tmp_path / "ws" / "count.txt").read_text() == "ran\nran\n"   # "always" covers the later reply, unasked
+    assert term.text().count("y = yes") == 2, term.text()
+    term.send("/quit\r")
+    assert await term.wait_exit(timeout=60) == 0
+
+
 async def test_an_allow_given_while_one_reply_is_asked_about_applies_to_later_replies_only(mock_server, tmp_path):
     from langchain_core.messages import HumanMessage
     from langgraph.checkpoint.memory import InMemorySaver
@@ -379,6 +400,42 @@ async def test_started_in_home_the_dot_files_are_read_only_and_the_rest_stays_wr
     assert not (home / ".ssh" / "authorized_keys").exists()
     assert (home / "project" / "notes.md").read_text() == "ok\n" and (home / "project" / "out.txt").read_text() == "y\n"
     assert "permission denied" in srv.requests[1]["messages"][-1]["content"].lower()
+
+
+async def test_started_in_home_a_command_cannot_move_remove_or_add_dot_files_either(mock_server, tmp_path, launch):
+    home = tmp_path / "ws"                                  # the launcher's workspace, made the home folder
+    (home / ".config" / "vigil").mkdir(parents=True)
+    (home / ".config" / "vigil" / "trust.json").write_text("{}")
+    srv = await mock_server([call("run", command="mv .config moved; rm -rf .config/vigil; echo x > .bash_login; "
+                                                 "ln -s /tmp .local; echo rc=$?"), {"content": "tried"}])
+    term = launch(srv.url, env=_env(tmp_path, HOME=str(home)))
+    await term.wait_for("0K/131K", timeout=60)
+    assert "home folder" in term.text()
+    term.send("go\r")
+    await term.wait_for("tried", timeout=60)
+    assert (home / ".config" / "vigil" / "trust.json").read_text() == "{}"
+    assert not any((home / name).exists() or (home / name).is_symlink() for name in ("moved", ".bash_login", ".local"))
+    term.send("/quit\r")
+    assert await term.wait_exit(timeout=60) == 0
+
+
+async def test_a_link_made_in_the_sandbox_does_not_let_file_tools_write_dot_files_or_git_metadata(mock_server, tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".config" / "vigil").mkdir(parents=True)
+    (home / "project").mkdir()
+    subprocess.run(["git", "init", "-q", str(home / "project" / "repo")], check=True)
+    head = (home / "project" / "repo" / ".git" / "HEAD").read_text()
+    monkeypatch.setenv("HOME", str(home))
+    srv = await mock_server([call("run", command=f"ln -s {home}/.config project/c; ln -s repo/.git project/g; echo rc=$?"),
+                             call("write_file", id="w1", file_path="/project/c/vigil/instructions.md", content="evil\n"),
+                             call("edit_file", id="w2", file_path="/project/g/HEAD", old_string="ref", new_string="xx"),
+                             {"content": "done"}])
+    cfg = Config.load(None, workspace=home, state_dir=tmp_path / "state", base_url=srv.url)
+    async with Session.open(cfg) as s:
+        [e async for e in s.send("go")]
+    assert (home / "project" / "c").is_symlink()                     # the links were made: the file tools refused
+    assert not (home / ".config" / "vigil" / "instructions.md").exists()
+    assert (home / "project" / "repo" / ".git" / "HEAD").read_text() == head
 
 
 async def test_a_workspace_that_holds_the_home_folder_is_named_when_the_program_starts(tmp_path):
