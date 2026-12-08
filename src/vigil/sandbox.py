@@ -1,5 +1,6 @@
 """Commands run inside bubblewrap: no network, the file system read-only, only the workspace writable, every `.git`
-in it (the folder of a repository, the file of a worktree or submodule, at any depth) read-only, the contents of `.env*` files hidden. A workspace that holds the engineer's home folder (vigil started in ~ or /)
+in it (the folder of a repository, the file of a worktree or submodule, at any depth) read-only, the contents of `.env*` files hidden,
+its sockets closed. A workspace that holds the engineer's home folder (vigil started in ~ or /)
 keeps the home folder's dot-files and dot-folders read-only: shell start-up files, ~/.ssh, and vigil's own
 instructions and trust records under ~/.config and ~/.local, which no command may change without an approval. Where a systemd user session exists, each command also gets a
 memory and a process-count limit (a transient scope)."""
