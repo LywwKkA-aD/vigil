@@ -19,7 +19,7 @@ from vigil.budget import StepBudget
 from vigil.checks import RanCodeCheck, RequirementCheck
 from vigil.compact import Compaction, ThinkingSent
 from vigil.config import Config
-from vigil.deliverables import DeliverableCheck, still_missing
+from vigil.deliverables import DeliverableCheck, LeftOver, still_missing
 from vigil.envsheet import HEADING as ENVIRONMENT
 from vigil.files import WorkspaceFiles
 from vigil.formatguard import FormatGuard
@@ -174,6 +174,8 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
         *([ThinkingSent()] if cfg.send_thinking == "all" else []),     # inside the retry: one report per request sent
         # FormatGuard before the checks: after_model hooks run in reverse order, so it sees only the accepted answer
         *([FormatGuard()] if cfg.answer_checks else []),
+        # after the checks in the order the hooks run: it tells what is left only on the answer that stands
+        *([LeftOver()] if cfg.answer_checks else []),
         # checks that may send an answer back: after ModelCallLimitMiddleware, see checks.steps_left
         *([RanCodeCheck(cfg.run_limit)] if cfg.check_ran_code else []),
         *([RequirementCheck(model, cfg.run_limit)] if cfg.check_requirements else []),

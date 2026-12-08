@@ -7,6 +7,7 @@ Values are not compared, extra keys are fine, and keys of nested objects are not
 
 Finding the example is conservative on purpose: a false find costs a model call and may mislead the model, a missed
 one costs nothing. The request is the engineer's text and is read here; the written file is read in the sandbox."""
+import bisect
 import json
 import re
 import shlex
@@ -22,10 +23,25 @@ _DEPTH = 5
 _FENCE = re.compile(r"^```[ \t]*([\w-]*)[ \t]*\n(.*?)^```[ \t]*$", re.S | re.M)
 _INLINE = re.compile(r"`(\{[^`\n]{2,}\})`")
 _JSON_NAME = re.compile(r"(?<![\w/.~:-])\.?\w[\w./-]*\.json(?![\w/-])")
+_CLOSE = re.compile(r"^```[ \t]*$", re.M)
+# Between the file's name and the example: what makes it doubtful that the example shows that file. Another file's name
+# (any kind, also ./x), a new heading, a negation (a counter-example), an entry (the example shows one entry, not the
+# file) or an input (what an API returns, what a file holds now).
+_OTHER_FILE = re.compile(r"[\w~/.-]*\w\.[A-Za-z]\w{1,9}(?![\w/-])")
+_DOUBT = re.compile(r"^#{1,6}[ \t]|n't\b|\b(?:not|never|no|wrong|bad|avoid|instead|old|each|every|per|entry|entries|item|"
+                    r"items|element|elements|record|records|row|rows|input|inputs|returns?|returned|response|responses|"
+                    r"existing|currently|source)\b", re.I | re.M)
 _ELLIPSIS = r"(?:\.\.\.|…)"
 TIMEOUT = 30
 _MOST = 5                                  # differences reported per file
 _MARK = "vigil-shape "
+
+
+def fenced(text: str, pattern: re.Pattern = _FENCE):
+    """The matches of a code-block pattern, read only up to the last closing fence: an opening fence with no closing one
+    after it matches nothing, and without the bound each one would scan the rest of the text (quadratic time)."""
+    end = max((m.end() for m in _CLOSE.finditer(text)), default=0)
+    return pattern.finditer(text, 0, end)
 
 
 def _placeholder(key: str) -> bool:
@@ -39,9 +55,26 @@ def shape(value: Any, depth: int = 0) -> dict | None:
         return {"t": "object", "keys": {key: shape(inner, depth + 1) for key, inner in value.items()
                                         if not _placeholder(key)} if depth < _DEPTH else {}}
     if isinstance(value, list):
-        inner = [item for item in value if isinstance(item, (dict, list))]
-        return {"t": "list", "item": shape(inner[0], depth + 1) if inner and depth < _DEPTH else None}
+        inner = [shape(item, depth + 1) for item in value if isinstance(item, (dict, list))] if depth < _DEPTH else []
+        return {"t": "list", "item": _common(inner) if inner and len(inner) == len(value) else None}
     return None
+
+
+def _common(shapes: list[dict]) -> dict | None:
+    """What all entries of an example list show: the keys they share (an empty object, "{...}", shows none), and
+    nothing where they differ in kind."""
+    if any(s["t"] != shapes[0]["t"] for s in shapes):
+        return None
+    if shapes[0]["t"] == "list":
+        items = [s["item"] for s in shapes]
+        return {"t": "list", "item": None if None in items else _common(items)}
+    shown = [s for s in shapes if s["keys"]] or shapes[:1]
+    keys = {}
+    for key in shown[0]["keys"]:
+        if all(key in s["keys"] for s in shown):
+            inner = [s["keys"][key] for s in shown]
+            keys[key] = None if None in inner else _common(inner)
+    return {"t": "object", "keys": keys}
 
 
 def _read(text: str) -> Any:
@@ -60,31 +93,43 @@ def _read(text: str) -> Any:
 
 def examples(request: str, paths: list[str]) -> dict[str, dict]:
     """{requested path: shape} for the requested JSON files whose example the request shows: a JSON object or list in
-    a code block (or an object in inline code) that follows the file's name closely, with no other JSON file named
-    in between. A file with two examples, or an example that could be another file's, gets none."""
+    a code block (or an object in inline code) that follows the file's name closely, with no other file named in
+    between. A file with two examples, or an example that could be another file's, an entry's, an input's or a
+    counter-example (see _DOUBT), gets none."""
     wanted = {path: Path(path).name for path in paths if path.lower().endswith(".json")}
     if not wanted:
         return {}
-    blocks = [(m.start(), m.end(), m[2]) for m in _FENCE.finditer(request) if m[1].lower() in ("", "json", "jsonc")]
-    inside = lambda at: any(start <= at < end for start, end, _ in blocks)                # noqa: E731
-    blocks += [(m.start(), m.end(), m[1]) for m in _INLINE.finditer(request) if not inside(m.start())]
-    found: dict[str, list[dict]] = {}
-    for start, _, text in sorted(blocks):
+    fences = [(m.start(), m.end(), m[2]) for m in fenced(request) if m[1].lower() in ("", "json", "jsonc")]
+    every = [(m.start(), m.end()) for m in fenced(request)]               # blocks of any language; in order, disjoint
+
+    def inside(at: int) -> bool:
+        i = bisect.bisect_right(every, (at, float("inf"))) - 1
+        return i >= 0 and at < every[i][1]
+
+    inline = [(m.start(), m.end(), m[1]) for m in _INLINE.finditer(request) if not inside(m.start())]
+    every = sorted([*every, *((start, end) for start, end, _ in inline)])
+    found: dict[str, list[dict | None]] = {}
+    for start, _, text in sorted([*fences, *inline]):
         if len(text) > _LARGEST or not text.lstrip().startswith(("{", "[")):
             continue
         names = [m for m in _JSON_NAME.finditer(request, max(0, start - NEAR), start) if not inside(m.start())]
         if not names:
             continue
         last = names[-1]
-        line = request.rfind("\n", 0, last.start()) + 1                     # two files named in one line: whose is it?
+        line = request.rfind("\n", max(0, start - NEAR), last.start()) + 1  # two files named in one line: whose is it?
         if len({m[0].lstrip("./") for m in names if m.start() >= line}) > 1:
             continue
-        owner = next((path for path, name in wanted.items() if last[0].lstrip("./") in (path.lstrip("./"), name)), None)
+        mentioned = last[0].lstrip("./")
+        owners = [path for path in wanted if path.lstrip("./") == mentioned] or [
+            path for path, name in wanted.items() if name == mentioned]
         value = _read(text)
-        if owner is None or not isinstance(value, (dict, list)):
+        if len(owners) != 1 or not isinstance(value, (dict, list)):
             continue
-        found.setdefault(owner, []).append(shape(value) or {})
-    return {path: shapes[0] for path, shapes in found.items() if len(shapes) == 1}
+        between = request[last.end():start]
+        doubt = _DOUBT.search(between) or any(not inside(last.end() + m.start()) for m in _OTHER_FILE.finditer(between))
+        # a doubtful example near the file leaves the file with none, as two examples do
+        found.setdefault(owners[0], []).append(None if doubt else shape(value) or {})
+    return {path: shapes[0] for path, shapes in found.items() if len(shapes) == 1 and shapes[0] is not None}
 
 
 # Runs in the sandbox: argv[1] is a JSON list of [path, shape]. Prints one marked JSON line [index, [differences]] per

@@ -20,9 +20,10 @@ from langchain.agents.middleware import AgentMiddleware, AgentState, hook_config
 from langchain_core.messages import HumanMessage, ToolMessage
 
 from vigil.checks import NOTE, _is_final, _notes, _run_messages, _text, steps_left
+from vigil.compact import REQUEST, SUMMARY
 from vigil.config import Config
 from vigil.sandbox import run_sandboxed
-from vigil.shape import examples, misshapen
+from vigil.shape import examples, fenced, misshapen
 from vigil.written import written
 
 KIND = "deliverables"
@@ -43,6 +44,7 @@ _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n")
 # "### 1. `report.json` (workspace root)": a heading that is a file name, a number before it, a remark in brackets after it
 _HEADING = re.compile(rf"^#{{1,6}}[ \t]+(?:\d+[.)][ \t]+)?{_PATH}[ \t]*(?:\([^()\n]*\))?[ \t]*$", re.M)
 _FENCED = re.compile(r"^```.*?^```[ \t]*$", re.S | re.M)
+LEFT = "vigil_left"                        # in the state: {"id": the answer's id, "unmet": [...]}, see LeftOver
 ABSENT = "vigil_absent"                    # in the state: the heading-named files that were not there when the request came
 MOST_NAMED = 8                             # missing files named in one step-budget note
 
@@ -112,11 +114,28 @@ def named(request: str) -> list[str]:
 
 def headed(request: str) -> list[str]:
     """Relative paths that a heading of the request consists of, in order, each once. Code blocks are not read."""
+    end = max((m.end() for m in fenced(request, _FENCED)), default=0)      # see shape.fenced: no quadratic time
     found: dict[str, None] = {}
-    for m in _HEADING.finditer(_FENCED.sub("", request)):
+    for m in _HEADING.finditer(_FENCED.sub("", request[:end]) + request[end:]):
         if ".." not in m.group(1).split("/"):
             found[m.group(1)] = None
+    if not found:
+        return []
+    # "## access.log" and then "the log is in logs/access.log": the heading describes a file that lives elsewhere
+    elsewhere = re.compile(r"(?<![\w~./-])((?:[\w~.-]*/)+)(" + "|".join(map(re.escape, found)) + r")(?![\w/-])")
+    for m in elsewhere.finditer(request):
+        if m.group(1) not in ("./", "/"):
+            found.pop(m.group(2), None)
     return list(found)
+
+
+def _request(run: list) -> str:
+    """The text of the run's request; when a compaction replaced it, the copy the summary keeps, not the summary, which
+    the model wrote."""
+    first = run[0]
+    if isinstance(first, HumanMessage) and first.additional_kwargs.get(SUMMARY):
+        return first.additional_kwargs.get(REQUEST) or ""
+    return _text(first)
 
 
 def _real(workspace: Path, path: str) -> Path | None:
@@ -174,12 +193,13 @@ def _rejected(run: list) -> bool:
 
 class DeliverableState(AgentState):
     vigil_absent: NotRequired[list[str]]
+    vigil_left: NotRequired[dict]
 
 
 def _requested(run: list, state) -> list[str]:
     """What the request asks for: the files its sentences name, and the files its headings name that were not there
     when it came."""
-    return list(dict.fromkeys([*named(_text(run[0])), *(state.get(ABSENT) or [])]))
+    return list(dict.fromkeys([*named(_request(run)), *(state.get(ABSENT) or [])]))
 
 
 def still_missing(cfg: Config, state) -> list[str]:
@@ -207,7 +227,7 @@ class DeliverableCheck(AgentMiddleware):
         run = _run_messages(state.get("messages") or [])
         workspace = Path(self.cfg.workspace).resolve()
         try:
-            absent = [p for p in (headed(_text(run[0])) if run else [])
+            absent = [p for p in (headed(_request(run)) if run else [])
                       if (real := _real(workspace, p)) is not None and not real.exists()]
         except OSError:
             absent = []
@@ -226,16 +246,16 @@ class DeliverableCheck(AgentMiddleware):
         missing = [] if _rejected(run) else [
             p for p in requested if (real := _real(workspace, p)) is not None and not real.exists()]
         bad = await broken(self.cfg, [*written(run, str(workspace)), *requested])
-        odd = await misshapen(self.cfg, {p: wanted for p, wanted in examples(_text(run[0]), requested).items()
+        odd = await misshapen(self.cfg, {p: wanted for p, wanted in examples(_request(run), requested).items()
                                          if p not in missing and p not in bad})
         if not missing and not bad and not odd:
             return None
         shapes = [f"`{p}`: {text}" for p, texts in odd.items() for text in texts]
         unmet = [f"`{p}` does not exist in the workspace" for p in missing] + [f"`{p}` {text}" for p, text in bad.items()] + shapes
         if _notes(run, KIND) or steps_left(state, self.limit) < 2:
-            # it went back once already, or no call is left to act on it: the engineer is told, the answer stands
-            runtime.stream_writer({"type": "check", "kind": KIND, "unmet": unmet, "left": True})
-            return None
+            # it went back once already, or no call is left to act on it: the engineer is told if the answer stands,
+            # which a later check may still send back (see LeftOver)
+            return {LEFT: {"id": last.id, "unmet": unmet}}
         lines = [f"- The request asks for `{p}`, which does not exist in the workspace." for p in missing]
         lines += [f"- `{p}` {text}." for p, text in bad.items()] + [f"- {text}." for text in shapes]
         if any(" has no `" in text or "there is no `" in text for text in shapes):
@@ -245,3 +265,17 @@ class DeliverableCheck(AgentMiddleware):
         note = "\n".join(["Before this answer is accepted:", *lines,
                           f"Fix {'this' if count == 1 else 'these'}, then give the final answer again."])
         return {"messages": [HumanMessage(note, additional_kwargs={NOTE: KIND})], "jump_to": "model"}
+
+
+class LeftOver(AgentMiddleware):
+    """Tells the engineer the problems DeliverableCheck could no longer send back, once the answer is accepted. It
+    comes before the checks in the middleware list (after_model hooks run in reverse order): an answer that another
+    check sends back does not stand, and the problems it had are not told."""
+    state_schema = DeliverableState
+
+    async def aafter_model(self, state, runtime):
+        last = (state.get("messages") or [None])[-1]
+        left = state.get(LEFT) or {}
+        if _is_final(last) and last.id is not None and left.get("id") == last.id:
+            runtime.stream_writer({"type": "check", "kind": KIND, "unmet": left.get("unmet") or [], "left": True})
+        return None
