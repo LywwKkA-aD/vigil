@@ -6,6 +6,7 @@ memory and a process-count limit (a transient scope)."""
 import functools
 import os
 import shutil
+import stat
 import subprocess
 import tempfile
 from pathlib import Path
@@ -187,30 +188,52 @@ def _protections(workspace: Path, state_dir: Path | None = None, tools: tuple[Pa
         args += ["--bind", str(folder), str(folder)]
     for path in kept:                                             # before the .env hiding below, which must stay on top
         args += ["--ro-bind", str(path), str(path)]
+    return args + _found(workspace)
+
+
+def _found(workspace: Path) -> list[str]:
+    """What a walk of the workspace finds: every .git read-only, and over every .env* file and every socket /dev/null.
+    A socket leads to a program outside the sandbox (an ssh ControlMaster socket in ~/.ssh opens sessions on the
+    engineer's servers), and a read-only mount does not stop a connect(); the sandbox has no network, so it has none
+    of these either. The .git binds come first: a later bind of a folder would show the files hidden in it again."""
+    repos: list[str] = []
+    hidden: list[str] = []
     covered: set[str] = set()
     system = {str(folder) for folder, _ in _system(workspace)}     # not shown in the sandbox as they are on the machine
-    for root, dirs, files in os.walk(workspace):
-        dirs[:] = [d for d in dirs if os.path.join(root, d) not in system]
-        for name in (*dirs, *files):
-            if name != ".git":
+    folders = [str(workspace)]
+    while folders:
+        try:
+            with os.scandir(folders.pop()) as listing:
+                entries = list(listing)
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                is_dir = entry.is_dir()                              # follows a link, as os.walk does
+                if entry.name == ".git":
+                    target = os.path.realpath(entry.path)            # a link: protect what it points to, if inside
+                    if target not in covered and Path(target).is_relative_to(workspace) and os.path.exists(target):
+                        covered.add(target)
+                        repos += ["--ro-bind", target, target]
+                    continue
+                if is_dir:
+                    if not entry.is_symlink() and entry.name not in _SKIP_DIRS and entry.path not in system:
+                        folders.append(entry.path)
+                elif entry.name.startswith(".env"):
+                    target = Path(os.path.realpath(entry.path))      # an .env that is a link: hide what it points to
+                    if not target.is_file() or str(target) in covered:
+                        continue
+                    if not target.is_relative_to(workspace) and any(target.is_relative_to(h) for h in _HIDDEN):
+                        continue                                     # not visible in the sandbox anyway
+                    covered.add(str(target))
+                    hidden += ["--ro-bind", "/dev/null", str(target)]
+                elif (not entry.is_file(follow_symlinks=False) and not entry.is_symlink()
+                      and stat.S_ISSOCK(entry.stat(follow_symlinks=False).st_mode) and entry.path not in covered):
+                    covered.add(entry.path)
+                    hidden += ["--ro-bind", "/dev/null", entry.path]
+            except OSError:
                 continue
-            target = os.path.realpath(os.path.join(root, name))     # a link: protect what it points to, if inside
-            if target not in covered and Path(target).is_relative_to(workspace) and os.path.exists(target):
-                covered.add(target)
-                args += ["--ro-bind", target, target]
-        dirs[:] = [d for d in dirs if d not in _SKIP_DIRS]
-        for name in files:
-            if not name.startswith(".env"):
-                continue
-            target = Path(os.path.realpath(os.path.join(root, name)))     # an .env that is a link: hide what it points to
-            inside = target.is_relative_to(workspace)
-            if not target.is_file() or str(target) in covered:
-                continue
-            if not inside and any(target.is_relative_to(hidden) for hidden in _HIDDEN):
-                continue                                                  # not visible in the sandbox anyway
-            covered.add(str(target))
-            args += ["--ro-bind", "/dev/null", str(target)]
-    return args
+    return repos + hidden
 
 
 # The largest file a sandboxed command may write: a runaway writer (`yes > out.txt`, a loop appending to a log) stops

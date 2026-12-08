@@ -108,3 +108,40 @@ print('run', os.path.exists('/run/user/%d' % os.getuid()))
     assert "shm False" in r.output and "sys True" in r.output and "run False" in r.output
     assert int(r.output.split("processes ")[1].split()[0]) < 10
     assert "left in the background" not in r.output
+
+
+CONNECT = """python3 -I -c "
+import socket, sys
+for path in sys.argv[1:]:
+    s = socket.socket(socket.AF_UNIX)
+    try:
+        s.connect(path); print('connected', path)
+    except OSError:
+        print('refused', path)
+" """
+
+
+@needs_sandbox
+async def test_a_command_cannot_reach_programs_through_the_sockets_in_the_workspace(tmp_path, monkeypatch):
+    """Started in ~, an ssh ControlMaster socket in ~/.ssh let a sandboxed command, run without approval, open sessions
+    on the engineer's servers: a read-only mount does not stop a connect(). A database socket in a project is the
+    same: the sandbox has no network, and a socket to a program outside it is network."""
+    import socket
+    home = home_below(monkeypatch, tmp_path, "home")
+    (home / ".ssh").mkdir()
+    listeners = []
+    for path in (home / ".ssh" / "cm-me@prod:22", home / "proj" / ".pg" / "s.PGSQL.5432"):
+        path.parent.mkdir(exist_ok=True)
+        listener = socket.socket(socket.AF_UNIX)
+        listener.bind(str(path))
+        listener.listen(1)
+        listeners.append(listener)
+    try:
+        r = await run_sandboxed(home, CONNECT + ".ssh/cm-me@prod:22 proj/.pg/s.PGSQL.5432; "
+                                "python3 -I -c \"import socket; s = socket.socket(socket.AF_UNIX); s.bind('proj/own.sock'); "
+                                "s.listen(1); c = socket.socket(socket.AF_UNIX); c.connect('proj/own.sock'); print('own ok')\"")
+    finally:
+        for listener in listeners:
+            listener.close()
+    assert "connected" not in r.output and r.output.count("refused") == 2
+    assert "own ok" in r.output                     # a socket the command makes itself works as before
