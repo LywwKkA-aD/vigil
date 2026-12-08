@@ -1,11 +1,14 @@
 """Tool-call repair: a broken or misplaced tool call never ends a turn silently.
 
-- A call the model wrote as text (`<tool_call>{...}</tool_call>`) is promoted to a real call only when the answer
-  is nothing but such blocks, or when there is no answer at all and the thinking ends with them; it must name a
-  declared tool and have JSON-object arguments. Markup that is quoted from a file or followed by more text is
-  never a call: text the model read must not become an action.
-- An answer that is nothing but such blocks on a request that declared no tools (the last step of a run) becomes
-  invalid calls too: raw markup is never the answer.
+- A call the model wrote as text is promoted to a real call only when the answer is nothing but such blocks, or when
+  there is no answer at all and the thinking ends with them; it must name a declared tool and have readable
+  arguments. Two forms are read: `<tool_call>{"name": ..., "arguments": {...}}</tool_call>` and
+  `<tool_call><function=NAME><parameter=KEY>VALUE</parameter></function></tool_call>`. Markup that is quoted from a
+  file or followed by more text is never a call: text the model read must not become an action.
+- An answer that is nothing but such blocks is never the answer. Blocks that cannot be run (a tool that does not
+  exist, arguments that cannot be read, a request that declared no tools: the last step of a run) become invalid
+  calls: nothing is executed and the model is asked again. A run on the real model once ended at call 70 of 150 with
+  such a block shown as its answer.
 - A reply none of whose calls fits its tool's parameters (a command sent as a list) gets invalid calls before
   approvals or tools see them. Next to a call that fits, such a call goes on, and the tool rejects it with its own error.
 - A reply whose only tool calls are invalid gets an error result for each and the model is asked again in the same
@@ -22,7 +25,13 @@ from langchain_core.messages.tool import invalid_tool_call, tool_call
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, ValidationError
 
-_MARKUP = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.S)
+# One block; the body is a JSON object, the parameter form, or (last) anything else, which is then unreadable.
+_MARKUP = re.compile(r"<tool_call>\s*(?:(\{.*?\})|<function=([^>\n]+)>(.*?)</function>|(.*?))\s*</tool_call>", re.S)
+_PARAMETER = re.compile(r"<parameter=([^>\n]+)>\n?(.*?)\n?</parameter>", re.S)
+_NAME = re.compile(r"[\w.-]{1,64}")
+UNREADABLE = "the call was written as text and could not be read: it needs the name of a tool and its arguments as a JSON object"
+NO_SUCH_TOOL = "there is no tool named `{name}`; the tools are: {tools}"
+NOT_ALONE = "another call in the same reply could not be run, so this one was not run either"
 NOTICE = ("Stopped: the model sent a broken tool call {n} times in a row and nothing was executed. "
           "Send the request again or rephrase it.")
 
@@ -101,24 +110,68 @@ def without_trailing_calls(text: str) -> str:
     return text[:_trailing(text)[1]].rstrip()
 
 
-def _calls_in(text: str, names: set[str] | None, *, whole: bool) -> list[dict]:
-    """Calls written as markup at the very end of the text. `whole`: there must be nothing else in the text.
-    Markup that is quoted, or followed by more text, is never a call. `names` None: any tool name."""
+def _typed(name: str, args: dict, schemas: dict[str, type[BaseModel]]) -> dict:
+    """Arguments read from the parameter form are all text. Where the tool's parameters do not take the text as it
+    is (a list, an object), the value is read as JSON; what still does not fit is left for the usual check."""
+    schema = schemas.get(name)
+    if schema is None:
+        return args
+    try:
+        schema.model_validate(args)
+        return args
+    except ValidationError as e:
+        misfits = {err["loc"][0] for err in e.errors() if err["loc"]}
+    except Exception:              # noqa: BLE001 - a schema that cannot judge leaves the arguments as they are
+        return args
+    typed = dict(args)
+    for key in misfits:
+        if isinstance(args.get(key), str):
+            try:
+                typed[key] = json.loads(args[key])
+            except ValueError:
+                pass
+    return typed
+
+
+def _read(block: re.Match, schemas: dict[str, type[BaseModel]]) -> tuple[str | None, dict | None]:
+    """(tool name, arguments) of one block; the arguments are None when they cannot be read, the name too when
+    there is none."""
+    as_json, name, parameters, _ = block.groups()
+    if as_json is not None:
+        try:
+            data = json.loads(as_json)
+        except json.JSONDecodeError:
+            return None, None
+        if not isinstance(data, dict) or not isinstance(data.get("name"), str):
+            return None, None
+        return data["name"], data["arguments"] if isinstance(data.get("arguments"), dict) else None
+    if name is None:
+        return None, None
+    name, found, rest = name.strip(), {}, parameters
+    for parameter in _PARAMETER.finditer(parameters):
+        found[parameter[1].strip()] = parameter[2]
+        rest = rest.replace(parameter[0], "", 1)
+    return name, None if rest.strip() else _typed(name, found, schemas)
+
+
+def _calls_in(text: str, names: set[str], schemas: dict[str, type[BaseModel]], *, whole: bool) -> tuple[list[dict], list[dict]]:
+    """Calls written as markup at the very end of the text, as (calls, invalid calls): all of them are calls when every
+    block names a declared tool and has readable arguments, otherwise all of them are invalid calls that say why.
+    `whole`: there must be nothing else in the text. Markup that is quoted, or followed by more text, is never a call."""
     text = (text or "").strip()
     blocks, end = _trailing(text)
     if not blocks or (whole and text[:end].strip()):
-        return []
-    found = []
-    for block in blocks:
-        try:
-            data = json.loads(block[1])
-        except json.JSONDecodeError:
-            return []
-        if (not isinstance(data, dict) or not isinstance(data.get("name"), str)
-                or (names is not None and data["name"] not in names) or not isinstance(data.get("arguments"), dict)):
-            return []
-        found.append(tool_call(name=data["name"], args=data["arguments"], id="call_" + uuid.uuid4().hex[:24]))
-    return found
+        return [], []
+    read = [_read(block, schemas) for block in blocks]
+    problems = [UNREADABLE if args is None else
+                None if name in names else
+                NO_SUCH_TOOL.format(name=name[:64], tools=", ".join(sorted(names))) if names else NO_TOOLS
+                for name, args in read]
+    ids = ["call_" + uuid.uuid4().hex[:24] for _ in read]
+    if not any(problems):
+        return [tool_call(name=name, args=args, id=i) for (name, args), i in zip(read, ids)], []
+    return [], [invalid_tool_call(name=name if name and _NAME.fullmatch(name) else "unknown", args="{}", id=i,
+                                  error=problem or NOT_ALONE) for (name, _), problem, i in zip(read, problems, ids)]
 
 
 def _is_broken(msg: Any) -> bool:
@@ -141,13 +194,15 @@ class ToolCallRepair(AgentMiddleware):
                 messages[i] = _checked(msg, schemas)
                 continue
             content = msg.content if isinstance(msg.content, str) else ""
-            if not names and (written := _calls_in(content, None, whole=True)):
-                messages[i] = msg.model_copy(update={"content": "", "invalid_tool_calls": [
-                    invalid_tool_call(name=c["name"], args="{}", id=c["id"], error=NO_TOOLS) for c in written]})
+            calls, invalid = _calls_in(content, names, schemas, whole=True)
+            source = "content"
+            if invalid:                    # raw markup is never the answer, and nothing of it runs
+                messages[i] = msg.model_copy(update={"content": "", "invalid_tool_calls": invalid})
                 continue
-            calls, source = _calls_in(content, names, whole=True), "content"
             if not calls and not content.strip():
-                calls, source = _calls_in(msg.additional_kwargs.get("reasoning_content") or "", names, whole=False), "reasoning"
+                # thinking may quote what the model read: only calls that can run as they are, never a note about them
+                calls, _ = _calls_in(msg.additional_kwargs.get("reasoning_content") or "", names, schemas, whole=False)
+                source = "reasoning"
             if calls:
                 messages[i] = _checked(msg.model_copy(update={
                     "tool_calls": calls, "content": "" if source == "content" else msg.content,

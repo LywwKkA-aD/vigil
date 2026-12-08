@@ -142,7 +142,9 @@ steps probing nor assumes tools that are absent. Only fixed sentences and versio
 two short side requests to the model. A failed side request skips the check; it never costs you the answer.
 
 An answer the server cut off or broke off, or a reply with only thinking, is never passed off as the answer: vigil
-says so and `/retry` asks again.
+says so and `/retry` asks again. A tool call the model wrote as text instead of sending it is run when it is the whole
+reply and names a tool there is; when it cannot be run (a tool that does not exist, arguments that cannot be read),
+nothing is executed and the model is asked again. Such text is never shown as the answer.
 
 ## Instruction files
 
