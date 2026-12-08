@@ -11,9 +11,10 @@ from dataclasses import dataclass
 from rich.cells import cell_len, set_cell_size
 from rich.console import Console, Group
 from rich.live import Live
-from rich.markdown import Heading, ListElement, Markdown
-from rich.segment import Segment, Segments
+from rich.markdown import CodeBlock, Heading, ListElement, Markdown
+from rich.segment import ControlType, Segment, Segments
 from rich.style import Style
+from rich.syntax import Syntax
 from rich.text import Text
 
 from vigil.ui import blocks
@@ -22,8 +23,12 @@ from vigil.ui.theme import Look
 from vigil.ui.theme import look as _look
 
 _FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
-_MARK = ("  ▄  ", " ▟█▙ ", "▟███▙")
-_GAUGE = 8
+_FLICKER = (1, 2, 1, 0, 1, 2, 2, 1, 0, 1)   # the tones the busy sign takes in turn, 0 deep, 1 ember, 2 core: a small fire
+# The logo's fire: 9 x 10 pixels (d deep, e ember, c core), drawn two pixels a cell with half blocks.
+FLAME = ("....d....", "...dd....", "...ded.d.", "..deeedd.", ".ddeeeed.",
+         ".deecceed", "ddeecceed", "ddeecceed", ".deeeeed.", "..ddddd..")
+HEADER_FIRE_WIDTH = 60      # narrower than this, the header is its lines of text without the fire
+_METER = 12
 _DECLINED = re.compile(r"User rejected the tool call for `[^`]*` with reason: (.*)", re.S)
 REJECTED = "The engineer did not approve this. Do not try it again unless asked; say what you would need instead."
 _EXIT = re.compile(r"\n?\[exit code (\d+)\]\s*$")
@@ -65,16 +70,21 @@ def _short(path, room: int = 60) -> str:
     return "…" + text[end:]
 
 
+def _meter_tone(cell: int) -> str:
+    """The tone of a filled cell of the context meter: the first third deep, then ember, then core."""
+    return "lo" if cell < _METER / 3 else "accent" if cell < 2 * _METER / 3 else "core"
+
+
 def toolbar(s: Status, look: Look, width: int, workspace) -> list[tuple[str, str]]:
     """The status bar under the input line, as styled pieces: the folder on the left; on the right how full the
     context is and how fast the model answers. Never wider than the terminal."""
     share = s.context_used / s.context_max if s.context_max else 0.0
-    full = min(_GAUGE, max(1 if s.context_used else 0, round(share * _GAUGE)))
-    level = "err" if share >= 0.9 else "warn" if share >= 0.7 else "accent"
-    right = [("class:dim", "ctx "), (f"class:{level}", "━" * full), ("class:border", "━" * (_GAUGE - full)),
-             ("class:dim", f" {s.context_used // 1000}K/{s.context_max // 1000}K")]
-    extras = ([f" · {s.tok_per_s:.0f} tok/s"] if s.tok_per_s else []) + \
-             ([f" · first token {s.first_token_s:.1f} s"] if s.first_token_s is not None else [])
+    full = min(_METER, max(1 if s.context_used else 0, round(share * _METER)))
+    right = [("class:dim", "ctx "), *[(f"class:{_meter_tone(i)}", "▰") if i < full else ("class:border", "▱")
+                                      for i in range(_METER)],
+             ("class:ink", f"  {s.context_used // 1000}K/{s.context_max // 1000}K")]
+    extras = ([f"   {s.tok_per_s:.0f} tok/s"] if s.tok_per_s else []) + \
+             ([f"   first token {s.first_token_s:.1f} s"] if s.first_token_s is not None else [])
     taken = sum(cell_len(text) for _, text in right)
     for extra in extras:
         if taken + cell_len(extra) <= width:
@@ -85,13 +95,52 @@ def toolbar(s: Status, look: Look, width: int, workspace) -> list[tuple[str, str
     return [("class:dim", left), ("", " " * max(0, width - taken - cell_len(left))), *right][:None if taken <= width else 0]
 
 
-def banner(look: Look, s: Status, workspace, version: str) -> Group:
-    """What the program shows when it starts."""
-    return Group(
-        Text.assemble((_MARK[0], look.hi), "  ", ("vigil", look.mark), (f" {version}", look.dim)),
-        Text.assemble((_MARK[1], look.accent), "  ", f"{sanitize(s.model)} · {s.effort} · {s.context_max // 1000}K context"),
-        Text.assemble((_MARK[2], look.lo), "  ", (f"{_short(workspace)} · /help for commands", look.dim)),
-    )
+def _fire(look: Look) -> list[Text]:
+    """The logo's fire as five rows of nine cells: a cell is a pixel above and one below."""
+    tones = dict(zip("dec", look.flame))
+    rows = []
+    for top, bottom in zip(FLAME[::2], FLAME[1::2]):
+        row = Text()
+        for a, b in zip(top, bottom):
+            if a == "." and b == ".":
+                row.append(" ")
+            elif b == ".":
+                row.append("▀", Style(color=tones[a]))
+            elif a == ".":
+                row.append("▄", Style(color=tones[b]))
+            elif tones[a] == tones[b]:
+                row.append("█", Style(color=tones[a]))
+            else:
+                row.append("▀", Style(color=tones[a], bgcolor=tones[b]))
+        rows.append(row)
+    return rows
+
+
+def _clip(text: str, room: int) -> str:
+    return text if cell_len(text) <= room else set_cell_size(text, max(0, room - 1)) + "…"
+
+
+def banner(look: Look, s: Status, workspace, version: str, width: int = 80, colour: bool = True) -> Group:
+    """What the program shows when it starts: the logo's fire beside the name and version, the model, the
+    workspace. Without the fire (only its lines of text) in a narrow window or a terminal without colour."""
+    model, effort, context = sanitize(s.model), sanitize(str(s.effort)), f"{s.context_max // 1000}K context"
+    lines = [Text.assemble(("vigil", look.ink + look.strong), (f"  {version}", look.dim)),
+             Text.assemble((model, look.ink), (f"   {effort}   {context}", look.dim)),
+             Text.assemble((_short(workspace), look.ink), ("   /help for commands", look.dim))]
+    if not colour or width < HEADER_FIRE_WIDTH:
+        return Group(*lines)
+    try:
+        room = width - 14                                   # "  ", nine cells of fire, "   "
+        help_ = "   /help for commands"
+        lines = [lines[0],
+                 Text.assemble((_clip(model, room - cell_len(f"   {effort}   {context}")), look.ink),
+                               (f"   {effort}   {context}", look.dim)),
+                 Text.assemble((_short(workspace, max(8, room - cell_len(help_))), look.ink), (help_, look.dim))]
+        rows = [Text.assemble("  ", fire, "   ", text, no_wrap=True, overflow="ellipsis")
+                for fire, text in zip(_fire(look), [Text(), *lines, Text()])]
+        return Group(Text(""), *rows, Text(""))
+    except Exception:  # noqa: BLE001 - a header that cannot be drawn is its lines of text
+        return Group(*lines)
 
 
 class _Busy:
@@ -104,16 +153,60 @@ class _Busy:
     def __rich_console__(self, console, options):
         now = time.monotonic()
         sign = _FRAMES[int(now * 10) % len(_FRAMES)] if self.animate else self.sign
+        tone = (self.look.lo, self.look.accent, self.look.core)[_FLICKER[int(now * 5) % len(_FLICKER)]] \
+            if self.animate else self.look.accent       # drawn at the pace of the spinner: no redraw of its own
         took = (f"  {now - self.since:.0f} s", self.look.dim) if self.animate else ""
-        yield Text.assemble((sign + " ", self.look.accent), self.body, took, no_wrap=True, overflow="ellipsis")
+        yield Text.assemble((sign + " ", tone), self.body, took, no_wrap=True, overflow="ellipsis")
 
 
 class _Heading(Heading):
-    """Headings at the left margin, without the centred box of the stock renderer."""
+    """Headings at the left margin, without the centred box of the stock renderer, behind an ember bar."""
 
     def __rich_console__(self, console, options):
-        self.text.justify = "left"
-        yield self.text
+        heading = Text.assemble(("▌ ", console.get_style("vigil.bar", default="none")), self.text)
+        heading.justify = "left"
+        yield heading
+
+
+def _fills(console: Console) -> bool:
+    """The terminal can be told to paint the rest of a line: colours, and escape sequences are welcome."""
+    return bool(console.is_terminal and console.color_system and not console.no_color and not console.is_dumb_terminal)
+
+
+class _Code(CodeBlock):
+    """A code block on the raised surface, from edge to edge with an empty raised row above and below. The surface
+    to the right of a line is painted by erasing the rest of the line with the surface's colour set, never by
+    writing blanks: a copied command must not carry blanks after its end (a shell line ending in a backslash breaks).
+    Where that cannot be done (no colour, not a terminal, a theme without the surface) the lines stand plain."""
+
+    def __rich_console__(self, console, options):
+        try:
+            rows = self._rows(console, options)
+        except Exception:  # noqa: BLE001 - drawn as the stock block then
+            yield from super().__rich_console__(console, options)
+            return
+        yield from rows
+
+    def _rows(self, console, options) -> list[Segments]:
+        code = str(self.text).rstrip()
+        width = max(1, options.max_width - 2)              # as wide as the stock block: one blank on either side
+        syntax = Syntax(code, self.lexer_name, theme=self.theme, word_wrap=True, padding=0)
+        lines = console.render_lines(syntax, options.update(width=width, height=None), pad=False)
+        surface = console.get_style("vigil.code_block", default="none")
+        fill = bool(surface.bgcolor) and _fills(console)
+        if not fill:
+            surface = Style()
+        # an empty row: the erase alone, or a blank that is trimmed later (a row with nothing is taken for the empty
+        # line Rich starts a list with). A code line is never as wide as the window, so the erase never meets a
+        # cursor that waits at the last column (where it would erase the last character).
+        end = [Segment("\x1b[K", Style(bgcolor=surface.bgcolor), [(ControlType.ERASE_IN_LINE, 0)])] if fill else []
+        empty = Segments([*(end or [Segment(" ")]), Segment.line()])
+        rows = [empty]
+        for line in lines:
+            line = _trimmed(line, blanks_too=True)
+            start = [Segment(" ", surface)] if line else []
+            rows.append(Segments([*start, *Segment.apply_style(line, surface), *end, Segment.line()]))
+        return [*rows, empty]
 
 
 class _List(ListElement):
@@ -132,7 +225,8 @@ class _List(ListElement):
 class _Markdown(Markdown):
     """Rich's Markdown, parsed as vigil.ui.blocks parses it: HTML as plain text, the link definitions printed earlier,
     the numbering of a list that was cut."""
-    elements = {**Markdown.elements, "heading_open": _Heading, "bullet_list_open": _List, "ordered_list_open": _List}
+    elements = {**Markdown.elements, "heading_open": _Heading, "bullet_list_open": _List, "ordered_list_open": _List,
+                "fence": _Code, "code_block": _Code}
 
     def __init__(self, markup: str, refs: dict | None = None, number: int | None = None, **options) -> None:
         super().__init__("", **options)
@@ -370,11 +464,11 @@ class Renderer:
         self._drawn_at = time.monotonic()
 
     def _render(self, text: str, number: int | None, refs: dict) -> list[list[Segment]]:
-        markdown = _Markdown(text, refs, number, hyperlinks=False, code_theme="ansi_dark")
+        markdown = _Markdown(text, refs, number, hyperlinks=False, code_theme=self.look.code_theme)
         lines = self.console.render_lines(markdown, pad=False)
         while lines and not "".join(segment.text for segment in lines[0]):
             lines.pop(0)                                  # Rich starts a list with an empty line; the gap decides
-        return lines
+        return [_trimmed(line) for line in lines]
 
     def _print_part(self, part: str, settled: blocks.Cut) -> None:
         """Print settled blocks for good, with the blank line between blocks that the whole answer would have."""
@@ -489,11 +583,12 @@ def _block(lines: list[list[Segment]]) -> Segments:
     return Segments([segment for line in lines for segment in (*line, Segment.line())])
 
 
-def _trimmed(line: list[Segment]) -> list[Segment]:
-    """A line of the live area without the blanks that pad it to the terminal's width: when the terminal is made
-    narrower, a padded line wraps, and the live area then takes more rows than it can clear."""
+def _trimmed(line: list[Segment], blanks_too: bool = False) -> list[Segment]:
+    """A line without the blanks that pad it to the terminal's width: when the terminal is made narrower, a padded
+    line of the live area wraps, and the live area then takes more rows than it can clear; and a copied line would
+    carry them. Blanks with a background colour stay (they are drawn), unless blanks_too."""
     line = list(line)
-    while line and not line[-1].control and not (line[-1].style and line[-1].style.bgcolor):
+    while line and not line[-1].control and (blanks_too or not (line[-1].style and line[-1].style.bgcolor)):
         text = line[-1].text.rstrip(" ")
         if text:
             line[-1] = Segment(text, line[-1].style)
