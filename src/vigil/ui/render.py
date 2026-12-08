@@ -82,7 +82,7 @@ def toolbar(s: Status, look: Look, width: int, workspace) -> list[tuple[str, str
     full = min(_METER, max(1 if s.context_used else 0, round(share * _METER)))
     right = [("class:dim", "ctx "), *[(f"class:{_meter_tone(i)}", "▰") if i < full else ("class:border", "▱")
                                       for i in range(_METER)],
-             ("class:ink", f"  {s.context_used // 1000}K/{s.context_max // 1000}K")]
+             ("", f"  {s.context_used // 1000}K/{s.context_max // 1000}K")]
     extras = ([f"   {s.tok_per_s:.0f} tok/s"] if s.tok_per_s else []) + \
              ([f"   first token {s.first_token_s:.1f} s"] if s.first_token_s is not None else [])
     taken = sum(cell_len(text) for _, text in right)
@@ -124,18 +124,17 @@ def banner(look: Look, s: Status, workspace, version: str, width: int = 80, colo
     """What the program shows when it starts: the logo's fire beside the name and version, the model, the
     workspace. Without the fire (only its lines of text) in a narrow window or a terminal without colour."""
     model, effort, context = sanitize(s.model), sanitize(str(s.effort)), f"{s.context_max // 1000}K context"
-    lines = [Text.assemble(("vigil", look.ink + look.strong), (f"  {version}", look.dim)),
-             Text.assemble((model, look.ink), (f"   {effort}   {context}", look.dim)),
-             Text.assemble((_short(workspace), look.ink), ("   /help for commands", look.dim))]
+    lines = [Text.assemble(("vigil", look.strong), (f"  {version}", look.dim)),
+             Text.assemble(model, (f"   {effort}   {context}", look.dim)),
+             Text.assemble(_short(workspace), ("   /help for commands", look.dim))]
     if not colour or width < HEADER_FIRE_WIDTH:
         return Group(*lines)
     try:
         room = width - 14                                   # "  ", nine cells of fire, "   "
         help_ = "   /help for commands"
         lines = [lines[0],
-                 Text.assemble((_clip(model, room - cell_len(f"   {effort}   {context}")), look.ink),
-                               (f"   {effort}   {context}", look.dim)),
-                 Text.assemble((_short(workspace, max(8, room - cell_len(help_))), look.ink), (help_, look.dim))]
+                 Text.assemble(_clip(model, room - cell_len(f"   {effort}   {context}")), (f"   {effort}   {context}", look.dim)),
+                 Text.assemble(_short(workspace, max(8, room - cell_len(help_))), (help_, look.dim))]
         rows = [Text.assemble("  ", fire, "   ", text, no_wrap=True, overflow="ellipsis")
                 for fire, text in zip(_fire(look), [Text(), *lines, Text()])]
         return Group(Text(""), *rows, Text(""))

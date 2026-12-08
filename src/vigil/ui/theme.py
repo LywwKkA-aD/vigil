@@ -45,7 +45,7 @@ class Look:
     rem: Style
     core: Style
     raised: Style          # text on the raised surface: inline code and code blocks; no colour at all in `terminal`
-    ink: Style             # the text colour of the theme, or none (the terminal's own)
+    ink: Style             # the text colour on the raised surface, or none (the terminal's own)
     mark: Style            # the prompt sign and the sign in front of the user's own messages
     strong: Style          # tool names, the user's own words
     flame: tuple           # the fire's three tones (deep, ember, core) as colour names
@@ -68,7 +68,7 @@ def look(name: str = DEFAULT) -> Look:
     styles = {role: Style(color=colour) for role, colour in palette.items() if role not in ("raised", "ink")}
     accent = palette["accent"]
     raised = Style(color=palette["ink"], bgcolor=palette["raised"])
-    heading = Style(color=palette["ink"], bold=True)
+    heading = Style(bold=True)             # in the terminal's own text colour: readable whatever its background
     markdown = Theme({
         "markdown.h1": heading, "markdown.h2": heading, "markdown.h3": heading, "markdown.h4": heading,
         "markdown.h5": heading, "markdown.h6": heading, "vigil.bar": Style(color=accent),

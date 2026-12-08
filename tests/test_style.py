@@ -201,7 +201,7 @@ def test_code_printed_to_something_that_is_not_a_terminal_has_no_escape_sequence
 
 def test_a_heading_is_bold_in_the_text_colour_behind_an_ember_bar_and_bullets_are_ember():
     raw = answered("## What I changed\n\n- one\n- two\n")
-    assert "\x1b[38;2;255;130;4m▌ \x1b[0m\x1b[1;38;2;245;244;239mWhat I changed" in raw
+    assert "\x1b[38;2;255;130;4m▌ \x1b[0m\x1b[1mWhat I changed" in raw
     assert "\x1b[38;2;255;130;4m • \x1b[0m" in raw
 
 
