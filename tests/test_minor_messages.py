@@ -135,3 +135,19 @@ async def test_a_requirement_whose_write_the_engineer_rejected_is_not_sent_back(
             if m["role"] == "user" and m["content"].startswith("Before this answer is accepted")]
     assert sent == []
     assert [e for e in events if e["type"] == "answer"][-1]["text"] == "You declined the write; the result is: no hosts."
+
+
+# ---- 5. a file with CR-only line endings (classic Mac OS, some exports)
+
+def test_an_edit_over_several_lines_of_a_cr_only_file_is_found_and_keeps_its_line_endings(tmp_path):
+    """read_file shows the lines split, so the model's old text has LF where the file has CR: "not found"."""
+    from vigil.files import WorkspaceFiles
+    files = WorkspaceFiles(tmp_path)
+    (tmp_path / "old.csv").write_bytes(b"host,port\ra,22\rb,80 \xff\r")
+    assert files.edit("/old.csv", "host,port\na,22\n", "host,port\na,2222\nc,443\n").error is None
+    assert (tmp_path / "old.csv").read_bytes() == b"host,port\ra,2222\rc,443\rb,80 \xff\r"
+    assert files.edit("/old.csv", "c,443", "c,443\nd,8443").error is None       # a one-line edit adding lines
+    assert (tmp_path / "old.csv").read_bytes() == b"host,port\ra,2222\rc,443\rd,8443\rb,80 \xff\r"
+    (tmp_path / "mixed.txt").write_bytes(b"one\r\ntwo\rthree\rfour\n")             # a lone CR among other ends
+    assert files.edit("/mixed.txt", "two\nthree", "2\n3").error is None
+    assert (tmp_path / "mixed.txt").read_bytes() == b"one\r\n2\r3\rfour\n"

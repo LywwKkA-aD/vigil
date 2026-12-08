@@ -8,6 +8,7 @@ network mount) cannot keep the program from exiting."""
 import asyncio
 import errno
 import os
+import re
 import stat
 import tempfile
 import threading
@@ -219,7 +220,11 @@ class WorkspaceFiles(FilesystemBackend):
             windows = "\r\n" in text and text.count("\n") == text.count("\r\n")      # every line ends in CRLF
             crlf = "\r\n" in text and "\n" in old or windows and "\n" in new
             tries = [(old.replace("\n", "\r\n"), new.replace("\n", "\r\n"))] if crlf else []
-            for old, new in [*tries, (old, new)]:          # the file's CRLF first; LF parts of a mixed file next
+            lone = re.search(r"\r(?!\n)", text) is not None                       # a line that ends in CR only
+            mac = lone and "\n" not in text                                         # every line ends in CR only
+            if lone and "\n" in old or mac and "\n" in new:
+                tries.append((old.replace("\n", "\r"), new.replace("\n", "\r")))
+            for old, new in [*tries, (old, new)]:          # the file's CRLF, then its CR; LF parts of a mixed file last
                 result = perform_string_replacement(text, old, new, replace_all)
                 if not isinstance(result, str):
                     break
