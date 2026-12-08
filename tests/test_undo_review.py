@@ -7,6 +7,7 @@ import stat
 from tests.test_session import collect, config
 from tests.test_undo import actions, change, journal, tool, ws  # noqa: F401 - ws is a fixture
 from vigil.session import Session
+from vigil.ui.app import undo_lines
 from vigil.undo import Journal, Step
 
 
@@ -158,6 +159,13 @@ def test_a_request_whose_record_could_not_be_made_is_not_counted_as_the_one_befo
     steps = {s.path: s for s in j.plan("r2")}
     assert {p: s.action for p, s in steps.items()} == {"two.txt": "delete", "kept.txt": "skip"}
     assert steps["kept.txt"].reason == "no copy could be kept"
+
+
+# ---- the terminal's words
+
+def test_every_reason_shown_is_made_safe_for_the_terminal():
+    lines = undo_lines([Step("a.txt", "skip", "no copy could be kept\x1b[2J\x1b]0;title\x07", None)])
+    assert "\x1b" not in "".join(lines) and "\x07" not in "".join(lines)
 
 
 def test_the_journal_folders_are_private_even_when_made_by_a_permissive_umask(tmp_path, ws):
