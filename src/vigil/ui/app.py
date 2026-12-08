@@ -262,6 +262,8 @@ class App:
             except (OSError, ValueError):
                 return
             self._read_typed_keys()
+            if self._input.closed:                  # the terminal has gone: nothing more will come
+                return
 
     def _continued(self, prompts: list[PromptSession]) -> None:
         """SIGCONT: the shell let vigil go on (fg) and may have put the terminal back in its normal mode, where Enter
