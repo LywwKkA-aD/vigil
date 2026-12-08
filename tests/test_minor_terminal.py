@@ -575,3 +575,19 @@ async def test_sigterm_while_vigil_ends_cuts_the_slow_close_short(mock_server, t
         assert "Traceback" not in term.raw and database_is_whole(tmp_path)
     finally:
         term.close()
+
+
+# ---- a terminal that has gone at the end
+
+@pytest.mark.parametrize("command", [["--help"], ["skills"]])
+def test_output_to_a_terminal_that_has_gone_ends_without_a_traceback(tmp_path, command):
+    import pty
+    master, slave = pty.openpty()
+    os.close(master)                                # the window was closed: writing to the terminal gives EIO
+    with open(tmp_path / "err", "w") as err:
+        done = subprocess.run([sys.executable, "-m", "vigil", *command], stdin=slave, stdout=slave, stderr=err,
+                              env=environment(tmp_path), cwd=tmp_path, timeout=60)
+    os.close(slave)
+    told = (tmp_path / "err").read_text()
+    assert "Traceback" not in told and "Exception ignored" not in told, told
+    assert done.returncode == 0

@@ -11,12 +11,26 @@ def main() -> None:
     try:
         from vigil.cli import main as cli_main
         code = cli_main()
-        if sys.stdout is not None:
-            sys.stdout.flush()         # a reader that has gone (| head -1) shows here, not as Python's complaint at exit
     except KeyboardInterrupt:          # Ctrl-C while the program loads: leave without a traceback
         code = 130
     except BrokenPipeError:            # the reader of the output has gone: the rest of it is not wanted
-        from vigil.cli import quiet_stdout
-        quiet_stdout()
         code = 141                     # as a program stopped by SIGPIPE
-    raise SystemExit(code)
+    raise SystemExit(_end(code))
+
+
+def _end(code):
+    """Print what is still buffered. A reader that has gone (| head -1: a broken pipe) or a terminal that has gone
+    (EIO: its window was closed) shows here, not as a traceback or as Python's complaint at exit: what is left goes
+    to /dev/null."""
+    try:
+        if sys.stdout is not None:
+            sys.stdout.flush()
+        if code != 141:
+            return code
+    except BrokenPipeError:
+        code = 141
+    except OSError:
+        pass
+    from vigil.cli import quiet_stdout
+    quiet_stdout()
+    return code
