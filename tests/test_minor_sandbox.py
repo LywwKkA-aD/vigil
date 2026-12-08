@@ -145,3 +145,49 @@ async def test_a_command_cannot_reach_programs_through_the_sockets_in_the_worksp
             listener.close()
     assert "connected" not in r.output and r.output.count("refused") == 2
     assert "own ok" in r.output                     # a socket the command makes itself works as before
+
+
+@needs_sandbox
+@pytest.mark.parametrize("slow_part", ["_found", "limits_available"])
+async def test_esc_and_ctrl_c_are_not_kept_waiting_while_a_command_is_prepared(tmp_path, monkeypatch, slow_part):
+    """Each sandboxed command walked the whole workspace in the event loop (1-4 s in a home folder, 7 s in /), and the
+    first check for systemd limits ran there too: keys and Ctrl-C waited until it was over. The preparation now runs
+    beside the event loop, and stopping the command while it runs stops it before it starts."""
+    import asyncio
+    import threading
+    import time
+    import vigil.sandbox as sandbox
+    release, finished = threading.Event(), threading.Event()
+    original = getattr(sandbox, slow_part)
+
+    def slow(*args, **kwargs):
+        try:
+            release.wait(5)
+            return original(*args, **kwargs)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(sandbox, slow_part, slow)
+    task = asyncio.ensure_future(run_sandboxed(tmp_path, "echo ran > ran.txt", memory_mb=200))
+    started = time.monotonic()
+    await asyncio.sleep(0.2)
+    assert time.monotonic() - started < 2                     # the event loop went on meanwhile
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 2)
+    release.set()
+    assert await asyncio.to_thread(finished.wait, 10)
+    assert not (tmp_path / "ran.txt").exists()                # stopped before it started
+
+
+@needs_sandbox
+async def test_what_one_command_makes_is_protected_in_the_next_one(tmp_path):
+    """The walk is as fresh as before: a repository, an .env file and a socket made by one command are protected in
+    the next."""
+    first = await run_sandboxed(tmp_path, "mkdir -p sub/.git && echo ref > sub/.git/HEAD && echo KEY=secret > sub/.env "
+                                          "&& python3 -I -c \"import socket, os; s = socket.socket(socket.AF_UNIX); "
+                                          "s.bind('sub/s.sock')\" && echo made")
+    assert "made" in first.output
+    r = await run_sandboxed(tmp_path, "echo evil > sub/.git/HEAD; cat sub/.env; echo; " + CONNECT.strip() + " sub/s.sock")
+    assert (tmp_path / "sub" / ".git" / "HEAD").read_text() == "ref\n"
+    assert "secret" not in r.output and "refused sub/s.sock" in r.output

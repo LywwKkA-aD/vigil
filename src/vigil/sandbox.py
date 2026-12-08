@@ -281,7 +281,14 @@ def sandbox_argv(workspace: Path, command: str, *, memory_mb: int = 0, processes
 async def run_sandboxed(workspace: Path, command: str, *, timeout: float = 120, max_output_bytes: int = 60_000,
                         memory_mb: int = 0, processes: int = 0, scratch: Path | None = None,
                         state_dir: Path | None = None, tools: tuple[Path, ...] = ()) -> ShellResult:
-    workspace = Path(workspace).resolve()
-    argv = sandbox_argv(workspace, command, memory_mb=memory_mb, processes=processes, scratch=scratch, state_dir=state_dir,
-                        tools=tools)
-    return await run_command(argv, cwd=str(workspace), env=dict(os.environ), timeout=timeout, max_output_bytes=max_output_bytes)
+    # The walk of the workspace (seconds in a home folder) and the first check for systemd limits run beside the event
+    # loop, afresh for every command: keys and Ctrl-C are answered meanwhile, and stopping here stops before the start.
+    from vigil.files import detached                  # here: deepagents, which it imports, is slow to load for `vigil tools`
+
+    def prepare() -> tuple[Path, list[str]]:
+        resolved = Path(workspace).resolve()
+        return resolved, sandbox_argv(resolved, command, memory_mb=memory_mb, processes=processes, scratch=scratch,
+                                      state_dir=state_dir, tools=tools)
+
+    resolved, argv = await detached(prepare)
+    return await run_command(argv, cwd=str(resolved), env=dict(os.environ), timeout=timeout, max_output_bytes=max_output_bytes)
