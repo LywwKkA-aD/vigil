@@ -15,7 +15,10 @@ Enter sends, Alt-Enter (or Ctrl-J) starts a new line. Esc or Ctrl-C stops what i
 `/retry` asks again.
 
 Keys typed while vigil is busy are dropped, on purpose: nothing you typed before a question was on screen can answer
-it, and nothing is sent to the model unseen.
+it, and nothing is sent to the model unseen. Ctrl-Z suspends vigil like any terminal program (`fg` brings it back).
+
+A tool call that was running when you stopped keeps its line, marked as stopped: the command may have changed files
+before it was killed. An approved host command shows that it is running until it ends.
 
 | Command | What it does |
 |---|---|
@@ -34,7 +37,8 @@ it, and nothing is sent to the model unseen.
 ## What the model can do
 
 - **File tools** in the workspace. `.git` (also in nested repositories) and `.env*` are refused; images, audio, video
-  and PDF are not loaded into the conversation; edits keep the file's line endings and bytes.
+  and PDF are not loaded into the conversation; edits keep the file's line endings and bytes. An edit that cannot be
+  written whole (a full disk) leaves the file as it was.
 - **`run`**: a bash command in a sandbox (bubblewrap): no network, only the workspace and a private `/tmp` writable,
   limits on time (`run_timeout`, 120 s), memory, processes and file size. Nothing keeps running between commands.
 - **`run_host`**: a command outside the sandbox, only after you approve the exact command (y, n, or "always" for
@@ -51,6 +55,9 @@ The sandbox sees the system's programs. Extra command-line tools are taken from 
 inside the sandbox and put last on its `PATH`, so the system's programs win:
 
     tool_dirs = "auto"     # auto: the Homebrew prefix when there is one | off | "/opt/tools:/another/dir"
+
+A tool directory is refused when it would show the sandbox what it hides (your home folder, `/home`, `/`, `/run`),
+and one that lies inside the workspace is read-only for the model like the others.
 
 `vigil tools` lists a catalogue of programs useful for DevSecOps work (yq, gawk, shellcheck, hadolint, kubectl, helm,
 kustomize, kubeconform, opentofu, gitleaks, semgrep, trivy, grype, syft, cosign, opa, conftest, step, …) and says
@@ -168,3 +175,6 @@ A comparable run switches off what depends on the person and the machine:
 workspace, limits), ripgrep, the sandbox tools, the state directory, the workspace, the remote machine, the model and
 embedding servers, the document index, instruction files and skills. Messages at a failure say what happened and
 what to do; a Python traceback on screen is a bug.
+
+A full disk does not end a session: the answer is still shown, and vigil says once that the session log could not be
+written. `/untrust` also withdraws trust from workspace skills that are not on disk right now (another git branch).
