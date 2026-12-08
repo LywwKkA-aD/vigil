@@ -40,10 +40,13 @@ def sandbox_available() -> bool:
     return shutil.which("bwrap") is not None
 
 
+_REFUSED = "sandbox: "                                # vigil's own reason not to start the sandbox, as bwrap's has "bwrap: "
+
+
 def failed_start(result: ShellResult) -> str | None:
-    """bwrap's own complaint when the sandbox did not start (the command never ran), else None."""
+    """bwrap's own complaint (or vigil's) when the sandbox did not start (the command never ran), else None."""
     first = result.output.lstrip().partition("\n")[0]
-    return first.strip()[:200] if result.exit_code != 0 and first.startswith("bwrap: ") else None
+    return first.strip()[:200] if result.exit_code != 0 and first.startswith(("bwrap: ", _REFUSED)) else None
 
 
 async def sandbox_problem() -> str | None:
@@ -275,7 +278,22 @@ def sandbox_argv(workspace: Path, command: str, *, memory_mb: int = 0, processes
         *[arg for _, args in _system(workspace, scratch) for arg in args],
         *_protections(workspace, state_dir, tools),
         "--clearenv", "--setenv", "PATH", path, "--setenv", "HOME", ws, "--setenv", "LANG", "C.UTF-8",
-        "--", SHELL, "-c", _WRAPPER, SHELL, command]
+        *_command_line(command)]
+
+
+def _command_line(command: str) -> list[str]:
+    """The end of bwrap's command line: the program it starts in the sandbox."""
+    return ["--", SHELL, "-c", _WRAPPER, SHELL, command]
+
+
+# bwrap takes at most 9000 arguments in all (8996 options through --args, measured with bubblewrap 0.11); a workspace
+# that needs more mounts than that is refused before bwrap would fail on it.
+MAX_OPTIONS = 8900
+
+
+def _options(argv: list[str], command: str) -> list[str]:
+    """bwrap's options in a command line made by sandbox_argv: what lies between bwrap and the program it starts."""
+    return argv[argv.index("bwrap") + 1:len(argv) - len(_command_line(command))]
 
 
 async def run_sandboxed(workspace: Path, command: str, *, timeout: float = 120, max_output_bytes: int = 60_000,
@@ -291,4 +309,23 @@ async def run_sandboxed(workspace: Path, command: str, *, timeout: float = 120, 
                                       state_dir=state_dir, tools=tools)
 
     resolved, argv = await detached(prepare)
-    return await run_command(argv, cwd=str(resolved), env=dict(os.environ), timeout=timeout, max_output_bytes=max_output_bytes)
+    options = _options(argv, command)
+    if len(options) > MAX_OPTIONS:
+        return ShellResult(f"{_REFUSED}too many .env files, sockets and repositories in the workspace to hide them all "
+                           f"({len(options) // 3} mounts, at most about {MAX_OPTIONS // 3}); start vigil in a smaller "
+                           "folder\n", 1)
+    # The options reach bwrap through a file descriptor (--args), not its command line: thousands of .env files would
+    # push the command line past the kernel's limit, and the command could not even be started. The descriptor is a
+    # file in memory that a small sh opens for bwrap by its /proc path, since run_command passes on no descriptors.
+    fd = os.memfd_create("vigil-bwrap-options", os.MFD_CLOEXEC)
+    try:
+        view = memoryview(b"".join(os.fsencode(option) + b"\0" for option in options))
+        while view:
+            view = view[os.write(fd, view):]
+        bwrap = argv.index("bwrap")
+        launch = [*argv[:bwrap], "/bin/sh", "-c", 'exec bwrap --args 3 "$@" 3<"$0"', f"/proc/{os.getpid()}/fd/{fd}",
+                  *_command_line(command)]
+        return await run_command(launch, cwd=str(resolved), env=dict(os.environ), timeout=timeout,
+                                 max_output_bytes=max_output_bytes)
+    finally:
+        os.close(fd)

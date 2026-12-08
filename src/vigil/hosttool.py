@@ -52,7 +52,7 @@ def make_run(cfg: Config) -> BaseTool:
                                      state_dir=Path(cfg.state_dir), tools=tool_dirs(cfg.tool_dirs))
         if why := failed_start(result):
             return (f"The sandbox could not start, so the command did not run ({why}). This is not a fault of the "
-                    "command; tell the engineer, `vigil doctor` shows the cause.")
+                    "command; tell the engineer" + (", `vigil doctor` shows the cause." if why.startswith("bwrap: ") else "."))
         return _format(result)
 
     return run

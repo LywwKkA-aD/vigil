@@ -191,3 +191,34 @@ async def test_what_one_command_makes_is_protected_in_the_next_one(tmp_path):
     r = await run_sandboxed(tmp_path, "echo evil > sub/.git/HEAD; cat sub/.env; echo; " + CONNECT.strip() + " sub/s.sock")
     assert (tmp_path / "sub" / ".git" / "HEAD").read_text() == "ref\n"
     assert "secret" not in r.output and "refused sub/s.sock" in r.output
+
+
+def env_files(folder: Path, count: int, start: int = 0) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    for i in range(start, start + count):
+        (folder / f".env.{i:05d}-service-configuration-for-the-integration-tests").write_text("KEY=secret\n")
+
+
+@needs_sandbox
+async def test_a_repository_with_very_many_env_files_is_refused_plainly_up_to_the_last_file_that_fits(tmp_path):
+    """Each .env file adds a mount to bwrap's command line. About 3 thousand of them passed bwrap's own limit of 9000
+    arguments and every command failed with bwrap's complaint; about 13 thousand passed the kernel's limit, and the
+    run tool raised an error instead of returning a result. The mounts now reach bwrap through a file descriptor, as
+    many as bwrap takes still run, and one more is refused with a line that says why and what to do."""
+    from vigil.hosttool import make_run
+    from vigil.config import Config
+    from vigil.sandbox import MAX_OPTIONS, _options, failed_start, sandbox_argv
+    folder = tmp_path / "fixtures" / "environments-of-every-service-in-the-monorepo"
+    folder.mkdir(parents=True)
+    base = len(_options(sandbox_argv(tmp_path, "true"), "true"))
+    fits = (MAX_OPTIONS - base) // 3
+    env_files(folder, fits)
+    assert len(_options(sandbox_argv(tmp_path, "true"), "true")) <= MAX_OPTIONS
+    r = await run_sandboxed(tmp_path, f"cat {folder.relative_to(tmp_path)}/.env.00000-*; echo ran", timeout=60)
+    assert "ran" in r.output and "secret" not in r.output and r.exit_code == 0
+    env_files(folder, 20_000, start=fits)                     # far past the kernel's limit for a command line
+    r = await run_sandboxed(tmp_path, "echo ran", timeout=60)
+    assert "ran" not in r.output and failed_start(r) and "too many" in failed_start(r)
+    cfg = Config.load(None, workspace=tmp_path, state_dir=tmp_path / "state")
+    said = await make_run(cfg).ainvoke({"command": "echo ran"})
+    assert "could not start" in said and "smaller folder" in said and "vigil doctor" not in said
