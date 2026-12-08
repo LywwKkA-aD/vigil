@@ -4,8 +4,8 @@ working day does to it. Not part of the test suite (it needs the model); it take
     uv run python tools/live_soak.py [--base-url URL] [--pictures DIR] [--only NAME ...]
 
 A request in Russian with tools, a pasted block of many lines, the window resized during an answer, keys typed while an
-answer runs, a cancel while a sandboxed command runs (the command must be dead afterwards), a refused approval, every
-small command, /new and /resume, the program killed in the middle of an answer and continued. After every step: the
+answer runs, a cancel while a sandboxed command runs (the command must be dead afterwards), a refused approval, an
+undo that removes the file the request made, every small command, /new and /resume, the program killed in the middle of an answer and continued. After every step: the
 program is alive, no Python traceback was ever printed, and the input line is back. Each step prints PASS or FAIL."""
 import argparse
 import asyncio
@@ -158,6 +158,21 @@ async def main(base_url: str, pictures: Path | None, only: list[str]) -> int:
             await said("REFUSED-OK", "y = yes", 180)
             await ready()
 
+        async def undo_files():
+            await ask("Use the write_file tool to create the file undo-me.txt with the single line: temporary   "
+                      "Then reply with exactly one word: written")
+            await said("written", "exactly one word: written", 180)
+            await ready()
+            assert (ws / "undo-me.txt").exists(), "the model did not write the file with the file tool"
+            await ask("/undo")
+            await term().wait_for("y = the conversation and these files", 15)
+            assert "undo-me.txt (the request made it)" in term().text(), "the plan does not name the file"
+            term().send("y\r")
+            await said("0 files put back, 1 removed", "y = the conversation and these files", 30)
+            await ready()
+            assert not (ws / "undo-me.txt").exists(), "the file the request made is still there after /undo"
+            assert (ws / "заметка.txt").exists(), "/undo removed a file of an earlier request"
+
         async def commands():
             await ask("Reply with exactly one word: pong")          # what /retry will ask again
             await said("pong", "exactly one word: pong", 180)
@@ -207,7 +222,7 @@ async def main(base_url: str, pictures: Path | None, only: list[str]) -> int:
         steps = (("start", start), ("russian request with tools", russian), ("pasted block", paste),
                  ("resize during an answer", resized), ("keys typed during an answer", typed_ahead),
                  ("cancel a running command", cancel_command), ("refused approval", refused),
-                 ("every small command", commands), ("new and resume", sessions), ("killed and continued", killed),
+                 ("undo with files", undo_files), ("every small command", commands), ("new and resume", sessions), ("killed and continued", killed),
                  ("leave", leave))
         try:
             for name, action in steps:
