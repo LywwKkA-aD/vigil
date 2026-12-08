@@ -55,6 +55,8 @@ class Config:
                                            # code block only) answer is cut down to that object or block; named output
                                            # files that are missing and written files that do not parse go back once
     theme: str = "ember"
+    shift_enter: bool = True         # ask the terminal to report Shift+Enter apart from Enter (kitty keyboard protocol,
+                                     # or modifyOtherKeys in tmux), so that it starts a new line; false: never ask
     compact_at: float = 0.75
     remote: str = "none"             # "none": the models run on this machine; otherwise a host alias from ~/.ssh/config
     ssh_options: str = ""            # extra options for ssh, rarely needed: the alias should carry everything

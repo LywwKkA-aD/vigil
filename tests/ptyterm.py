@@ -12,6 +12,8 @@ import pyte
 
 
 class PtyTerminal:
+    sent = 0                    # how much of `raw` the program had written when the test last typed something
+
     def __init__(self, argv, env, cwd, columns=120, rows=40):
         self.screen = pyte.Screen(columns, rows)
         self._stream = pyte.Stream(self.screen)
@@ -34,15 +36,27 @@ class PtyTerminal:
             return
         text = self._decoder.decode(data)
         self.raw += text
-        self._stream.feed(text)
+        self._stream.feed(self._understood(text))
         if "\x1b[6n" in text:                       # the program asks where the cursor is; a real terminal answers
             os.write(self._master, f"\x1b[{self.screen.cursor.y + 1};{self.screen.cursor.x + 1}R".encode())
+        if "\x1b[c" in text:                        # the device attributes: every real terminal answers
+            os.write(self._master, b"\x1b[?62;22c")
+
+    def _understood(self, text: str) -> str:
+        """What the screen model is given: a terminal that knows more sequences takes those out here."""
+        return text
 
     def text(self):
         return "\n".join(line.rstrip() for line in self.screen.display)
 
     def send(self, keys: str):
+        self.sent = len(self.raw)
         os.write(self._master, keys.encode())
+
+    def prompt_since_sent(self) -> bool:
+        """A prompt was started (or drawn again after a stop) after the test last typed: each one first asks the
+        terminal where the cursor is. An input line still on the screen from before it took the typed line is not."""
+        return "\x1b[6n" in self.raw[self.sent:]
 
     async def wait_for(self, needle: str, timeout: float = 20.0):
         deadline = asyncio.get_running_loop().time() + timeout

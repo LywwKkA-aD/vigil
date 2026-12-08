@@ -2,6 +2,7 @@
 import asyncio
 import logging
 import os
+import select
 import signal
 import sys
 import termios
@@ -31,6 +32,7 @@ from vigil.sandbox import home_inside, sandbox_problem
 from vigil.session import Session
 from vigil.ui import approval, trusting
 from vigil.ui.commands import HELP, NOT_YET, parse
+from vigil.ui.keys import Keyboard, KeyParser, in_tmux, writer
 from vigil.ui.render import Renderer, Status, banner, status_line, toolbar
 from vigil.ui.sanitize import sanitize
 from vigil.ui.theme import look
@@ -65,6 +67,8 @@ class _History(FileHistory):
 
 
 STOPPED_AT_QUESTION = "■ stopped: nothing that waited for your approval ran; /retry asks again"
+CALM = 1.5      # seconds after a stop in which Ctrl-C at the input line does not count towards leaving: a hurried
+                # engineer presses it three or four times about 150 ms apart to stop an answer
 
 
 class _Stopped(Exception):
@@ -84,6 +88,10 @@ class App:
         self._stack: AsyncExitStack | None = None
         self._pinned: list[str] = []      # skills to attach to the next request (/skill)
         self._stop: Callable[[], None] | None = None     # what Esc, Ctrl-C and SIGINT stop now, if anything
+        self._prompts: list[PromptSession] = []
+        self._came_back = False                     # vigil went on after a stop of its own (_suspend)
+        self._calm_until = 0.0                      # until then Ctrl-C at the input line does not count (CALM)
+        self._keyboard = Keyboard(lambda text: None, wanted=False, tmux=False)    # run() sets the real one
 
     def _say(self, text: str, role: str = "dim") -> None:
         self.console.print(Text(text, style=getattr(self.look, role)))
@@ -184,9 +192,13 @@ class App:
         self._drop_typed_keys()
         stop = stop or self.session.cancel
 
+        stopped = False
+
         def on_keys() -> None:
+            nonlocal stopped
             presses = [*self._input.read_keys(), *self._input.flush_keys()]
             if any(p.key == Keys.ControlC for p in presses) or (presses and presses[-1].key == Keys.Escape):
+                stopped = True
                 stop()
             elif any(p.key == Keys.ControlZ for p in presses):
                 self._suspend()
@@ -197,6 +209,12 @@ class App:
                 yield
         finally:
             self._stop = before
+            if stopped:
+                self._calm()
+
+    def _calm(self) -> None:
+        """A stop key was pressed: more presses of it may still come (see CALM)."""
+        self._calm_until = time.monotonic() + CALM
 
     async def _stoppable(self, work):
         """Await a command's work so that Esc, Ctrl-C or SIGINT stops it: raises _Stopped then."""
@@ -210,23 +228,58 @@ class App:
                 raise _Stopped from None
 
     def _suspend(self) -> None:
-        """Ctrl-Z. Raw mode makes it a key, not a signal: do what the terminal would have done and stop vigil as a
-        job of the shell, which gets its terminal in the normal mode and with the cursor shown. fg lets the work go
-        on (see _continued). Where no shell can bring it back (no job control), the kernel ignores the stop."""
+        """Ctrl-Z, or SIGTSTP from outside (kill -TSTP). Raw mode makes Ctrl-Z a key, not a signal: do what the
+        terminal would have done and stop vigil as a job of the shell, which gets its terminal in the normal mode,
+        with the cursor shown and the keyboard as it was before vigil (no Shift+Enter reporting). fg lets the work
+        go on (see _continued). Where no shell can bring it back (no job control), the kernel ignores the stop."""
+        running = [p.app for p in self._prompts if p.app.is_running]
+        for app in running:                         # the shell writes where the prompt was; fg draws it under that
+            app.renderer.erase()
         self.renderer.close()                       # the live area starts again with the next thing to show
-        with self._input.cooked_mode():
-            os.kill(0, signal.SIGTSTP)
+        self._keyboard.pause()
+        try:
+            with self._input.cooked_mode():
+                handler = signal.signal(signal.SIGTSTP, signal.SIG_DFL)     # this stop is not handled again
+                try:
+                    os.kill(0, signal.SIGTSTP)
+                finally:
+                    signal.signal(signal.SIGTSTP, handler)
+        finally:
+            self._keyboard.resume()
+            self._came_back = True                  # _continued has nothing more to draw
+        for app in running:                         # drawn again where the cursor is now, below what the shell wrote
+            app.renderer.request_absolute_cursor_position()
+            app.invalidate()
+
+    def _take_answers(self) -> None:
+        """At the end: the terminal's answer to the keyboard question may still be on its way (vigil ended right
+        after it started). Take it here, a bounded wait, or the shell would show it as typed text."""
+        deadline = time.monotonic() + self._keyboard.answer_due()
+        while self._keyboard.answer_due() and (left := deadline - time.monotonic()) > 0:
+            try:
+                if not select.select([self._input.fileno()], [], [], left)[0]:
+                    return
+            except (OSError, ValueError):
+                return
+            self._read_typed_keys()
+            if self._input.closed:                  # the terminal has gone: nothing more will come
+                return
 
     def _continued(self, prompts: list[PromptSession]) -> None:
-        """SIGCONT: the shell stopped vigil and let it go on (kill -TSTP, then fg), and may have put the terminal
-        back in its normal mode, where Enter is a new line. Put raw mode back and draw the open prompt again."""
+        """SIGCONT: the shell let vigil go on (fg) and may have put the terminal back in its normal mode, where Enter
+        is a new line. Put raw mode back. After a stop through _suspend (Ctrl-Z, kill -TSTP) the prompt is drawn
+        again already; after one it could not see (kill -STOP), draw the open prompt again."""
         try:
             self._input.raw_mode().__enter__()      # the mode vigil started with is put back when it ends
         except termios.error:
             pass
-        for prompt in prompts:          # erased where it is (after a Ctrl-Z it is drawn already), then drawn once
+        if self._came_back:
+            self._came_back = False
+            return
+        for prompt in prompts:                      # erased where it is, then drawn once
             if prompt.app.is_running:
                 prompt.app.renderer.erase()
+                prompt.app.renderer.request_absolute_cursor_position()
                 prompt.app.invalidate()
 
     def _interrupt(self) -> None:
@@ -256,6 +309,7 @@ class App:
         """Ask the approvals; the stream that goes on with the run, or None when the engineer stopped at a question."""
         decisions = await self._ask(requests)
         if decisions is None:
+            self.session.stopped_at_question(requests)
             self._say(STOPPED_AT_QUESTION, "warn")
             return None
         self.renderer.approved([r for r in requests if decisions[r["id"]]["type"] == "approve"])
@@ -272,6 +326,7 @@ class App:
                 try:
                     decided = approval.decide(await self._question_line(approval.question()), request)
                 except (KeyboardInterrupt, EOFError):
+                    self._calm()
                     return None
             decision, allow = decided
             if allow is not None:
@@ -450,12 +505,18 @@ class App:
             else:
                 event.app.exit(exception=KeyboardInterrupt())
 
+        @keys.add("c-z")
+        def _(event) -> None:
+            self._suspend()
+
         self._input = create_input()
+        self._keyboard = Keyboard(writer(sys.stdout.fileno()), self.cfg.shift_enter, in_tmux())
+        self._input.vt100_parser = KeyParser(self._input.vt100_parser, self._keyboard.told)
         style = DynamicStyle(lambda: self.look.prompt)
         history = _History(str(history))
         prompt = PromptSession(self._input_line, history=history, multiline=True, key_bindings=keys,
                                input=self._input, prompt_continuation="  ", bottom_toolbar=self._status_bar, style=style,
-                               erase_when_done=True, enable_suspend=True)
+                               erase_when_done=True)
         stops = KeyBindings()
 
         @stops.add("escape")
@@ -463,7 +524,12 @@ class App:
             """Esc at a question stops, like Ctrl-C."""
             event.app.exit(exception=KeyboardInterrupt())
 
-        self._question = PromptSession(input=self._input, style=style, key_bindings=stops, enable_suspend=True)
+        @stops.add("c-z")
+        def _(event) -> None:
+            self._suspend()
+
+        self._question = PromptSession(input=self._input, style=style, key_bindings=stops)
+        self._prompts = [prompt, self._question]
 
         loop, me = asyncio.get_running_loop(), asyncio.current_task()
         loop.add_signal_handler(signal.SIGINT, self._interrupt)
@@ -483,12 +549,18 @@ class App:
         # Enter, Ctrl-C is a key that a reader or the next prompt handles, and typed keys are not echoed into the
         # output.
         # SIGCONT puts raw mode back only while the session runs: after it, the terminal stays in its normal mode
-        # even when the program is stopped and continued while it ends.
+        # even when the program is stopped and continued while it ends. The keyboard reports Shift+Enter (where the
+        # terminal can) for the same span, and on every way out of it the keyboard is put back as it was.
         with self._input.raw_mode():
             loop.add_signal_handler(signal.SIGCONT, self._continued, [prompt, self._question])
+            loop.add_signal_handler(signal.SIGTSTP, self._suspend)
+            self._keyboard.start()
             try:
                 return await self._session(prompt, history, me)
             finally:
+                self._keyboard.pause()
+                self._take_answers()
+                loop.remove_signal_handler(signal.SIGTSTP)
                 loop.remove_signal_handler(signal.SIGCONT)
 
     async def _session(self, prompt: PromptSession, history: _History, me: asyncio.Task) -> int:
@@ -510,6 +582,8 @@ class App:
                 try:
                     line = _valid(await prompt.prompt_async(handle_sigint=False)).strip()
                 except KeyboardInterrupt:
+                    if time.monotonic() < self._calm_until:  # one more press of a hurried stop: not a wish to leave
+                        continue
                     if time.monotonic() - interrupted < 3:
                         return 0
                     interrupted = time.monotonic()
@@ -538,9 +612,14 @@ class App:
             return 0
         finally:
             self.renderer.close()
-            if self._stack is not None:
-                await self._stack.aclose()
-            await self.tunnel.stop()
+            with self._stop_keys(self._hurry):          # Ctrl-C (or Esc) while vigil ends: it ends now
+                if self._stack is not None:
+                    await self._stack.aclose()
+                await self.tunnel.stop()
+
+    def _hurry(self) -> None:
+        if self.session is not None:
+            self.session.hurry()
 
 
 def route_logs(path: Path) -> None:

@@ -131,7 +131,7 @@ class RequirementCheck(AgentMiddleware):
         try:
             return await self.model.ainvoke([SystemMessage(instructions), HumanMessage(text)], SIDE)
         except Exception:       # noqa: BLE001 - e.g. a server error; the run itself goes on
-            runtime.stream_writer({"type": "check", "kind": "requirements", "total": 0, "unmet": None})
+            runtime.stream_writer({"type": "check", "kind": "requirements", "total": 0, "unmet": None, "failed": True})
             return None
 
     async def abefore_agent(self, state, runtime):

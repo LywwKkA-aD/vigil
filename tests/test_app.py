@@ -15,13 +15,14 @@ INPUT_LINE = re.compile(r"─ \S+ · \S+ ──$", re.M)     # the rule above th
 
 
 async def input_line(term, timeout=60.0):
-    """Wait until the input line is back, drawn whole with its status bar. Keys typed before that, while an answer
-    still ends, are dropped by design, so a test types only after it."""
+    """Wait until the input line is back, drawn whole with its status bar by a prompt started after the test last
+    typed (the input line that took the last line can still be on the screen for a moment). Keys typed before that,
+    while an answer still ends, are dropped by design, so a test types only after it."""
     deadline = asyncio.get_running_loop().time() + timeout
     while True:
         text = term.text()
         lines = [line for line in text.splitlines() if line.strip()]
-        if INPUT_LINE.search(text) and lines and "ctx " in lines[-1]:
+        if term.prompt_since_sent() and INPUT_LINE.search(text) and lines and "ctx " in lines[-1]:
             return
         if asyncio.get_running_loop().time() > deadline:
             raise AssertionError(f"the input line did not come back:\n{text}")
