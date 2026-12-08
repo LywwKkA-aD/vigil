@@ -452,3 +452,30 @@ async def test_in_a_kitty_terminal_kill_tstp_hands_the_shell_a_plain_keyboard(mo
 def test_help_names_the_keys_for_a_new_line():
     from vigil.ui.commands import HELP
     assert "Shift+Enter starts a new line" in HELP and "Alt-Enter and Ctrl-J" in HELP
+
+
+# ---- Ctrl-C pressed several times to stop an answer
+
+async def test_ctrl_c_mashed_to_stop_an_answer_does_not_end_vigil(mock_server, tmp_path, launch):
+    """Three presses about 150 ms apart: the first stops the answer, the next ones come while the input line comes
+    back. They must not count as the double Ctrl-C that leaves; that rule holds again after the calm period."""
+    from vigil.ui.app import CALM
+    srv = await mock_server([{"content": "late", "delay": 120}, {"content": "still here"}])
+    term = launch(srv.url)
+    await input_line(term)
+    term.send("a long question\r")
+    await until(lambda: len(srv.requests) == 1, "the request reached the server")
+    for _ in range(3):                              # the keys of a hurried engineer: timed, not waited for
+        term.send("\x03")
+        await asyncio.sleep(0.15)
+    await term.wait_for("cancelled", timeout=30)
+    await input_line(term)
+    assert term.process.poll() is None, term.text()
+    term.send("next\r")
+    await term.wait_for("still here", timeout=30)
+    await input_line(term)
+    await asyncio.sleep(CALM)                       # the rule itself is about time
+    term.send("\x03")
+    await term.wait_for("press Ctrl-C again")
+    term.send("\x03")
+    assert await term.wait_exit() == 0

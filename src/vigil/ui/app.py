@@ -67,6 +67,8 @@ class _History(FileHistory):
 
 
 STOPPED_AT_QUESTION = "■ stopped: nothing that waited for your approval ran; /retry asks again"
+CALM = 1.5      # seconds after a stop in which Ctrl-C at the input line does not count towards leaving: a hurried
+                # engineer presses it three or four times about 150 ms apart to stop an answer
 
 
 class _Stopped(Exception):
@@ -88,6 +90,7 @@ class App:
         self._stop: Callable[[], None] | None = None     # what Esc, Ctrl-C and SIGINT stop now, if anything
         self._prompts: list[PromptSession] = []
         self._came_back = False                     # vigil went on after a stop of its own (_suspend)
+        self._calm_until = 0.0                      # until then Ctrl-C at the input line does not count (CALM)
         self._keyboard = Keyboard(lambda text: None, wanted=False, tmux=False)    # run() sets the real one
 
     def _say(self, text: str, role: str = "dim") -> None:
@@ -189,9 +192,13 @@ class App:
         self._drop_typed_keys()
         stop = stop or self.session.cancel
 
+        stopped = False
+
         def on_keys() -> None:
+            nonlocal stopped
             presses = [*self._input.read_keys(), *self._input.flush_keys()]
             if any(p.key == Keys.ControlC for p in presses) or (presses and presses[-1].key == Keys.Escape):
+                stopped = True
                 stop()
             elif any(p.key == Keys.ControlZ for p in presses):
                 self._suspend()
@@ -202,6 +209,12 @@ class App:
                 yield
         finally:
             self._stop = before
+            if stopped:
+                self._calm()
+
+    def _calm(self) -> None:
+        """A stop key was pressed: more presses of it may still come (see CALM)."""
+        self._calm_until = time.monotonic() + CALM
 
     async def _stoppable(self, work):
         """Await a command's work so that Esc, Ctrl-C or SIGINT stops it: raises _Stopped then."""
@@ -310,6 +323,7 @@ class App:
                 try:
                     decided = approval.decide(await self._question_line(approval.question()), request)
                 except (KeyboardInterrupt, EOFError):
+                    self._calm()
                     return None
             decision, allow = decided
             if allow is not None:
@@ -565,6 +579,8 @@ class App:
                 try:
                     line = _valid(await prompt.prompt_async(handle_sigint=False)).strip()
                 except KeyboardInterrupt:
+                    if time.monotonic() < self._calm_until:  # one more press of a hurried stop: not a wish to leave
+                        continue
                     if time.monotonic() - interrupted < 3:
                         return 0
                     interrupted = time.monotonic()
