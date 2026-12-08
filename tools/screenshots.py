@@ -8,6 +8,7 @@ import asyncio
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -21,6 +22,16 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from tests.mockserver import MockServer          # noqa: E402
 from tests.ptyterm import PtyTerminal            # noqa: E402
+
+
+class Terminal(PtyTerminal):
+    """The screen model takes a sequence with a private marker (the keyboard setting CSI > 4 ; 1 m) for colours and
+    bold; a terminal does not draw it."""
+    _PRIVATE = re.compile(r"\x1b\[[<=>][0-9;]*m")
+
+    def _understood(self, text: str) -> str:
+        return self._PRIVATE.sub("", text)
+
 
 COLUMNS, ROWS = 104, 40
 TANGO = [(46, 52, 54), (204, 0, 0), (78, 154, 6), (196, 160, 0), (52, 101, 164), (117, 80, 123), (6, 152, 154), (211, 215, 207)]
@@ -96,9 +107,9 @@ async def play(theme: str, out: Path) -> None:
         env = {**os.environ, "VIGIL_STATE_DIR": str(Path(tmp) / "state"), "XDG_CONFIG_HOME": str(Path(tmp) / "config"),
                "HOME": tmp, "TERM": "xterm-256color", "COLORTERM": "truecolor"}
         env.pop("NO_COLOR", None)
-        term = PtyTerminal([sys.executable, "-m", "vigil", "--workspace", str(ws), "--set", f"base_url={server.url}",
-                            "--set", f"theme={theme}", "--set", "model=qwen4-35b-a3b", "--set", "context_tokens=131072"],
-                           env, str(ws), columns=COLUMNS, rows=ROWS)
+        term = Terminal([sys.executable, "-m", "vigil", "--workspace", str(ws), "--set", f"base_url={server.url}",
+                        "--set", f"theme={theme}", "--set", "model=qwen4-35b-a3b", "--set", "context_tokens=131072"],
+                       env, str(ws), columns=COLUMNS, rows=ROWS)
         try:
             await term.wait_for("0K/131K")
             term.send("root can still log in over ssh on this host, fix the config")

@@ -1,8 +1,14 @@
-"""The approval question: what exactly will run, where, and what the answer means."""
+"""The approval question: what exactly will run, where, and what the answer means.
+
+It is drawn as a box in ember titled "needs your approval", printed once (it is never drawn again, also not after
+the window changes size). In a window narrower than BOX_WIDTH it is a bar in front of its lines instead, and if the
+box cannot be drawn for any reason it is the plain lines."""
 import difflib
 import json
 
-from rich.console import Console
+from rich.cells import cell_len
+from rich.console import Console, Group
+from rich.style import Style
 from rich.text import Text
 
 from vigil.ui.render import REJECTED  # noqa: F401 - the answer the model gets for a plain no
@@ -11,60 +17,105 @@ from vigil.ui.theme import Look
 from vigil.ui.theme import look as _look
 
 QUESTION = "  y = yes, n = no, a = always allow this exact command in this session, or type a note for the model: "
+TITLE = " needs your approval "
+BOX_WIDTH = 40          # narrower than this, a bar in front of the lines instead of a box
 
 
 def question() -> list[tuple[str, str]]:
-    """The same question with the keys picked out in the accent colour."""
+    """The same question with the keys picked out in the core tone."""
     pieces: list[tuple[str, str]] = []
     for part in QUESTION.split(", "):
         key, sep, rest = part.partition(" = ")
-        pieces += [("class:sign", key), ("class:dim", sep + rest + ", ")] if sep else [("class:dim", part)]
+        pieces += [("class:key", key), ("class:dim", sep + rest + ", ")] if sep else [("class:dim", part)]
     return pieces
 
 
 HIDDEN = "  ! it contains control characters that could hide what it does; shown escaped:"
 
 
-def _exact(console: Console, text: str, look: Look) -> None:
-    """Show text the user is about to approve. If it holds characters a terminal would act on, show it escaped; a long
-    run of blanks, which would push the rest of a line out of sight, is shown by its length."""
+def _exact(text: str, look: Look) -> list[tuple[str, Style, bool]]:
+    """The lines that show text the user is about to approve. If it holds characters a terminal would act on, show it
+    escaped; a long run of blanks, which would push the rest of a line out of sight, is shown by its length."""
+    rows = []
     if sanitize(text) != text:
-        console.print(Text(HIDDEN, style=look.err + look.strong))
+        rows.append((HIDDEN, look.err + look.strong, False))
         text = text.encode("unicode_escape").decode("ascii")
     if shorten_blanks(text) != text:
-        console.print(Text("  ! it contains long runs of blanks that could push part of it out of sight; shown shortened:",
-                           style=look.err + look.strong))
+        rows.append(("  ! it contains long runs of blanks that could push part of it out of sight; shown shortened:",
+                     look.err + look.strong, False))
         text = shorten_blanks(text)
-    for line in text.splitlines() or [""]:
-        console.print(Text("    " + line, style=look.strong), soft_wrap=True)
+    return rows + [("    " + line, look.strong, True) for line in text.splitlines() or [""]]
+
+
+def _rows(request: dict, workspace, look: Look) -> list[tuple[str, Style, bool]]:
+    """What the question shows, line by line: the text, its style, and whether the terminal wraps it (a long line
+    of a command or a change is printed whole)."""
+    name, args = request["name"], request["args"] if isinstance(request["args"], dict) else {}
+    if name == "run_host":
+        return [("⚠ run_host asks to run this OUTSIDE the sandbox (network, your credentials):", look.warn, False),
+                *_exact(str(args.get("command", "")), look),
+                (f"  in {sanitize(str(workspace))}", look.dim, False)]
+    if name in ("write_file", "edit_file"):
+        rows = [(f"⚠ {name} asks to change a file in {sanitize(str(workspace))}:", look.warn, False),
+                *_exact(str(args.get("file_path", "")), look)]
+        texts = [str(args.get(key, "")) for key in (("old_string", "new_string") if name == "edit_file" else ("content",))]
+        shown = [reveal(text) for text in texts]          # what will be written, hidden characters included
+        if shown != [text.replace("\r\n", "\n") for text in texts]:
+            rows.append((HIDDEN, look.err + look.strong, False))
+        if name == "edit_file":
+            changes = [r for r in difflib.unified_diff(shown[0].split("\n"), shown[1].split("\n"), lineterm="", n=2)
+                       if not r.startswith(("---", "+++", "@@"))]
+        else:
+            changes = ["+" + line for line in shown[0].splitlines()]
+        rows += [(f"  {row[:1]} {row[1:]}", {"-": look.rem, "+": look.add}.get(row[:1], look.dim), True) for row in changes[:40]]
+        if len(changes) > 40:
+            rows.append((f"  … +{len(changes) - 40} lines", look.dim, False))
+        return rows
+    return [(f"⚠ {sanitize(str(name))} asks for approval:", look.warn, False),
+            *_exact(json.dumps(args, ensure_ascii=False), look)]
+
+
+def _wrapped(console: Console, text: str, style: Style, width: int) -> list[Text]:
+    """Text cut into lines of at most `width` terminal cells, the later ones as far in as the first."""
+    indent = min(len(text) - len(text.lstrip(" ")), width // 2)
+    body = Text(text[indent:], style=style)
+    pieces = body.wrap(console, max(1, width - indent), overflow="fold", no_wrap=False) if body.plain else [Text()]
+    return [Text.assemble(" " * indent, piece) for piece in pieces]
+
+
+def _framed(console: Console, rows: list[tuple[str, Style, bool]], look: Look) -> list[Text]:
+    """The lines of the box (or of the bar in a narrow window), each as wide as the window at most."""
+    width = console.width
+    inside = [(text[2:] if text.startswith("  ") else text, style) for text, style, _ in rows]
+    if width < BOX_WIDTH:
+        bar = Text("┃ ", style=look.accent)
+        return [Text.assemble(bar, line) for text, style in inside for line in _wrapped(console, text, style, width - 2)]
+    room = width - 4
+    lines = [Text.assemble(("╭─", look.accent), (TITLE, look.accent + Style(bold=True)),
+                           ("─" * (width - cell_len(TITLE) - 3) + "╮", look.accent))]
+    for text, style in inside:
+        for line in _wrapped(console, text, style, room):
+            lines.append(Text.assemble(("│ ", look.accent), line, " " * (room - line.cell_len), (" │", look.accent)))
+    lines.append(Text("╰" + "─" * (width - 2) + "╯", style=look.accent))
+    if any(line.cell_len != width for line in lines):
+        raise ValueError("a line of the box is not as wide as the window")
+    return lines
 
 
 def show(console: Console, request: dict, workspace, look: Look | None = None) -> None:
     look = look or _look()
-    name, args = request["name"], request["args"] if isinstance(request["args"], dict) else {}
-    if name == "run_host":
-        console.print(Text("⚠ run_host asks to run this OUTSIDE the sandbox (network, your credentials):", style=look.warn))
-        _exact(console, str(args.get("command", "")), look)
-        console.print(Text(f"  in {sanitize(str(workspace))}", style=look.dim))
-    elif name in ("write_file", "edit_file"):
-        console.print(Text(f"⚠ {name} asks to change a file in {sanitize(str(workspace))}:", style=look.warn))
-        _exact(console, str(args.get("file_path", "")), look)
-        texts = [str(args.get(key, "")) for key in (("old_string", "new_string") if name == "edit_file" else ("content",))]
-        shown = [reveal(text) for text in texts]          # what will be written, hidden characters included
-        if shown != [text.replace("\r\n", "\n") for text in texts]:
-            console.print(Text(HIDDEN, style=look.err + look.strong))
-        if name == "edit_file":
-            rows = [r for r in difflib.unified_diff(shown[0].split("\n"), shown[1].split("\n"), lineterm="", n=2)
-                    if not r.startswith(("---", "+++", "@@"))]
-        else:
-            rows = ["+" + line for line in shown[0].splitlines()]
-        for row in rows[:40]:
-            console.print(Text(f"  {row[:1]} {row[1:]}", style={"-": look.rem, "+": look.add}.get(row[:1], look.dim)), soft_wrap=True)
-        if len(rows) > 40:
-            console.print(Text(f"  … +{len(rows) - 40} lines", style=look.dim))
-    else:
-        console.print(Text(f"⚠ {sanitize(str(name))} asks for approval:", style=look.warn))
-        _exact(console, json.dumps(args, ensure_ascii=False), look)
+    rows = _rows(request, workspace, look)
+    try:
+        lines = _framed(console, rows, look) if console.width >= 6 else None
+    except Exception:  # noqa: BLE001 - the box is a nicety: the question is asked in plain lines then
+        lines = None
+    if lines is not None:
+        for line in lines:
+            line.no_wrap, line.overflow = True, "crop"
+        console.print(Group(*lines), crop=True, soft_wrap=False)
+        return
+    for text, style, whole in rows:
+        console.print(Text(text, style=style), soft_wrap=whole or None)
 
 
 def decide(answer: str, request: dict) -> tuple[dict, str | None] | None:

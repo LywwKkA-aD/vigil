@@ -59,7 +59,7 @@ async def test_a_whole_exchange_in_a_real_terminal(mock_server, tmp_path, launch
         {"content": "too late", "delay": 30},
     ])
     term = launch(srv.url)
-    await term.wait_for("ctx ━━━━━━━━ 0K/131K")
+    await term.wait_for("ctx ▱▱▱▱▱▱▱▱▱▱▱▱  0K/131K")
 
     term.send("write the file on the host\r")
     screen = await term.wait_for("y = yes")
