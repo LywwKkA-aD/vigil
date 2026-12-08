@@ -482,3 +482,18 @@ async def test_a_tool_result_that_is_not_valid_unicode_is_logged_and_does_not_en
         s._write({"type": "note", "text": "lone \udc80 surrogate"})
         assert events[-1] == {"type": "done", "reason": "answer"} and s.log_problem is None
         assert "lone ? surrogate" in s._log_path.read_text(encoding="utf-8")
+
+
+async def test_a_session_log_with_lines_that_are_not_records_does_not_break_the_listing(mock_server, tmp_path):
+    srv = await mock_server([{"content": "an answer"}])
+    cfg = config(tmp_path, srv.url)
+    async with Session.open(cfg) as s:
+        await collect(s.send("the real request"))
+        good = s.id
+    sessions = tmp_path / "state" / "sessions"
+    (sessions / "20200101-000000-aaaa.jsonl").write_text("[1, 2]\n")                 # valid JSON, not a record
+    (sessions / "20200101-000001-bbbb.jsonl").write_text(
+        json.dumps({"type": "session", "workspace": str(cfg.workspace)}) + '\n"a string"\nnull\n')
+    listed = {entry["id"]: entry for entry in Session.listing(cfg)}
+    assert listed[good]["first_request"] == "the real request"
+    assert "20200101-000000-aaaa" not in listed and listed["20200101-000001-bbbb"]["first_request"] == ""

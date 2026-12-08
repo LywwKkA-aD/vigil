@@ -178,12 +178,12 @@ class Session:
             try:
                 with path.open(encoding="utf-8") as f:
                     head = json.loads(f.readline())
-                    if head.get("workspace") != str(cfg.workspace):
+                    if not isinstance(head, dict) or head.get("workspace") != str(cfg.workspace):
                         continue
                     first = ""
                     for line in f:
                         record = json.loads(line)
-                        if record.get("type") == "user":
+                        if isinstance(record, dict) and record.get("type") == "user":
                             first = str(record.get("text", "")).strip().partition("\n")[0]
                             break
             except (OSError, ValueError):
