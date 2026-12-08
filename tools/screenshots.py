@@ -33,7 +33,7 @@ class Terminal(PtyTerminal):
         return self._PRIVATE.sub("", text)
 
 
-COLUMNS, ROWS = 104, 40
+COLUMNS, ROWS = 104, 48          # tall enough that the header is still on screen under the whole exchange
 TANGO = [(46, 52, 54), (204, 0, 0), (78, 154, 6), (196, 160, 0), (52, 101, 164), (117, 80, 123), (6, 152, 154), (211, 215, 207)]
 TANGO_BRIGHT = [(85, 87, 83), (239, 41, 41), (138, 226, 52), (252, 233, 79), (114, 159, 207), (173, 127, 168), (52, 226, 226), (238, 238, 236)]
 PAPER = {"ember": ((29, 29, 42), (245, 244, 239)), "ember-light": ((251, 251, 248), (23, 23, 34)), "terminal": ((30, 30, 30), (211, 215, 207))}
@@ -61,13 +61,17 @@ def call(name, **args):
     return {"id": f"c-{name}-{len(json.dumps(args))}", "name": name, "arguments": json.dumps(args)}
 
 
+# The scripted server answers at about the pace of a local model (some 100 tokens a second, a moment before the first
+# one), so the times and the speed the pictures show are what vigil measured for a reply of that pace, not the
+# hundreds of thousands of tokens a second a script delivers when it sends everything at once.
+PACED = {"delay": 0.6, "pace": 0.02}
 SCRIPT = [
-    {"reasoning": "The request is about root login over SSH. Look at the config first, then change one line and check it. " * 6,
+    {**PACED, "reasoning": "The request is about root login over SSH. Look at the config first, then change one line and check it. " * 6,
      "tool_calls": [call("run", command="grep -n -E 'PermitRootLogin|PasswordAuthentication' etc/ssh/sshd_config")]},
-    {"tool_calls": [call("edit_file", file_path="/etc/ssh/sshd_config", old_string="PermitRootLogin yes", new_string="PermitRootLogin no")]},
-    {"tool_calls": [call("run", command="sleep 2; grep -c '^PermitRootLogin no' etc/ssh/sshd_config")]},
-    {"tool_calls": [call("run_host", command="ssh bastion-01 'sudo sshd -t && sudo systemctl reload sshd'")]},
-    {"content": ANSWER, "usage": {"prompt_tokens": 41_800, "completion_tokens": 610}},
+    {**PACED, "tool_calls": [call("edit_file", file_path="/etc/ssh/sshd_config", old_string="PermitRootLogin yes", new_string="PermitRootLogin no")]},
+    {**PACED, "tool_calls": [call("run", command="sleep 2; grep -c '^PermitRootLogin no' etc/ssh/sshd_config")]},
+    {**PACED, "tool_calls": [call("run_host", command="ssh bastion-01 'sudo sshd -t && sudo systemctl reload sshd'")]},
+    {**PACED, "content": ANSWER, "usage": {"prompt_tokens": 41_900, "completion_tokens": 130}},
 ]
 
 

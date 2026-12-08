@@ -17,7 +17,7 @@ Commands run in a sandbox without network; a command outside it runs only after 
 
 [User guide](docs/guide.md) · [Design](docs/design.md) · [Retrieval measurement](docs/retrieval-measurement.md)
 
-<img src="docs/screenshots/ember-4-answer.png?v=0.2.0" alt="vigil in a terminal: the model reads sshd_config in the sandbox, edits it, checks the edit, and asks to reload sshd on a host; the engineer declines and the answer says what was left undone" width="820">
+<img src="docs/screenshots/ember-4-answer.png?v=0.2.0-2" alt="vigil in a terminal: the model reads sshd_config in the sandbox, edits it, checks the edit, and asks to reload sshd on a host; the engineer declines and the answer says what was left undone" width="820">
 
 </div>
 
@@ -58,8 +58,8 @@ Each of these is described with its settings in the [user guide](docs/guide.md);
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/ember-2-working.png?v=0.2.0" alt="vigil while it works: tool calls with their output, a running command with a spinner"></td>
-    <td width="50%"><img src="docs/screenshots/ember-3-approval.png?v=0.2.0" alt="vigil asks to run a command outside the sandbox and shows the exact command"></td>
+    <td width="50%"><img src="docs/screenshots/ember-2-working.png?v=0.2.0-2" alt="vigil while it works: tool calls with their output, a running command with a spinner"></td>
+    <td width="50%"><img src="docs/screenshots/ember-3-approval.png?v=0.2.0-2" alt="vigil asks to run a command outside the sandbox and shows the exact command"></td>
   </tr>
   <tr>
     <td align="center">Working: each tool call, its output, a diff for edits</td>

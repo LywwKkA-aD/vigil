@@ -1,7 +1,8 @@
 """A scripted stand-in for the model server: OpenAI-compatible chat completions on an ephemeral local port.
 
 Each POST /v1/chat/completions pops the next reply from the script. Reply keys (all optional):
-content, reasoning, tool_calls [{id, name, arguments (raw string)}], finish_reason, usage, status + error, delay.
+content, reasoning, tool_calls [{id, name, arguments (raw string)}], finish_reason, usage, status + error, delay
+(seconds before the reply starts), pace (seconds between the pieces of a streamed reply; without it they come at once).
 """
 import asyncio
 import json
@@ -86,6 +87,8 @@ class MockServer:
             chunk = {**base, "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}], **extra}
             writer.write(b"data: " + json.dumps(chunk).encode() + b"\n\n")
             await writer.drain()
+            if reply.get("pace"):
+                await asyncio.sleep(reply["pace"])
 
         await send({"role": "assistant", "content": None})
         for piece in _chunks(reply.get("reasoning") or "", 7) if reply.get("reasoning") else []:
