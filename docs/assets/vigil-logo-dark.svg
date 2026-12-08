@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 272 96" width="272" height="96" role="img" aria-label="vigil">
+<title>vigil</title>
+<rect x="4" y="4" width="88" height="88" rx="19.25" fill="#1D1D2A"/>
+<rect x="4.6875" y="4.6875" width="86.625" height="86.625" rx="18.5625" fill="none" stroke="#3A3A4C" stroke-width="1.375"/>
+<rect x="44.84" y="16.38" width="6.32" height="6.74" fill="#FA500F"/>
+<rect x="38.51" y="22.70" width="12.65" height="6.74" fill="#FA500F"/>
+<rect x="38.51" y="29.02" width="18.97" height="6.74" fill="#FA500F"/>
+<rect x="63.81" y="29.02" width="6.32" height="6.74" fill="#FA500F"/>
+<rect x="32.19" y="35.35" width="37.95" height="6.74" fill="#FA500F"/>
+<rect x="25.86" y="41.67" width="44.27" height="6.74" fill="#FA500F"/>
+<rect x="25.86" y="48.00" width="50.60" height="6.74" fill="#FA500F"/>
+<rect x="19.54" y="54.32" width="56.92" height="6.74" fill="#FA500F"/>
+<rect x="19.54" y="60.65" width="56.92" height="6.74" fill="#FA500F"/>
+<rect x="25.86" y="66.97" width="44.27" height="6.74" fill="#FA500F"/>
+<rect x="32.19" y="73.30" width="31.62" height="6.32" fill="#FA500F"/>
+<rect x="44.84" y="29.02" width="6.32" height="6.74" fill="#FF8204"/>
+<rect x="38.51" y="35.35" width="18.97" height="6.74" fill="#FF8204"/>
+<rect x="38.51" y="41.67" width="25.30" height="6.74" fill="#FF8204"/>
+<rect x="32.19" y="48.00" width="37.95" height="6.74" fill="#FF8204"/>
+<rect x="32.19" y="54.32" width="37.95" height="6.74" fill="#FF8204"/>
+<rect x="32.19" y="60.65" width="37.95" height="6.74" fill="#FF8204"/>
+<rect x="32.19" y="66.97" width="31.62" height="6.32" fill="#FF8204"/>
+<rect x="44.84" y="48.00" width="12.65" height="6.74" fill="#FFD06A"/>
+<rect x="44.84" y="54.32" width="12.65" height="6.74" fill="#FFD06A"/>
+<rect x="44.84" y="60.65" width="12.65" height="6.32" fill="#FFD06A"/>
+<path d="M117.5 30 H127 L135 53 L143 30 H152.5 L139.5 66 H130.5 Z" fill="#F5F4EF"/>
+<g fill="none" stroke="#F5F4EF" stroke-width="9">
+<path d="M166 30 V66"/>
+<circle cx="202" cy="50" r="15.5"/>
+<path d="M217.5 30 V74 Q217.5 87 204.5 87 H193"/>
+<path d="M236 30 V66"/>
+<path d="M256 10 V66"/>
+</g>
+<rect x="161.5" y="14" width="9" height="9" fill="#FF8204"/>
+<rect x="231.5" y="14" width="9" height="9" fill="#FF8204"/>
+</svg>
