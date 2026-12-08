@@ -34,9 +34,11 @@ class _Progress:
 
 
 def _report(name: str, report: SyncReport) -> None:
-    print(f"{name}: {report.added} new, {report.changed} changed, {report.unchanged} unchanged, {report.removed} removed")
+    from vigil.ui.sanitize import sanitize                 # names of files somebody else may have made
+    print(sanitize(f"{name}: {report.added} new, {report.changed} changed, {report.unchanged} unchanged, "
+                   f"{report.removed} removed"))
     for path, reason in report.skipped[:20]:
-        print(f"  skipped {path}: {reason}")
+        print(sanitize(f"  skipped {path}: {reason}"))
     if len(report.skipped) > 20:
         print(f"  … and {len(report.skipped) - 20} more skipped")
 
@@ -89,11 +91,12 @@ def list_sources(cfg: Config) -> int:
     if index is None or not index.sources():
         print("No documents are indexed yet. Add some with `vigil docs add <path>`.")
         return 0
+    from vigil.ui.sanitize import sanitize
     try:
         print(f"index: {index.path}" + (f" (vectors from {index.model})" if index.model else ""))
         for s in index.sources():
             waiting = f", {s.pending:,} without vectors" if s.pending else ""
-            print(f"  {s.name}  {s.documents:,} documents, {s.chunks:,} chunks{waiting}  {s.root}")
+            print(sanitize(f"  {s.name}  {s.documents:,} documents, {s.chunks:,} chunks{waiting}  {s.root}"))
     finally:
         index.close()
     return 0

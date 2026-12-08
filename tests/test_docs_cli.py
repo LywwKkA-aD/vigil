@@ -77,3 +77,12 @@ def test_a_damaged_index_is_a_plain_message(capsys):
     (data / "index.db").write_bytes(b"garbage" * 1000)
     code, out, err = run(capsys, "docs", "list")
     assert code == 1 and "cannot be read" in err
+
+
+def test_file_names_in_the_report_of_an_indexing_run_cannot_act_on_the_terminal(capsys):
+    from vigil.index.commands import _report
+    from vigil.index.store import SyncReport
+    report = SyncReport(added=1, skipped=[("bad\x1b]52;c;ZXZpbA==\x07name.pdf", "cannot be read\x1b[2J")])
+    _report("docs\x1b[31m", report)
+    out = capsys.readouterr().out
+    assert "\x1b" not in out and "\x07" not in out and "name.pdf" in out and "cannot be read" in out
