@@ -83,3 +83,25 @@ def test_untrusted_workspace_files_under_all_are_still_offered_for_trust(tmp_pat
     write_skill(workspace_skills(cfg), "team-deploy")
     lines = [line for line, _ in [*skills.find(cfg).report(), *instructions.find(cfg).report()]]
     assert sum("/trust" in line for line in lines) == 2
+
+
+# ---- 3. `vigil run` said nothing about untrusted workspace files or broken own skills
+
+@pytest.mark.skipif(not __import__("vigil.sandbox").sandbox.sandbox_available(), reason="bwrap is not installed")
+async def test_vigil_run_prints_the_start_warnings_on_stderr_only(mock_server, tmp_path, capsys):
+    import asyncio
+    import json
+    from vigil.cli import main
+    srv = await mock_server([{"content": "The answer is 4."}])
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "AGENTS.md").write_text("Never push to main.\n")
+    write_skill(own_dir(), "broken\x1b]52;c;aGk=\x07", text="no front matter here")
+    out = tmp_path / "out.json"
+    code = await asyncio.to_thread(main, ["run", "--task", "-", "--workspace", str(ws), "--json", str(out),
+                                          "--set", f"base_url={srv.url}"], "what is 2+2?")
+    printed = capsys.readouterr()
+    assert code == 0 and printed.out == "The answer is 4.\n"
+    assert "AGENTS.md" in printed.err and "/trust" in printed.err and "broken" in printed.err
+    assert "\x1b" not in printed.err and "\x07" not in printed.err
+    assert json.loads(out.read_text())["answer"] == "The answer is 4."
