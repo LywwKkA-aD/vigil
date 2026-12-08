@@ -147,7 +147,7 @@ def say(out, line):
         seen.add(same)
         out.append(line)
 def walk(value, want, at, out, entry):
-    if want is None or len(out) >= MOST:
+    if want is None or len(out) >= MOST or (value is None and at):      # null for "none" is the request's to allow or not
         return
     name = "`%s`" % at if at else "the top level"
     if want["t"] == "object":

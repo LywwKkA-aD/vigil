@@ -141,10 +141,11 @@ steps probing nor assumes tools that are absent. Only fixed sentences and versio
 - **Format guard.** When the request demands an answer that is only one JSON object or only one code block and the
   answer holds exactly one plus other text, vigil keeps the object or block and shows what it removed.
 - **Deliverable check.** Before a final answer is accepted, every file the request asks for must exist (named in a
-  sentence, "write the result to `report.json`", or by a heading that is only the file's name), every file written
+  sentence, "write the result to `report.json`", or by a heading that is only the file's name, in a numbered list or
+  under a section that says what to hand in), every file written
   in the run must parse, and a requested JSON file must have the shape of the example the request shows for it: a
   list where the example has a list, the example's top-level keys, the keys of the entries of its lists. Values
-  are not compared and extra keys are fine. Otherwise the model gets one note naming each problem and answers
+  are not compared, extra keys and `null` are fine, and an example that may belong to another file is not used. Otherwise the model gets one note naming each problem and answers
   again. What can no longer be sent back (the note was used, or no step is left) is shown to you beside the answer
   as "left"; `vigil run` prints it on standard error and puts it under `left` in the `--json` result.
 

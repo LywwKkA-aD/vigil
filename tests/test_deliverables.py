@@ -50,7 +50,11 @@ def test_inputs_conditions_negations_and_paths_outside_the_workspace_are_not_del
 
 @pytest.mark.parametrize("request_text, paths", [
     ("## 1. `report.json` (workspace root)\n\nOne JSON object.", ["report.json"]),
-    ("Intro.\n\n## report.json\n\ntext\n\n### 2. `summary.csv` (в корне рабочей папки)\n", ["report.json", "summary.csv"]),
+    ("Intro.\n\n## report.json\n\ntext\n\n### 2. `summary.csv` (в корне рабочей папки)\n", ["summary.csv"]),
+    ("# Task\n\n## What to hand in\n\n### report.json\n\ntext\n\n### `notes/summary.md`\n", ["report.json", "notes/summary.md"]),
+    ("## Что нужно сдать\n\n### `out.yaml`\n\n## Справка\n\n### `inventory.csv`\n", ["out.yaml"]),
+    ("Why does this crash?\n\n## app.py\n\n```python\nprint(1)\n```\n\n## config.yaml\n\n```yaml\na: 1\n```\n", []),
+    ("## Inputs\n\n### hosts.csv\n\n## Outputs\n\n### report.json\n", ["report.json"]),
     ("### 3) out/rules.yaml\n", ["out/rules.yaml"]),
     ("## inventory.csv: the input\n## How to read `config.yaml`\n# Notes\n## `remediation/<host>/...`\n", []),
     ("Text that mentions ## report.json in a line\n```\n## inside.json\n```\n", []),

@@ -8,8 +8,9 @@ each, and only while two calls remain (see checks.steps_left). What can no longe
 engineer beside the answer. Nothing is re-run and nothing else is judged.
 
 Finding requested files is conservative on purpose: a false find costs a model call, a missed one costs nothing.
-A file named only by a heading counts when it was not there when the request came: a heading may also describe an
-input."""
+A file named only by a heading counts when the heading is one of a numbered list or stands under a section that says
+what to hand in, and when the file was not there when the request came: a heading may also describe an input or a
+pasted file."""
 import json
 import re
 import shlex
@@ -42,7 +43,11 @@ _CONDITION = re.compile(r"\b(?:if|unless|when|whether|may|might|optional|optiona
 _POLITE = re.compile(r"\s*(?:please\s+)?(?:can|could|would|will)\s+you\b", re.I)
 _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n")
 # "### 1. `report.json` (workspace root)": a heading that is a file name, a number before it, a remark in brackets after it
-_HEADING = re.compile(rf"^#{{1,6}}[ \t]+(?:\d+[.)][ \t]+)?{_PATH}[ \t]*(?:\([^()\n]*\))?[ \t]*$", re.M)
+_HEADING = re.compile(rf"^(#{{1,6}})[ \t]+(\d+[.)][ \t]+)?{_PATH}[ \t]*(?:\([^()\n]*\))?[ \t]*$", re.M)
+_ANY_HEADING = re.compile(r"^(#{1,6})[ \t]+(.*)$", re.M)
+# a section that lists what is to be handed in; a heading with a file name elsewhere may show a pasted or an input file
+_HAND_IN = re.compile(r"deliver|hand[ -]?in|\boutputs?\b|\bresults?\b|\bproduce|\bsubmit|what (?:to|you|we|i) (?:need|must|should|want)"
+                      r"|сдать|сдаё|результат|выходн|нужно (?:сделать|получить)", re.I)
 _FENCED = re.compile(r"^```.*?^```[ \t]*$", re.S | re.M)
 LEFT = "vigil_left"                        # in the state: {"id": the answer's id, "unmet": [...]}, see LeftOver
 ABSENT = "vigil_absent"                    # in the state: the heading-named files that were not there when the request came
@@ -116,9 +121,19 @@ def headed(request: str) -> list[str]:
     """Relative paths that a heading of the request consists of, in order, each once. Code blocks are not read."""
     end = max((m.end() for m in fenced(request, _FENCED)), default=0)      # see shape.fenced: no quadratic time
     found: dict[str, None] = {}
-    for m in _HEADING.finditer(_FENCED.sub("", request[:end]) + request[end:]):
-        if ".." not in m.group(1).split("/"):
-            found[m.group(1)] = None
+    text = _FENCED.sub("", request[:end]) + request[end:]
+    above: list[tuple[int, str]] = []          # the headings this one stands under: (level, title), outermost first
+    for m in _ANY_HEADING.finditer(text):
+        level = len(m.group(1))
+        while above and above[-1][0] >= level:
+            above.pop()
+        named_file = _HEADING.match(text, m.start(), m.end())
+        # one of a numbered list of things to hand in, or right under a section that says so: "## app.py" above a
+        # pasted file in a question is not a request to write app.py
+        if (named_file and ".." not in named_file.group(3).split("/")
+                and (named_file.group(2) or (above and _HAND_IN.search(above[-1][1])))):
+            found[named_file.group(3)] = None
+        above.append((level, m.group(2)))
     if not found:
         return []
     # "## access.log" and then "the log is in logs/access.log": the heading describes a file that lives elsewhere

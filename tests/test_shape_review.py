@@ -68,7 +68,7 @@ def test_a_heading_for_a_file_that_the_request_places_elsewhere_names_no_request
 
 
 def test_a_heading_for_a_file_mentioned_again_in_the_same_place_still_counts():
-    assert headed("## report.json\n\nWrite it as `./report.json`.\n") == ["report.json"]
+    assert headed("## 1. report.json\n\nWrite it as `./report.json`.\n") == ["report.json"]
 
 
 @pytest.mark.parametrize("request_text", [

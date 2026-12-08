@@ -113,6 +113,7 @@ async def test_a_file_with_another_container_or_without_a_key_of_the_example_is_
             {"rule": "R", "subject": "s", "value": "1", "covered_by": None}]}]},
         "scalar.json": {"audit_date": "x", "hosts": "none"},
         "extra.json": {**GOOD, "generated_by": "tool"},
+        "null.json": {"audit_date": "x", "hosts": None},                  # "none": not for a format check to judge
     }
     for name, content in files.items():
         (tmp_path / name).write_text(json.dumps(content))
