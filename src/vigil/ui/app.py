@@ -536,7 +536,9 @@ class App:
         for sig in (signal.SIGTERM, signal.SIGHUP):
             loop.add_signal_handler(sig, me.cancel)
 
-        self.console.print(banner(self.look, self.status, self.cfg.workspace, version("vigil")))
+        colour = bool(self.console.color_system) and not self.console.no_color and not self.console.is_dumb_terminal
+        self.console.print(banner(self.look, self.status, self.cfg.workspace, version("vigil"), width=self.console.width,
+                                  colour=colour))
         ws = Path(self.cfg.workspace)
         if not any((folder / ".git").exists() for folder in (ws, *ws.parents)):
             self._say("this workspace is not under git: the model can change files here and nothing can bring them back", "warn")
