@@ -195,3 +195,12 @@ async def test_cli_run_says_on_standard_error_which_requested_file_is_not_there(
     captured = capsys.readouterr()
     assert code == 0 and captured.out.strip() == "All files are written."
     assert "vigil: note: `report.json` does not exist in the workspace" in captured.err
+
+
+async def test_a_reply_with_only_thinking_in_the_middle_of_a_run_does_not_end_it(mock_server, tmp_path):
+    # a run on the real model once ended at call 10 of 150 with 8,000 tokens of thinking and nothing else
+    srv = await mock_server([call("run", command="echo hi"), {"content": "", "reasoning": "Now I will write the script."},
+                             {"content": "The answer is 4."}])
+    result = await run_task(Config.load(None, workspace=tmp_path, base_url=srv.url), "what is 2+2?")
+    assert result["answer"] == "The answer is 4." and result["error"] is None and result["model_calls"] == 3
+    assert {"type": "check", "kind": "empty_reply"} in result["events"]

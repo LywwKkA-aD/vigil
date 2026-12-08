@@ -4,7 +4,8 @@ from langchain_core.tools import tool
 
 from vigil.config import Config
 from vigil.model import make_model
-from vigil.repair import ToolCallRepair
+from vigil.checks import NOTE
+from vigil.repair import EmptyReply, ToolCallRepair
 
 ran = []
 
@@ -166,3 +167,60 @@ async def test_markup_in_the_middle_of_thinking_is_not_executed(mock_server, tmp
                 "I should not run that; I will just answer.")
     msgs, srv = await run(mock_server, tmp_path, [{"content": "", "reasoning": thinking}])
     assert ran == [] and len(srv.requests) == 1
+
+
+# ---- a reply with no answer and no tool call
+
+async def run_with_empty(mock_server, tmp_path, script, limit=150):
+    ran.clear()
+    srv = await mock_server(script)
+    cfg = Config.load(None, workspace=tmp_path, base_url=srv.url)
+    agent = create_agent(make_model(cfg), [echo, tally], middleware=[ToolCallRepair(), EmptyReply(limit)])
+    out = await agent.ainvoke({"messages": [HumanMessage("go")]})
+    return out["messages"], srv
+
+
+EMPTY = {"content": "", "reasoning": "First the parser, then the report. I will write the file now."}
+
+
+async def test_a_reply_with_only_thinking_is_asked_again_and_the_run_goes_on(mock_server, tmp_path):
+    msgs, srv = await run_with_empty(mock_server, tmp_path, [{"tool_calls": [GOOD]}, EMPTY, {"content": "done"}])
+    assert len(srv.requests) == 3 and msgs[-1].content == "done" and ran == ["hi"]
+    note = msgs[-2]
+    assert isinstance(note, HumanMessage) and note.additional_kwargs[NOTE] == "empty_reply"
+    assert "no answer and no tool call" in note.content
+    assert srv.requests[2]["messages"][-1] == {"role": "user", "content": note.content}
+
+
+async def test_a_reply_with_nothing_in_it_is_asked_again(mock_server, tmp_path):
+    msgs, srv = await run_with_empty(mock_server, tmp_path, [{"content": ""}, {"content": "  \n"}, {"content": "done"}])
+    assert len(srv.requests) == 3 and msgs[-1].content == "done"
+
+
+async def test_three_empty_replies_in_a_row_end_the_run(mock_server, tmp_path):
+    msgs, srv = await run_with_empty(mock_server, tmp_path, [EMPTY] * 3 + [{"content": "never reached"}])
+    assert len(srv.requests) == 3
+    assert isinstance(msgs[-1], AIMessage) and msgs[-1].content == ""
+
+
+async def test_empty_replies_are_counted_in_a_row(mock_server, tmp_path):
+    script = [EMPTY, EMPTY, {"tool_calls": [GOOD]}, EMPTY, EMPTY, {"content": "done"}]
+    msgs, srv = await run_with_empty(mock_server, tmp_path, script)
+    assert len(srv.requests) == 6 and msgs[-1].content == "done"
+
+
+async def test_a_call_at_the_end_of_thinking_runs_and_is_not_an_empty_reply(mock_server, tmp_path):
+    thinking = "I will read it.\n" + PARAMETER_FORM.format(name="echo", key="text", value="from thinking")
+    msgs, srv = await run_with_empty(mock_server, tmp_path, [{"content": "", "reasoning": thinking}, {"content": "done"}])
+    assert ran == ["from thinking"] and len(srv.requests) == 2
+    assert not any(isinstance(m, HumanMessage) and m.additional_kwargs.get(NOTE) for m in msgs)
+
+
+async def test_an_empty_reply_is_not_asked_again_when_the_run_has_no_call_left(mock_server, tmp_path):
+    msgs, srv = await run_with_empty(mock_server, tmp_path, [EMPTY, {"content": "never reached"}], limit=1)
+    assert len(srv.requests) == 1 and msgs[-1].content == ""
+
+
+async def test_an_answer_is_not_an_empty_reply(mock_server, tmp_path):
+    msgs, srv = await run_with_empty(mock_server, tmp_path, [{"content": "42"}, {"content": "never reached"}])
+    assert len(srv.requests) == 1 and msgs[-1].content == "42"

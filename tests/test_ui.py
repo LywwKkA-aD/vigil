@@ -254,6 +254,11 @@ def test_problems_with_the_deliverable_files_are_listed():
     assert "· `report.json` does not exist" in out and "· /a.yaml does not parse" in out
 
 
+def test_a_reply_with_no_answer_that_was_asked_again_is_one_line():
+    out, _ = render([{"type": "check", "kind": "empty_reply"}])
+    assert "the reply had no answer and no tool call — the model was asked again" in out
+
+
 def test_pinned_and_hinted_skills_are_one_line_each():
     out, _ = render([{"type": "skills", "pinned": ["verify-code"], "hinted": ["config-audit", "rule-evaluation"]}])
     assert "◇ skill attached: verify-code" in out and "◇ skills named to the model: config-audit, rule-evaluation" in out

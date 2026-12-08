@@ -13,6 +13,9 @@
   approvals or tools see them. Next to a call that fits, such a call goes on, and the tool rejects it with its own error.
 - A reply whose only tool calls are invalid gets an error result for each and the model is asked again in the same
   run. After `max_retries` broken replies in a row the run ends with a plain notice.
+- A reply with no answer and no tool call (only thinking, or nothing at all) is not the end of the run either: the
+  model is asked again, up to `max_retries` times in a row (EmptyReply). A run on the real model once ended at call
+  10 of 150 with 8,000 tokens of thinking about the script it was going to write, and nothing else.
 """
 import json
 import re
@@ -20,10 +23,12 @@ import uuid
 from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware, ModelResponse, hook_config
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.messages.tool import invalid_tool_call, tool_call
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, ValidationError
+
+from vigil.checks import NOTE, _is_final, _run_messages, _text, steps_left
 
 # One block; the body is a JSON object, the parameter form, or (last) anything else, which is then unreadable.
 _MARKUP = re.compile(r"<tool_call>\s*(?:(\{.*?\})|<function=([^>\n]+)>(.*?)</function>|(.*?))\s*</tool_call>", re.S)
@@ -36,6 +41,9 @@ NOTICE = ("Stopped: the model sent a broken tool call {n} times in a row and not
           "Send the request again or rephrase it.")
 
 
+EMPTY_REPLY = "empty_reply"
+EMPTY = ("Your last reply had no answer and no tool call: only thinking, or nothing. Nothing was done. Go on from "
+         "where you were: make the next tool call now, or give the final answer as text.")
 NO_TOOLS = "no tools can be used on this step; give the answer as text"
 CUT_OFF = ("The reply was cut off: it reached the max_tokens limit before it was complete. Ask for a shorter answer, "
            "lower the thinking level with /effort, or raise max_tokens in the settings.")
@@ -233,3 +241,36 @@ class ToolCallRepair(AgentMiddleware):
         if broken_in_a_row > self.max_retries:
             return {"messages": [*results, AIMessage(content=NOTICE.format(n=broken_in_a_row), additional_kwargs={"vigil_notice": True})]}
         return {"messages": results, "jump_to": "model"}
+
+
+def _is_empty(msg: Any) -> bool:
+    return _is_final(msg) and not _text(msg).strip()
+
+
+class EmptyReply(AgentMiddleware):
+    """Asks the model again when its reply has no answer and no tool call. It is the last in the middleware list, so
+    it looks first: the checks of an answer do not spend their one note on a reply that is not an answer. A reply
+    that was cut off or broken off is not empty in this sense: it is reported as it is (ToolCallRepair)."""
+
+    def __init__(self, limit: int, max_retries: int = 2) -> None:
+        super().__init__()
+        self.limit = limit
+        self.max_retries = max_retries
+
+    @hook_config(can_jump_to=["model"])
+    async def aafter_model(self, state, runtime):
+        run = _run_messages(state["messages"])
+        if len(run) < 2 or not _is_empty(run[-1]) or steps_left(state, self.limit) < 1:
+            return None
+        in_a_row = 0
+        for msg in reversed(run):
+            if isinstance(msg, HumanMessage) and msg.additional_kwargs.get(NOTE) == EMPTY_REPLY:
+                continue
+            if not _is_empty(msg):
+                break
+            in_a_row += 1
+        if in_a_row > self.max_retries:
+            return None                              # the run ends; the engineer is told there was no answer
+        runtime.stream_writer({"type": "check", "kind": EMPTY_REPLY})
+        return {"messages": [HumanMessage(EMPTY, additional_kwargs={NOTE: EMPTY_REPLY})], "jump_to": "model"}
+
