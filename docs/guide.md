@@ -52,9 +52,11 @@ before it was killed. An approved host command shows that it is running until it
 `edit_file`) changed files during that request, vigil first shows what it would do with each file and asks:
 `y` puts the files back and removes the conversation part, `c` removes the conversation part only, `n` does nothing.
 
-- A file is put back exactly as it was before the request (content and mode), a file the request created is removed,
-  but only while the file is exactly what the model left. A file that you, a command or another program changed
-  afterwards is never touched: vigil names it and tells you where the earlier version is kept.
+- A file is put back exactly as it was before the request (content and mode), a file the request created is removed
+  (with the folders the request made for it, when they are empty), but only while the file is exactly what the model
+  left and still where the model wrote it. A file that you, a command or another program changed afterwards, or one
+  whose folder has since been replaced by a link, is never touched: vigil names it and tells you where the earlier
+  version is kept.
 - What commands change (`run`, `run_host`) is not seen and not undone. Neither is anything outside the workspace.
 - `/undo` again goes back one more request. A request already replaced by a summary cannot be undone.
 - The copies live in `state_dir/undo/<session id>/`, private to you; files over 20 MB are not copied.

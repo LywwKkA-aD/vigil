@@ -147,7 +147,8 @@ def test_a_journal_that_cannot_be_written_never_fails_the_write(tmp_path, ws):
     j = Journal(blocked / "undo" / "s1", ws)
     j.begin("r1")
     change(j, ws / "a.txt", b"v1\n")                            # no exception
-    assert j.plan("r1") == [] and (ws / "a.txt").read_bytes() == b"v1\n"
+    [step] = j.plan("r1")                                       # the undo says so instead of "no files changed"
+    assert step.action == "skip" and step.reason == "no copy could be kept" and (ws / "a.txt").read_bytes() == b"v1\n"
 
 
 def test_a_restore_that_fails_is_reported_and_the_other_files_are_still_restored(tmp_path, ws):

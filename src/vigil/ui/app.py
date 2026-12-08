@@ -88,7 +88,7 @@ def undo_lines(steps) -> list[str]:
         if step.action == "delete":
             line += " (the request made it)"
         if step.action == "skip":
-            line += f": {step.reason}" + (f"; the earlier version is at {sanitize(str(step.copy))}" if step.copy else "")
+            line += f": {sanitize(step.reason)}" + (f"; the earlier version is at {sanitize(str(step.copy))}" if step.copy else "")
         lines.append(line)
     return lines
 
