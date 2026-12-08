@@ -222,3 +222,59 @@ async def test_a_repository_with_very_many_env_files_is_refused_plainly_up_to_th
     cfg = Config.load(None, workspace=tmp_path, state_dir=tmp_path / "state")
     said = await make_run(cfg).ainvoke({"command": "echo ran"})
     assert "could not start" in said and "smaller folder" in said and "vigil doctor" not in said
+
+
+def user_tools(monkeypatch, tmp_path) -> Path:
+    """A home folder whose ~/.local holds a program (pipx, uv tool) beside vigil's own state."""
+    home = home_below(monkeypatch, tmp_path, "home")
+    monkeypatch.delenv("VIGIL_STATE_DIR")               # vigil's state where it is by default: ~/.local/state/vigil
+    (home / ".local" / "state" / "vigil" / "sessions.jsonl").write_text("SESSION HISTORY\n")
+    (home / ".local" / "share" / "keyrings").mkdir(parents=True)
+    (home / ".local" / "share" / "keyrings" / "login.keyring").write_text("KEYRING\n")
+    program = home / ".local" / "bin" / "hello-tool"
+    program.parent.mkdir(parents=True)
+    program.write_text("#!/bin/sh\necho from-the-bin-folder\n")
+    program.chmod(0o755)
+    return home
+
+
+def test_a_tool_prefix_that_holds_vigils_own_folders_is_refused_with_the_bin_folder_to_name(tmp_path, monkeypatch):
+    """tool_dirs = ~/.local (for pipx and uv tools) showed ~/.local/share and vigil's session histories in
+    ~/.local/state/vigil to every command."""
+    from vigil.config import Config
+    home = user_tools(monkeypatch, tmp_path)
+    with pytest.raises(ValueError, match="tool_dirs") as refused:
+        Config.load(None, workspace=tmp_path, tool_dirs=f"/opt/x:{home}/.local")
+    assert f"{home}/.local/bin" in str(refused.value) and "vigil" in str(refused.value)
+    with pytest.raises(ValueError, match="tool_dirs"):          # a folder inside vigil's own is not a tool folder either
+        Config.load(None, workspace=tmp_path, tool_dirs=f"{home}/.local/state/vigil")
+    with pytest.raises(ValueError, match="tool_dirs"):          # the state folder that the settings name
+        Config.load(None, workspace=tmp_path, state_dir=tmp_path / "st" / "vigil", tool_dirs=f"{tmp_path}/st")
+
+
+@needs_sandbox
+async def test_a_bin_folder_named_as_a_tool_directory_is_shown_alone_and_put_on_the_path_as_it_is(tmp_path, monkeypatch):
+    from vigil.config import Config
+    from vigil.hosttool import make_run
+    from vigil.sandbox import tool_dirs
+    home = user_tools(monkeypatch, tmp_path)
+    (tmp_path / "ws").mkdir()
+    cfg = Config.load(None, workspace=tmp_path / "ws", tool_dirs=f"{home}/.local/bin")
+    assert tool_dirs(cfg.tool_dirs) == (home / ".local" / "bin",)
+    said = await make_run(cfg).ainvoke({"command": f'hello-tool; echo "PATH=$PATH"; cat {home}/.local/state/vigil/*; '
+                                                   f"cat {home}/.local/share/keyrings/*; ls {home}/.local"})
+    assert "from-the-bin-folder" in said and f":{home}/.local/bin\n" in said
+    assert "SESSION HISTORY" not in said and "KEYRING" not in said
+
+
+@needs_sandbox
+async def test_vigil_tools_and_the_environment_sheet_see_the_programs_of_a_bin_folder(tmp_path, monkeypatch):
+    from vigil.config import Config
+    from vigil.envsheet import environment_section
+    from vigil.toolbox import TOOLS, survey
+    home = user_tools(monkeypatch, tmp_path)
+    (home / ".local" / "bin" / "hello-tool").rename(home / ".local" / "bin" / "yq")
+    cfg = Config.load(None, workspace=tmp_path, state_dir=tmp_path / "state", tool_dirs=f"{home}/.local/bin")
+    there, _ = await survey(cfg, tuple(t for t in TOOLS if t.name == "yq"))
+    assert [t.name for t in there] == ["yq"]
+    assert "yq" in (await environment_section(cfg) or "")

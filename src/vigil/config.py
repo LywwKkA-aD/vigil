@@ -130,7 +130,7 @@ class Config:
         if cfg.tool_dirs not in ("auto", "off", "") and not all(part.startswith("/") for part in cfg.tool_dirs.split(":")):
             raise ValueError(f"tool_dirs must be auto, off or absolute directories joined by ':', got {cfg.tool_dirs!r}")
         for part in cfg.tool_dirs.split(":") if cfg.tool_dirs not in ("auto", "off", "") else ():
-            if problem := tool_dir_problem(part):
+            if problem := tool_dir_problem(part, cfg.state_dir):
                 raise ValueError(f"tool_dirs: {problem}")
         if cfg.instructions not in INSTRUCTIONS:
             raise ValueError(f"instructions must be one of {', '.join(INSTRUCTIONS)}, got {cfg.instructions!r}")
@@ -150,15 +150,26 @@ class Config:
 _HIDDEN = ("/home", "/root", "/tmp", "/run")
 
 
-def tool_dir_problem(folder: str) -> str | None:
-    """Why `folder` cannot be a tool directory, or None."""
+def tool_dir_problem(folder: str, state_dir: Path | None = None) -> str | None:
+    """Why `folder` cannot be a tool directory, or None. A folder named bin or sbin is shown by itself; any other is a
+    prefix, shown whole, its bin and sbin put on the PATH."""
     real = Path(os.path.realpath(folder))
     hidden = [Path(os.path.realpath(Path.home())), *(Path(os.path.realpath(h)) for h in _HIDDEN)]
     shown = next((h for h in hidden if h.is_relative_to(real)), None)
-    if shown is None:
+    if shown is not None:
+        return (f"{folder} holds {shown}, which the sandbox keeps hidden (your home folder, ~/.ssh, other users' files); "
+                "name a folder that holds programs only, such as the Homebrew prefix")
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "vigil"
+    own = [Path(os.path.realpath(f)) for f in (config, _default_state_dir(), _default_data_dir(), *([state_dir] if state_dir else []))]
+    inside = next((f for f in own if real.is_relative_to(f)), None)
+    if inside is not None:
+        return f"{folder} is inside vigil's own folder {inside}; name a folder that holds programs only"
+    held = next((f for f in own if f.is_relative_to(real)), None)
+    if held is None:
         return None
-    return (f"{folder} holds {shown}, which the sandbox keeps hidden (your home folder, ~/.ssh, other users' files); "
-            "name a folder that holds programs only, such as the Homebrew prefix")
+    instead = f"; name its bin folder instead: {folder.rstrip('/')}/bin" if real.name not in ("bin", "sbin") else ""
+    return (f"{folder} holds vigil's own folder {held} (session histories, trust records), which no command may "
+            f"read{instead}")
 
 
 _KINDS = {bool: "true or false", int: "a whole number", float: "a number", str: "text in quotes",
