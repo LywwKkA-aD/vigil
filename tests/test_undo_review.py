@@ -210,6 +210,31 @@ def test_a_folder_a_request_made_keeps_what_was_put_in_it_since(tmp_path, ws):
     assert (ws / "notes" / "mine.md").read_bytes() == b"the engineer's\n"
 
 
+# ---- the event loop
+
+async def test_the_plan_reads_the_files_outside_the_event_loop(mock_server, tmp_path, monkeypatch):
+    import asyncio
+    import time
+    srv = await mock_server([tool("write_file", file_path="/new.txt", content="made\n"), {"content": "done"}])
+    cfg = config(tmp_path, srv.url)
+    async with Session.open(cfg) as s:
+        await collect(s.send("make it"))
+        slow = s.journal.plan
+        monkeypatch.setattr(s.journal, "plan", lambda request: (time.sleep(0.5), slow(request))[1])
+        ticks = 0
+
+        async def tick():
+            nonlocal ticks
+            while True:
+                ticks += 1
+                await asyncio.sleep(0.02)
+
+        ticker = asyncio.create_task(tick())
+        assert actions(await s.undo_plan()) == {"new.txt": "delete"}
+        ticker.cancel()
+        assert ticks > 5
+
+
 # ---- what held up: kept here so that it stays so
 
 def test_a_file_replaced_by_a_folder_or_a_named_pipe_is_left_and_nothing_waits(tmp_path, ws):

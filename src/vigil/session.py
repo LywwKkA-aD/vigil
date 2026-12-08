@@ -36,6 +36,7 @@ from vigil.skillhints import hint_note, hints
 from vigil.skilltool import PINNED, PINS, loaded, pin_note
 from vigil.model import make_model
 from vigil.remote import RemoteError, Tunnel
+from vigil.files import detached
 from vigil.undo import Journal, Step
 
 KEEP_CHECKPOINTS = 10
@@ -341,7 +342,7 @@ class Session:
         if hinted:
             messages.append(hint_note(hinted))
         self._write({"type": "user", "text": text})
-        self.journal.begin(request.id, replaces=_replaces)
+        await detached(self.journal.begin, request.id, replaces=_replaces)
         if pinned or hinted:
             event = {"type": "skills", "pinned": pinned, "hinted": hinted}
             self._record(event)
@@ -470,7 +471,8 @@ class Session:
         """What an undo could do with the files the last request's file tools changed (maybe nothing: an empty
         list). None: there is nothing to undo."""
         found = await self._undoable()
-        return None if found is None else self.journal.plan(found[0][found[1]].id or "")
+        # in a thread: it reads every file the request wrote (some may be large, or on a slow disk)
+        return None if found is None else await detached(self.journal.plan, found[0][found[1]].id or "")
 
     async def undo(self) -> bool:
         """Remove the last request and everything after it from the conversation; files stay as they are. False:
@@ -479,14 +481,13 @@ class Session:
         if found is None:
             return False
         messages, start = found
-        self.journal.close(messages[start].id or "")
+        await detached(self.journal.close, messages[start].id or "")
         await self._remove(messages, start)
         return True
 
     async def undo_files(self) -> list[Step] | None:
         """Like undo(), and first put back the files the request's file tools changed, each one only while it is
         exactly what the model left. What was done with each file; None: there is nothing to undo."""
-        from vigil.files import detached
         found = await self._undoable()
         if found is None:
             return None
