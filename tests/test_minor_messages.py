@@ -3,7 +3,7 @@ import pytest
 
 import vigil.skills
 from tests.test_skills import config, trust_skill, workspace_skills, write_skill
-from vigil import skills
+from vigil import instructions, skills
 from vigil.skills import own_dir
 from vigil.ui import trusting
 
@@ -49,3 +49,37 @@ def test_trust_under_a_setting_that_keeps_the_files_out_says_so_instead_of_loade
     assert "loaded from the next session" not in said
     assert "AGENTS.md is trusted but will not be loaded: instructions = user" in said
     assert "team-deploy is trusted but will not be loaded: skills = off" in said
+
+
+# ---- 2. the start-up report offers /trust for what a setting keeps out anyway
+
+@pytest.mark.parametrize("setting", ["off", "builtin"])
+def test_untrusted_workspace_skills_under_skills_not_all_are_not_offered_for_trust(tmp_path, builtin, setting):
+    cfg = config(tmp_path, skills=setting)
+    write_skill(workspace_skills(cfg), "team-deploy")
+    write_skill(workspace_skills(cfg), "team-test")
+    found = skills.find(cfg)
+    lines = [line for line, _ in found.report() if "team-" in line]
+    assert len(lines) == 1 and "/trust" not in lines[0] and f"skills = {setting}" in lines[0]
+    assert all("/trust" not in found.state(f) for f in found.files)
+
+
+@pytest.mark.parametrize("setting", ["user", "off"])
+def test_untrusted_workspace_instructions_under_instructions_not_all_are_not_offered_for_trust(tmp_path, setting):
+    cfg = config(tmp_path, instructions=setting)
+    (cfg.workspace / "AGENTS.md").write_text("Never push to main.\n")
+    (cfg.workspace / ".vigil").mkdir()
+    (cfg.workspace / ".vigil" / "instructions.md").write_text("Use the staging cluster.\n")
+    found = instructions.find(cfg)
+    lines = [line for line, _ in found.report()]
+    workspace = [line for line in lines if "AGENTS.md" in line or "instructions.md" in line]
+    assert len(workspace) == 1 and "/trust" not in workspace[0] and f"instructions = {setting}" in workspace[0]
+    assert all("/trust" not in f.state(setting) for f in found.files)
+
+
+def test_untrusted_workspace_files_under_all_are_still_offered_for_trust(tmp_path, builtin):
+    cfg = config(tmp_path)
+    (cfg.workspace / "AGENTS.md").write_text("Never push to main.\n")
+    write_skill(workspace_skills(cfg), "team-deploy")
+    lines = [line for line, _ in [*skills.find(cfg).report(), *instructions.find(cfg).report()]]
+    assert sum("/trust" in line for line in lines) == 2

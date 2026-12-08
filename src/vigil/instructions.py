@@ -72,8 +72,8 @@ class InstructionFile:
             return f"not read: {self.problem}"
         if self.loaded:
             return f"loaded, cut at {CAP:,} characters" if self.cut else "loaded"
-        if not self.trusted:
-            return "not trusted: /trust"
+        if not self.trusted:                  # /trust is offered only where trusting would load it
+            return "not trusted: /trust" if setting == "all" else f"not trusted; not loaded: instructions = {setting}"
         return "empty" if not self.text else f"not loaded: instructions = {setting}"
 
     def fine(self) -> bool:
@@ -84,6 +84,7 @@ class InstructionFile:
 @dataclass(frozen=True)
 class Found:
     files: tuple[InstructionFile, ...] = ()
+    setting: str = "all"
 
     def sections(self) -> tuple[str, ...]:
         out = []
@@ -96,8 +97,14 @@ class Found:
     def report(self) -> list[tuple[str, bool]]:
         """Lines for the engineer: (text, is a warning)."""
         lines = []
+        kept = [f for f in self.files if f.kind == "workspace" and not f.problem and (f.text or not f.trusted)]
+        if self.setting != "all" and kept:               # once, and no /trust: trusting them would not load them
+            lines.append((f"this workspace has {', '.join(f'{f.shown} ({f.kb})' for f in kept)}; not loaded as "
+                          f"instructions: instructions = {self.setting}", False))
         for f in self.files:
             size = f.kb
+            if f in kept and self.setting != "all":
+                continue
             if f.problem:
                 lines.append((f"{f.shown} is not read: {f.problem}", True))
                 continue
@@ -107,8 +114,7 @@ class Found:
                 lines.append((f"this workspace has {f.shown} ({size}); it is not loaded as instructions because you have "
                               "not trusted it in its current form: read it, then /trust", True))
             elif f.text:
-                lines.append((f"{f.shown} ({size}) is not loaded: the setting instructions is not 'all'"
-                              if f.kind == "workspace" else f"{f.shown} ({size}) is not loaded: instructions = off", False))
+                lines.append((f"{f.shown} ({size}) is not loaded: instructions = off", False))
             if f.loaded and f.cut:
                 lines.append((f"{f.shown} is longer than {CAP:,} characters: only the first {CAP:,} are loaded", True))
             if f.loaded and f.dropped:
@@ -175,7 +181,8 @@ def find(cfg: Config) -> Found:
     workspace = Path(cfg.workspace)
     candidates = [("user", user_file(), _shown(user_file())),
                   *(("workspace", workspace / name, name) for name in WORKSPACE_FILES)]
-    return Found(tuple(f for kind, path, shown in candidates if (f := _load(cfg, kind, path, shown)) is not None))
+    return Found(tuple(f for kind, path, shown in candidates if (f := _load(cfg, kind, path, shown)) is not None),
+                 cfg.instructions)
 
 
 def add_to_frame(frame: Frame, found: Found) -> Frame:

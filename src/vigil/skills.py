@@ -85,8 +85,8 @@ class SkillFile:
             return f"not read: {self.problem}"
         if self.loaded:
             return f"loaded, cut at {BODY_CAP:,} characters" if self.cut else "loaded"
-        if not self.trusted:
-            return "not trusted: /trust"
+        if not self.trusted:                  # /trust is offered only where trusting would load it
+            return "not trusted: /trust" if setting == "all" else f"not trusted; not loaded: skills = {setting}"
         return f"not loaded: {self.skipped}" if self.skipped else f"not loaded: skills = {setting}"
 
     def fine(self) -> bool:
@@ -117,7 +117,10 @@ class Found:
             lines.append(("skills: " + ", ".join(s.name + ("" if s.source == "built-in" else f" ({s.source})")
                                                   for s in self.skills), False))
         untrusted = [f for f in self.files if f.source == "workspace" and not f.problem and not f.trusted]
-        if untrusted:
+        if untrusted and self.setting != "all":           # trusting them would not load them: no /trust offered
+            lines.append((f"this workspace has skills in .vigil/skills/ ({', '.join(f.name or f.shown for f in untrusted)}); "
+                          f"they are not loaded: skills = {self.setting}", False))
+        elif untrusted:
             lines.append((f"this workspace has skills in .vigil/skills/ ({', '.join(f.name or f.shown for f in untrusted)}); "
                           "they are not loaded because you have not trusted them in their current form: read them, then "
                           "/trust", True))
