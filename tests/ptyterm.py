@@ -34,9 +34,15 @@ class PtyTerminal:
             return
         text = self._decoder.decode(data)
         self.raw += text
-        self._stream.feed(text)
+        self._stream.feed(self._understood(text))
         if "\x1b[6n" in text:                       # the program asks where the cursor is; a real terminal answers
             os.write(self._master, f"\x1b[{self.screen.cursor.y + 1};{self.screen.cursor.x + 1}R".encode())
+        if "\x1b[c" in text:                        # the device attributes: every real terminal answers
+            os.write(self._master, b"\x1b[?62;22c")
+
+    def _understood(self, text: str) -> str:
+        """What the screen model is given: a terminal that knows more sequences takes those out here."""
+        return text
 
     def text(self):
         return "\n".join(line.rstrip() for line in self.screen.display)

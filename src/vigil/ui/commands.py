@@ -21,8 +21,9 @@ HELP = """\
 /help                    this list
 /quit                    leave (Ctrl-D works too)
 
-Enter sends, Alt-Enter starts a new line. Esc or Ctrl-C stops a running answer, /compact or /model; at an
-approval question it stops the run, and /retry asks again."""
+Enter sends. Shift+Enter starts a new line where the terminal reports it (Alacritty, kitty, foot, WezTerm; tmux
+with extended-keys on); Alt-Enter and Ctrl-J do in every terminal. Esc or Ctrl-C stops a running answer, /compact
+or /model; at an approval question it stops the run, and /retry asks again."""
 
 NOT_YET: dict[str, str] = {}
 

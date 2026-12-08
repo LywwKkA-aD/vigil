@@ -9,6 +9,7 @@ def state_dir_in_tmp(tmp_path, monkeypatch):
     monkeypatch.setenv("VIGIL_STATE_DIR", str(tmp_path / "state-default"))
     monkeypatch.setenv("VIGIL_DATA_DIR", str(tmp_path / "data-default"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config-default"))
+    monkeypatch.delenv("TMUX", raising=False)       # vigil talks to tmux in its own way; the test terminals are not tmux
 
 
 @pytest.fixture
