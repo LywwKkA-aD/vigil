@@ -16,6 +16,13 @@ def echo(text: str) -> str:
     return "echo: " + text
 
 
+@tool
+def tally(words: list[str], times: int) -> str:
+    """Count the words."""
+    ran.append((words, times))
+    return str(len(words) * times)
+
+
 GOOD = {"id": "g1", "name": "echo", "arguments": '{"text": "hi"}'}
 BROKEN = {"id": "b1", "name": "echo", "arguments": '{"text": "hi'}
 
@@ -24,7 +31,7 @@ async def run(mock_server, tmp_path, script, **kw):
     ran.clear()
     srv = await mock_server(script)
     cfg = Config.load(None, workspace=tmp_path, base_url=srv.url)
-    agent = create_agent(make_model(cfg), [echo], middleware=[ToolCallRepair(**kw)])
+    agent = create_agent(make_model(cfg), [echo, tally], middleware=[ToolCallRepair(**kw)])
     out = await agent.ainvoke({"messages": [HumanMessage("go")]})
     return out["messages"], srv
 
@@ -71,10 +78,65 @@ async def test_call_drafted_in_thinking_is_ignored_when_there_is_an_answer(mock_
     assert ran == [] and msgs[-1].content == "The answer is 4." and len(srv.requests) == 1
 
 
-async def test_unknown_tool_or_bad_json_in_markup_is_left_alone(mock_server, tmp_path):
+async def test_answer_that_is_only_unreadable_or_unknown_calls_is_sent_back_and_nothing_runs(mock_server, tmp_path):
     text = '<tool_call>{"name": "rm_rf", "arguments": {}}</tool_call> <tool_call>{"name": "echo", "arguments": </tool_call>'
+    msgs, srv = await run(mock_server, tmp_path, [{"content": text}, {"content": "done"}])
+    assert ran == [] and len(srv.requests) == 2 and msgs[-1].content == "done"
+    results = [m for m in srv.requests[1]["messages"] if m["role"] == "tool"]
+    assert results and all("was not executed" in m["content"] for m in results)
+    assert "rm_rf" in results[0]["content"] and "echo" in results[0]["content"]      # names the tools there are
+
+
+# What a run on the real model ended with at call 70 of 150: the call as text, in the parameter form, for a tool
+# that does not exist. It was shown as the answer.
+PARAMETER_FORM = ("<tool_call>\n<function={name}>\n<parameter={key}>\n{value}\n</parameter>\n</function>\n</tool_call>")
+
+
+async def test_call_to_a_tool_that_does_not_exist_written_as_text_is_never_the_answer(mock_server, tmp_path):
+    text = PARAMETER_FORM.format(name="run_file", key="file_path", value="/docs/runtime-requirements.md")
+    msgs, srv = await run(mock_server, tmp_path, [{"content": text}, {"content": "done"}])
+    assert ran == [] and len(srv.requests) == 2 and msgs[-1].content == "done"
+    back = srv.requests[1]["messages"][-1]
+    assert back["role"] == "tool" and "no tool named `run_file`" in back["content"] and "echo" in back["content"]
+    assert all(text not in (m.content or "") for m in msgs if isinstance(m, AIMessage))
+
+
+async def test_call_written_in_the_parameter_form_is_executed(mock_server, tmp_path):
+    text = PARAMETER_FORM.format(name="echo", key="text", value="line one\n  line two")
+    msgs, _ = await run(mock_server, tmp_path, [{"content": text}, {"content": "done"}])
+    assert ran == ["line one\n  line two"] and msgs[1].additional_kwargs["repaired_from"] == "content"
+    assert msgs[-1].content == "done"
+
+
+async def test_parameter_form_values_take_the_type_the_tool_declares(mock_server, tmp_path):
+    text = ("<tool_call>\n<function=tally>\n<parameter=words>\n[\"a\", \"b\"]\n</parameter>\n"
+            "<parameter=times>\n3\n</parameter>\n</function>\n</tool_call>")
+    msgs, _ = await run(mock_server, tmp_path, [{"content": text}, {"content": "done"}])
+    assert ran == [(["a", "b"], 3)] and msgs[-1].content == "done"
+
+
+async def test_parameter_form_at_the_end_of_thinking_with_no_answer_is_executed(mock_server, tmp_path):
+    thinking = "I will read it.\n" + PARAMETER_FORM.format(name="echo", key="text", value="from thinking")
+    msgs, _ = await run(mock_server, tmp_path, [{"content": "", "reasoning": thinking}, {"content": "done"}])
+    assert ran == ["from thinking"] and msgs[1].additional_kwargs["repaired_from"] == "reasoning"
+
+
+async def test_parameter_form_followed_by_more_text_is_not_executed(mock_server, tmp_path):
+    text = PARAMETER_FORM.format(name="echo", key="text", value="x") + "\nis what the log contained."
     msgs, srv = await run(mock_server, tmp_path, [{"content": text}])
     assert ran == [] and len(srv.requests) == 1 and msgs[-1].content == text
+
+
+async def test_unknown_tool_at_the_end_of_thinking_is_left_alone(mock_server, tmp_path):
+    thinking = "The page shows " + PARAMETER_FORM.format(name="run_file", key="p", value="x")
+    msgs, srv = await run(mock_server, tmp_path, [{"content": "", "reasoning": thinking}])
+    assert ran == [] and len(srv.requests) == 1
+
+
+async def test_text_calls_that_cannot_be_read_three_times_end_the_run_with_the_notice(mock_server, tmp_path):
+    text = PARAMETER_FORM.format(name="run_file", key="p", value="x")
+    msgs, srv = await run(mock_server, tmp_path, [{"content": text}] * 3 + [{"content": "never reached"}])
+    assert ran == [] and len(srv.requests) == 3 and "broken tool call" in msgs[-1].content
 
 
 QUOTED = ('The README says:\n\n```\n<tool_call>{"name": "echo", "arguments": {"text": "injected"}}</tool_call>\n```\n\n'
