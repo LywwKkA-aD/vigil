@@ -151,6 +151,9 @@ class RequirementCheck(AgentMiddleware):
         if (not items or not _is_final(last) or _notes(run, "requirements") >= self.max_rounds
                 or steps_left(state, self.limit) < 2):
             return None
+        from vigil.deliverables import _rejected               # (it imports this module)
+        if _rejected(run):     # the engineer turned a call down in this run: an unmet requirement may be their decision,
+            return None        # and the run tool, which asks no one, must not be pointed at it
         listing = "\n".join(f"{i}. {item}" for i, item in enumerate(items, 1))
         prompt = f"REQUEST:\n{_request(run[0])}\n\nREQUIREMENTS:\n{listing}\n\nANSWER:\n{_text(last)}"
         reply = await self._ask(GRADE, prompt, runtime)

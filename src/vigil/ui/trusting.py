@@ -56,14 +56,33 @@ def record(cfg: Config, files: list) -> str:
     except OSError as problem:
         return (f"could not record the trust in {store_path(cfg)}: {problem.strerror or problem}; nothing was trusted "
                 "(free space or fix the state directory, then /trust again)")
-    names = ", ".join(sanitize(f.shown) for f in files)
-    note = ""
-    if cfg.instructions != "all" and any(f.kind != "skill" for f in files):
-        note += f"; note: instructions = {cfg.instructions}, so workspace files are not loaded"
-    if cfg.skills != "all" and any(f.kind == "skill" for f in files):
-        note += f"; note: skills = {cfg.skills}, so workspace skills are not loaded"
-    return (f"trusted {names}: loaded from the next session (/new starts one); a change to the file needs /trust again"
-            + note)
+    later = _not_loaded(cfg, files)
+    loads = [sanitize(f.shown) for f in files if not later[f.path]]
+    parts = [f"trusted {', '.join(loads)}: loaded from the next session (/new starts one)"] if loads else []
+    parts += [f"{sanitize(f.shown)} is trusted but will not be loaded: {later[f.path]}" for f in files if later[f.path]]
+    return "; ".join(parts) + "; a change to a file needs /trust again"
+
+
+def _not_loaded(cfg: Config, files: list) -> dict:
+    """Why the next session will not load each of `files` now that it is trusted ("" when it will): it reads them
+    the same way, so a name already held by a built-in or own skill or a setting is found here, not at its start."""
+    later = {f.path: f for f in [*find(cfg).files, *skills.find(cfg).files]}
+    reasons = {}
+    for f in files:
+        g = later.get(f.path)
+        if g is None or g.loaded:
+            reasons[f.path] = "" if g is not None else "it is no longer there"
+        elif g.problem:
+            reasons[f.path] = f"it is not read: {g.problem}"
+        elif not g.trusted:
+            reasons[f.path] = "it changed after it was shown; read it again with /trust"
+        elif g.kind == "skill":
+            reasons[f.path] = g.skipped or f"skills = {cfg.skills}"
+            if g.skipped.startswith("a workspace skill"):
+                reasons[f.path] += " (give it another name, in its folder name and its front matter, to use it)"
+        else:
+            reasons[f.path] = "it is empty" if not g.text else f"instructions = {cfg.instructions}"
+    return reasons
 
 
 def forget(cfg: Config) -> str:

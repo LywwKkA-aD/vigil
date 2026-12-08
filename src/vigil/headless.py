@@ -1,11 +1,13 @@
 """Run one request to its end without a terminal: for scripts, measurements and CI."""
 import re
+import sys
 import time
 
 from vigil.config import Config
 from vigil.events import UNREACHABLE
 from vigil.remote import RemoteError
 from vigil.session import Session
+from vigil.ui.sanitize import sanitize
 
 _LOADED = re.compile(r"Skill (\S+) loaded\.")       # the first words of a skill tool result that carries a body
 NO_TERMINAL = "Not approved: this run has no terminal, so nobody can approve commands outside the sandbox."
@@ -37,6 +39,7 @@ async def run_task(cfg: Config, text: str, skills=()) -> dict:
     try:
         async with Session.open(cfg, interactive=False) as session:
             opened = True
+            _warn_at_start(session)
             catalogue = [f.name for f in session.frame.skills]
             unknown = session.unknown_skills([n.strip().lower() for n in skills])
             if unknown:
@@ -83,6 +86,17 @@ async def run_task(cfg: Config, text: str, skills=()) -> dict:
         "events": joined,
         "skills": _skills(catalogue, events),
     }
+
+
+def _warn_at_start(session: Session) -> None:
+    """The warnings of the interactive start-up report (untrusted workspace files, skills that cannot be read, ...) on
+    standard error: standard output carries the answer. File and folder names come from the repository: sanitised."""
+    for line, warn in [*session.skills.report(), *session.instructions.report()]:
+        if warn:
+            try:
+                print(f"vigil: note: {sanitize(line)}", file=sys.stderr, flush=True)
+            except (OSError, ValueError, AttributeError):        # standard error closed or gone: the run goes on
+                return
 
 
 def _not_started(error: str, started: float, unreachable: bool) -> dict:
