@@ -85,6 +85,17 @@ def limits_available() -> bool:
     return _scope() is not None
 
 
+def _system(workspace: Path, scratch: Path | None = None) -> list[tuple[Path, list[str]]]:
+    """The machine's own folders that the workspace holds (vigil started in /): its sockets (/run, /tmp), devices and
+    terminals (/dev), processes (/proc) and kernel settings (/sys) are not files to work on, and through them a command
+    could reach the engineer's programs outside the sandbox. Each is laid again over the workspace as it is for any
+    other workspace."""
+    tmp = ["--bind", str(scratch), "/tmp"] if scratch else ["--tmpfs", "/tmp"]
+    return [(Path(folder), args) for folder, args in (
+        ("/dev", ["--dev", "/dev"]), ("/proc", ["--proc", "/proc"]), ("/sys", ["--ro-bind", "/sys", "/sys"]),
+        ("/run", ["--tmpfs", "/run"]), ("/tmp", tmp)) if Path(folder).is_relative_to(workspace) and Path(folder) != workspace]
+
+
 def home_inside(workspace: Path) -> Path | None:
     """The engineer's home folder, if the workspace holds it."""
     home = Path.home().resolve()
@@ -101,8 +112,9 @@ def _home_guard(workspace: Path) -> list[str]:
     if home is None:
         return []
     args: list[str] = []
+    system = [folder for folder, _ in _system(workspace)]       # laid anew in the sandbox: a bind would show the machine's
     for folder in reversed(home.parents):
-        if folder.is_relative_to(workspace) and folder != workspace:
+        if folder.is_relative_to(workspace) and folder != workspace and not any(folder.is_relative_to(s) for s in system):
             args += ["--bind", str(folder), str(folder)]
     args += ["--ro-bind", str(home), str(home)]
     try:
@@ -176,7 +188,9 @@ def _protections(workspace: Path, state_dir: Path | None = None, tools: tuple[Pa
     for path in kept:                                             # before the .env hiding below, which must stay on top
         args += ["--ro-bind", str(path), str(path)]
     covered: set[str] = set()
+    system = {str(folder) for folder, _ in _system(workspace)}     # not shown in the sandbox as they are on the machine
     for root, dirs, files in os.walk(workspace):
+        dirs[:] = [d for d in dirs if os.path.join(root, d) not in system]
         for name in (*dirs, *files):
             if name != ".git":
                 continue
@@ -235,6 +249,7 @@ def sandbox_argv(workspace: Path, command: str, *, memory_mb: int = 0, processes
         "--tmpfs", "/run", "--tmpfs", "/home", "--tmpfs", "/root",
         *[arg for folder in tools for arg in ("--ro-bind", str(folder), str(folder))],      # also after the tmpfs mounts
         "--bind", ws, ws, "--chdir", ws,              # after the tmpfs mounts: a workspace under /home or /tmp stays visible
+        *[arg for _, args in _system(workspace, scratch) for arg in args],
         *_protections(workspace, state_dir, tools),
         "--clearenv", "--setenv", "PATH", path, "--setenv", "HOME", ws, "--setenv", "LANG", "C.UTF-8",
         "--", SHELL, "-c", _WRAPPER, SHELL, command]

@@ -72,3 +72,39 @@ async def test_a_workspace_that_is_the_home_folder_or_inside_it_behaves_as_befor
     assert "done" in r.output and (home / "proj" / "made.txt").read_text() == "ok\n"
     assert (home / "proj" / "s2" / "x").read_text() == "ok\n"
     assert (home / ".bashrc").read_text() == "# mine\n" or inside
+
+
+@needs_sandbox
+async def test_a_workspace_that_is_the_root_folder_still_hides_the_machines_sockets_processes_and_devices(
+        tmp_path, monkeypatch):
+    """vigil started in /: the workspace bind showed the machine's /run, /tmp, /dev and /proc inside the sandbox, so a
+    command, run without approval, could connect to the sockets of the engineer's programs (a terminal's IPC socket
+    runs commands outside the sandbox), see every process and write to the machine's /dev/shm and its terminals."""
+    import os
+    import socket
+    home_below(monkeypatch, tmp_path, "home")
+    listener = socket.socket(socket.AF_UNIX)
+    listener.bind(str(tmp_path / "ipc.sock"))
+    listener.listen(1)
+    shm = Path(f"/dev/shm/vigil-test-{os.getpid()}")
+    shm.write_text("host\n")
+    try:
+        r = await run_sandboxed(Path("/"), f"""python3 -I -c "
+import os, socket
+s = socket.socket(socket.AF_UNIX)
+try:
+    s.connect('{tmp_path / 'ipc.sock'}'); print('connected')
+except OSError:
+    print('refused')
+print('processes', sum(name.isdigit() for name in os.listdir('/proc')))
+print('shm', os.path.exists('{shm}'))
+print('sys', bool(os.statvfs('/sys').f_flag & os.ST_RDONLY))
+print('run', os.path.exists('/run/user/%d' % os.getuid()))
+" """, timeout=60)
+    finally:
+        listener.close()
+        shm.unlink()
+    assert "refused" in r.output and "connected" not in r.output
+    assert "shm False" in r.output and "sys True" in r.output and "run False" in r.output
+    assert int(r.output.split("processes ")[1].split()[0]) < 10
+    assert "left in the background" not in r.output
