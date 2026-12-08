@@ -105,3 +105,33 @@ async def test_vigil_run_prints_the_start_warnings_on_stderr_only(mock_server, t
     assert "AGENTS.md" in printed.err and "/trust" in printed.err and "broken" in printed.err
     assert "\x1b" not in printed.err and "\x07" not in printed.err
     assert json.loads(out.read_text())["answer"] == "The answer is 4."
+
+
+# ---- 4. the requirement check sent the model back for a requirement whose write the engineer rejected
+
+@pytest.mark.skipif(not __import__("vigil.sandbox").sandbox.sandbox_available(), reason="bwrap is not installed")
+async def test_a_requirement_whose_write_the_engineer_rejected_is_not_sent_back(mock_server, tmp_path):
+    """The engineer said no to writing report.json; the grader marked "write report.json" unmet and the model was
+    told to fix it, e.g. with the run tool, which asks no one."""
+    import json
+    from vigil.config import Config
+    from vigil.session import Session
+    write = {"tool_calls": [{"id": "w1", "name": "write_file",
+                             "arguments": json.dumps({"file_path": "/report.json", "content": "{}"})}]}
+    unmet = {"content": json.dumps([{"item": 1, "met": False, "evidence": "report.json was not written"}])}
+    srv = await mock_server([{"content": '["write the result to report.json"]'}, write,
+                             {"content": "You declined the write; the result is: no hosts."}, unmet,
+                             {"content": "Created report.json with the run tool."}, unmet])
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    cfg = Config.load(None, workspace=ws, base_url=srv.url, state_dir=tmp_path / "state", ask_writes=True,
+                      check_ran_code=False, check_requirements=True)
+    async with Session.open(cfg) as session:
+        events = [e async for e in session.send("Audit the hosts and write the result to `report.json`.")]
+        waiting = [e["id"] for e in events if e["type"] == "approval_request"]
+        assert waiting
+        events = [e async for e in session.resume({i: {"type": "reject", "message": "no"} for i in waiting})]
+    sent = [m["content"] for r in srv.requests for m in r["messages"][-1:]
+            if m["role"] == "user" and m["content"].startswith("Before this answer is accepted")]
+    assert sent == []
+    assert [e for e in events if e["type"] == "answer"][-1]["text"] == "You declined the write; the result is: no hosts."
