@@ -92,11 +92,19 @@ def home_inside(workspace: Path) -> Path | None:
 
 
 def _home_guard(workspace: Path) -> list[str]:
-    """The top level of the home folder read-only (no new ~/.bash_login either), its other entries writable again."""
+    """The top level of the home folder read-only (no new ~/.bash_login either), its other entries writable again.
+    A workspace above the home folder (/home, /) first gets every folder between it and the home folder bound onto
+    itself: a mount point cannot be renamed, so a command cannot move the home folder, and the guard with it, aside
+    and make a new home folder in its place. These binds come BEFORE the guard: laid over it, they would show the
+    home folder as it is on the machine again, its dot-files writable."""
     home = home_inside(workspace)
     if home is None:
         return []
-    args = ["--ro-bind", str(home), str(home)]
+    args: list[str] = []
+    for folder in reversed(home.parents):
+        if folder.is_relative_to(workspace) and folder != workspace:
+            args += ["--bind", str(folder), str(folder)]
+    args += ["--ro-bind", str(home), str(home)]
     try:
         entries = sorted(os.scandir(home), key=lambda entry: entry.name)
     except OSError:
