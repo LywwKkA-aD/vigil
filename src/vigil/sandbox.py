@@ -1,11 +1,13 @@
 """Commands run inside bubblewrap: no network, the file system read-only, only the workspace writable, every `.git`
-in it (the folder of a repository, the file of a worktree or submodule, at any depth) read-only, the contents of `.env*` files hidden. A workspace that holds the engineer's home folder (vigil started in ~ or /)
+in it (the folder of a repository, the file of a worktree or submodule, at any depth) read-only, the contents of `.env*` files hidden,
+its sockets closed. A workspace that holds the engineer's home folder (vigil started in ~ or /)
 keeps the home folder's dot-files and dot-folders read-only: shell start-up files, ~/.ssh, and vigil's own
 instructions and trust records under ~/.config and ~/.local, which no command may change without an approval. Where a systemd user session exists, each command also gets a
 memory and a process-count limit (a transient scope)."""
 import functools
 import os
 import shutil
+import stat
 import subprocess
 import tempfile
 from pathlib import Path
@@ -25,7 +27,8 @@ def tool_dirs(setting: str) -> tuple[Path, ...]:
     """The directories of extra programs to show read-only inside the sandbox (Config.tool_dirs): `auto` is the
     Homebrew prefix when there is one, `off` or nothing is none, anything else names the directories, separated
     by `:`. A directory that does not exist or cannot be entered is left out (os.path.isdir: Path.is_dir raises
-    PermissionError, for example on the Homebrew prefix of another user)."""
+    PermissionError, for example on the Homebrew prefix of another user). A directory named bin or sbin is shown by
+    itself and put on the PATH as it is (~/.local/bin, without the rest of ~/.local); any other is a prefix."""
     names = [str(HOMEBREW)] if setting == "auto" else [] if setting in ("", "off") else setting.split(":")
     return tuple(Path(name) for name in names if name and os.path.isdir(name) and os.access(name, os.R_OK | os.X_OK)
                  and tool_dir_problem(name) is None)
@@ -39,10 +42,13 @@ def sandbox_available() -> bool:
     return shutil.which("bwrap") is not None
 
 
+_REFUSED = "sandbox: "                                # vigil's own reason not to start the sandbox, as bwrap's has "bwrap: "
+
+
 def failed_start(result: ShellResult) -> str | None:
-    """bwrap's own complaint when the sandbox did not start (the command never ran), else None."""
+    """bwrap's own complaint (or vigil's) when the sandbox did not start (the command never ran), else None."""
     first = result.output.lstrip().partition("\n")[0]
-    return first.strip()[:200] if result.exit_code != 0 and first.startswith("bwrap: ") else None
+    return first.strip()[:200] if result.exit_code != 0 and first.startswith(("bwrap: ", _REFUSED)) else None
 
 
 async def sandbox_problem() -> str | None:
@@ -85,6 +91,17 @@ def limits_available() -> bool:
     return _scope() is not None
 
 
+def _system(workspace: Path, scratch: Path | None = None) -> list[tuple[Path, list[str]]]:
+    """The machine's own folders that the workspace holds (vigil started in /): its sockets (/run, /tmp), devices and
+    terminals (/dev), processes (/proc) and kernel settings (/sys) are not files to work on, and through them a command
+    could reach the engineer's programs outside the sandbox. Each is laid again over the workspace as it is for any
+    other workspace."""
+    tmp = ["--bind", str(scratch), "/tmp"] if scratch else ["--tmpfs", "/tmp"]
+    return [(Path(folder), args) for folder, args in (
+        ("/dev", ["--dev", "/dev"]), ("/proc", ["--proc", "/proc"]), ("/sys", ["--ro-bind", "/sys", "/sys"]),
+        ("/run", ["--tmpfs", "/run"]), ("/tmp", tmp)) if Path(folder).is_relative_to(workspace) and Path(folder) != workspace]
+
+
 def home_inside(workspace: Path) -> Path | None:
     """The engineer's home folder, if the workspace holds it."""
     home = Path.home().resolve()
@@ -92,11 +109,20 @@ def home_inside(workspace: Path) -> Path | None:
 
 
 def _home_guard(workspace: Path) -> list[str]:
-    """The top level of the home folder read-only (no new ~/.bash_login either), its other entries writable again."""
+    """The top level of the home folder read-only (no new ~/.bash_login either), its other entries writable again.
+    A workspace above the home folder (/home, /) first gets every folder between it and the home folder bound onto
+    itself: a mount point cannot be renamed, so a command cannot move the home folder, and the guard with it, aside
+    and make a new home folder in its place. These binds come BEFORE the guard: laid over it, they would show the
+    home folder as it is on the machine again, its dot-files writable."""
     home = home_inside(workspace)
     if home is None:
         return []
-    args = ["--ro-bind", str(home), str(home)]
+    args: list[str] = []
+    system = [folder for folder, _ in _system(workspace)]       # laid anew in the sandbox: a bind would show the machine's
+    for folder in reversed(home.parents):
+        if folder.is_relative_to(workspace) and folder != workspace and not any(folder.is_relative_to(s) for s in system):
+            args += ["--bind", str(folder), str(folder)]
+    args += ["--ro-bind", str(home), str(home)]
     try:
         entries = sorted(os.scandir(home), key=lambda entry: entry.name)
     except OSError:
@@ -167,28 +193,52 @@ def _protections(workspace: Path, state_dir: Path | None = None, tools: tuple[Pa
         args += ["--bind", str(folder), str(folder)]
     for path in kept:                                             # before the .env hiding below, which must stay on top
         args += ["--ro-bind", str(path), str(path)]
+    return args + _found(workspace)
+
+
+def _found(workspace: Path) -> list[str]:
+    """What a walk of the workspace finds: every .git read-only, and over every .env* file and every socket /dev/null.
+    A socket leads to a program outside the sandbox (an ssh ControlMaster socket in ~/.ssh opens sessions on the
+    engineer's servers), and a read-only mount does not stop a connect(); the sandbox has no network, so it has none
+    of these either. The .git binds come first: a later bind of a folder would show the files hidden in it again."""
+    repos: list[str] = []
+    hidden: list[str] = []
     covered: set[str] = set()
-    for root, dirs, files in os.walk(workspace):
-        for name in (*dirs, *files):
-            if name != ".git":
+    system = {str(folder) for folder, _ in _system(workspace)}     # not shown in the sandbox as they are on the machine
+    folders = [str(workspace)]
+    while folders:
+        try:
+            with os.scandir(folders.pop()) as listing:
+                entries = list(listing)
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                is_dir = entry.is_dir()                              # follows a link, as os.walk does
+                if entry.name == ".git":
+                    target = os.path.realpath(entry.path)            # a link: protect what it points to, if inside
+                    if target not in covered and Path(target).is_relative_to(workspace) and os.path.exists(target):
+                        covered.add(target)
+                        repos += ["--ro-bind", target, target]
+                    continue
+                if is_dir:
+                    if not entry.is_symlink() and entry.name not in _SKIP_DIRS and entry.path not in system:
+                        folders.append(entry.path)
+                elif entry.name.startswith(".env"):
+                    target = Path(os.path.realpath(entry.path))      # an .env that is a link: hide what it points to
+                    if not target.is_file() or str(target) in covered:
+                        continue
+                    if not target.is_relative_to(workspace) and any(target.is_relative_to(h) for h in _HIDDEN):
+                        continue                                     # not visible in the sandbox anyway
+                    covered.add(str(target))
+                    hidden += ["--ro-bind", "/dev/null", str(target)]
+                elif (not entry.is_file(follow_symlinks=False) and not entry.is_symlink()
+                      and stat.S_ISSOCK(entry.stat(follow_symlinks=False).st_mode) and entry.path not in covered):
+                    covered.add(entry.path)
+                    hidden += ["--ro-bind", "/dev/null", entry.path]
+            except OSError:
                 continue
-            target = os.path.realpath(os.path.join(root, name))     # a link: protect what it points to, if inside
-            if target not in covered and Path(target).is_relative_to(workspace) and os.path.exists(target):
-                covered.add(target)
-                args += ["--ro-bind", target, target]
-        dirs[:] = [d for d in dirs if d not in _SKIP_DIRS]
-        for name in files:
-            if not name.startswith(".env"):
-                continue
-            target = Path(os.path.realpath(os.path.join(root, name)))     # an .env that is a link: hide what it points to
-            inside = target.is_relative_to(workspace)
-            if not target.is_file() or str(target) in covered:
-                continue
-            if not inside and any(target.is_relative_to(hidden) for hidden in _HIDDEN):
-                continue                                                  # not visible in the sandbox anyway
-            covered.add(str(target))
-            args += ["--ro-bind", "/dev/null", str(target)]
-    return args
+    return repos + hidden
 
 
 # The largest file a sandboxed command may write: a runaway writer (`yes > out.txt`, a loop appending to a log) stops
@@ -209,9 +259,11 @@ def sandbox_argv(workspace: Path, command: str, *, memory_mb: int = 0, processes
                  scratch: Path | None = None, state_dir: Path | None = None, tools: tuple[Path, ...] = ()) -> list[str]:
     """`scratch`: a directory to show as /tmp, so that files a command leaves there are still there for the next
     command; without it every command gets an empty /tmp. `tools`: directories of extra programs (see tool_dirs),
-    shown read-only where they are, their bin and sbin put LAST on the PATH so that the system's programs win."""
+    shown read-only where they are, their bin and sbin (or the folder itself, when it is a bin or sbin) put LAST on
+    the PATH so that the system's programs win."""
     ws = str(workspace)
-    path = PATH + "".join(f":{folder / sub}" for folder in tools for sub in ("bin", "sbin") if os.path.isdir(folder / sub))
+    path = PATH + "".join(f":{program_dir}" for folder in tools for program_dir in (
+        [folder] if folder.name in ("bin", "sbin") else [folder / sub for sub in ("bin", "sbin") if os.path.isdir(folder / sub)]))
     argv: list[str] = []
     if (memory_mb or processes) and limits_available():
         argv += _scope()
@@ -227,15 +279,57 @@ def sandbox_argv(workspace: Path, command: str, *, memory_mb: int = 0, processes
         "--tmpfs", "/run", "--tmpfs", "/home", "--tmpfs", "/root",
         *[arg for folder in tools for arg in ("--ro-bind", str(folder), str(folder))],      # also after the tmpfs mounts
         "--bind", ws, ws, "--chdir", ws,              # after the tmpfs mounts: a workspace under /home or /tmp stays visible
+        *[arg for _, args in _system(workspace, scratch) for arg in args],
         *_protections(workspace, state_dir, tools),
         "--clearenv", "--setenv", "PATH", path, "--setenv", "HOME", ws, "--setenv", "LANG", "C.UTF-8",
-        "--", SHELL, "-c", _WRAPPER, SHELL, command]
+        *_command_line(command)]
+
+
+def _command_line(command: str) -> list[str]:
+    """The end of bwrap's command line: the program it starts in the sandbox."""
+    return ["--", SHELL, "-c", _WRAPPER, SHELL, command]
+
+
+# bwrap takes at most 9000 arguments in all (8996 options through --args, measured with bubblewrap 0.11); a workspace
+# that needs more mounts than that is refused before bwrap would fail on it.
+MAX_OPTIONS = 8900
+
+
+def _options(argv: list[str], command: str) -> list[str]:
+    """bwrap's options in a command line made by sandbox_argv: what lies between bwrap and the program it starts."""
+    return argv[argv.index("bwrap") + 1:len(argv) - len(_command_line(command))]
 
 
 async def run_sandboxed(workspace: Path, command: str, *, timeout: float = 120, max_output_bytes: int = 60_000,
                         memory_mb: int = 0, processes: int = 0, scratch: Path | None = None,
                         state_dir: Path | None = None, tools: tuple[Path, ...] = ()) -> ShellResult:
-    workspace = Path(workspace).resolve()
-    argv = sandbox_argv(workspace, command, memory_mb=memory_mb, processes=processes, scratch=scratch, state_dir=state_dir,
-                        tools=tools)
-    return await run_command(argv, cwd=str(workspace), env=dict(os.environ), timeout=timeout, max_output_bytes=max_output_bytes)
+    # The walk of the workspace (seconds in a home folder) and the first check for systemd limits run beside the event
+    # loop, afresh for every command: keys and Ctrl-C are answered meanwhile, and stopping here stops before the start.
+    from vigil.files import detached                  # here: deepagents, which it imports, is slow to load for `vigil tools`
+
+    def prepare() -> tuple[Path, list[str]]:
+        resolved = Path(workspace).resolve()
+        return resolved, sandbox_argv(resolved, command, memory_mb=memory_mb, processes=processes, scratch=scratch,
+                                      state_dir=state_dir, tools=tools)
+
+    resolved, argv = await detached(prepare)
+    options = _options(argv, command)
+    if len(options) > MAX_OPTIONS:
+        return ShellResult(f"{_REFUSED}too many .env files, sockets and repositories in the workspace to hide them all "
+                           f"({len(options) // 3} mounts, at most about {MAX_OPTIONS // 3}); start vigil in a smaller "
+                           "folder\n", 1)
+    # The options reach bwrap through a file descriptor (--args), not its command line: thousands of .env files would
+    # push the command line past the kernel's limit, and the command could not even be started. The descriptor is a
+    # file in memory that a small sh opens for bwrap by its /proc path, since run_command passes on no descriptors.
+    fd = os.memfd_create("vigil-bwrap-options", os.MFD_CLOEXEC)
+    try:
+        view = memoryview(b"".join(os.fsencode(option) + b"\0" for option in options))
+        while view:
+            view = view[os.write(fd, view):]
+        bwrap = argv.index("bwrap")
+        launch = [*argv[:bwrap], "/bin/sh", "-c", 'exec bwrap --args 3 "$@" 3<"$0"', f"/proc/{os.getpid()}/fd/{fd}",
+                  *_command_line(command)]
+        return await run_command(launch, cwd=str(resolved), env=dict(os.environ), timeout=timeout,
+                                 max_output_bytes=max_output_bytes)
+    finally:
+        os.close(fd)
