@@ -278,3 +278,19 @@ async def test_vigil_tools_and_the_environment_sheet_see_the_programs_of_a_bin_f
     there, _ = await survey(cfg, tuple(t for t in TOOLS if t.name == "yq"))
     assert [t.name for t in there] == ["yq"]
     assert "yq" in (await environment_section(cfg) or "")
+
+
+@needs_sandbox
+async def test_above_the_home_folder_files_still_move_between_the_workspace_and_the_folders_kept_in_place(
+        tmp_path, monkeypatch):
+    """The folders kept in place are mount points: rename() across them fails with EXDEV (as for the folders above a
+    config or state folder in the workspace), and mv copies instead, so moving files keeps working."""
+    ws = tmp_path / "ws"
+    home = home_below(monkeypatch, ws, "users", "me")
+    r = await run_sandboxed(ws, "echo a > a.txt && mv a.txt users/me/proj/ && mv users/me/proj/a.txt users/ && "
+                                "mkdir d && echo b > d/b && mv d users/ && python3 -I -c \"import os\n"
+                                "try:\n    os.rename('users/d', 'd')\nexcept OSError as e:\n    print('rename', e.errno)\" "
+                                "&& echo moved")
+    assert "moved" in r.output and "rename 18" in r.output
+    assert (ws / "users" / "a.txt").read_text() == "a\n" and (ws / "users" / "d" / "b").read_text() == "b\n"
+    assert not (home / "proj" / "a.txt").exists()
