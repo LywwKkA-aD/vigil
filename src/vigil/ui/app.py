@@ -610,9 +610,14 @@ class App:
             return 0
         finally:
             self.renderer.close()
-            if self._stack is not None:
-                await self._stack.aclose()
-            await self.tunnel.stop()
+            with self._stop_keys(self._hurry):          # Ctrl-C (or Esc) while vigil ends: it ends now
+                if self._stack is not None:
+                    await self._stack.aclose()
+                await self.tunnel.stop()
+
+    def _hurry(self) -> None:
+        if self.session is not None:
+            self.session.hurry()
 
 
 def route_logs(path: Path) -> None:

@@ -498,3 +498,80 @@ async def test_a_stopped_approval_question_is_written_to_the_session_log(mock_se
     asked = [r for r in records if r["type"] == "approval_request"]
     assert records[-1]["type"] == "done" and records[-1]["reason"] == "cancelled", records[-3:]
     assert records[-1]["at"] == "approval" and records[-1]["ids"] == [r["id"] for r in asked]
+
+
+# ---- a slow end: the space the database gives back at close
+
+SLOW_CLOSE = """
+import pathlib, sys
+import vigil
+from vigil import session
+
+session.FREE_PAGES = -1                             # every close gives space back
+session.GIVE_BACK = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c"
+session.GIVE_BACK_SECONDS = float(sys.argv.pop(1))  # a statement that runs until it is cut, like a VACUUM of a big file
+marker = pathlib.Path(sys.argv.pop(1))
+given_back = session._give_back
+
+async def marked(*args):
+    marker.touch()
+    return await given_back(*args)
+
+session._give_back = marked
+sys.argv[0] = "vigil"
+vigil.main()
+"""
+
+
+def slow_close(tmp_path, url, seconds):
+    (tmp_path / "ws").mkdir(exist_ok=True)
+    return ControllingTerminal([sys.executable, "-c", SLOW_CLOSE, str(seconds), str(tmp_path / "closing"),
+                                "--workspace", str(tmp_path / "ws"), "--set", f"base_url={url}", "--set",
+                                f"embed_url={DOWN}"], environment(tmp_path), str(tmp_path))
+
+
+def database_is_whole(tmp_path) -> bool:
+    import sqlite3
+    with sqlite3.connect(tmp_path / "state" / "checkpoints.sqlite") as db:
+        return db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
+
+async def test_ctrl_c_while_vigil_ends_cuts_the_slow_close_short(mock_server, tmp_path):
+    srv = await mock_server([])
+    term = slow_close(tmp_path, srv.url, 600)
+    try:
+        await input_line(term)
+        term.send("/quit\r")
+        await until(lambda: (tmp_path / "closing").exists(), "the database began to give space back")
+        term.send("\x03")
+        assert await term.wait_exit(30) == 0
+        assert "Traceback" not in term.raw and database_is_whole(tmp_path)
+    finally:
+        term.close()
+
+
+async def test_a_slow_close_ends_by_itself_after_its_bound(mock_server, tmp_path):
+    srv = await mock_server([])
+    term = slow_close(tmp_path, srv.url, 1)
+    try:
+        await input_line(term)
+        term.send("/quit\r")
+        await until(lambda: (tmp_path / "closing").exists(), "the database began to give space back")
+        assert await term.wait_exit(30) == 0
+        assert database_is_whole(tmp_path)
+    finally:
+        term.close()
+
+
+async def test_sigterm_while_vigil_ends_cuts_the_slow_close_short(mock_server, tmp_path):
+    srv = await mock_server([])
+    term = slow_close(tmp_path, srv.url, 600)
+    try:
+        await input_line(term)
+        term.send("/quit\r")
+        await until(lambda: (tmp_path / "closing").exists(), "the database began to give space back")
+        os.kill(term.process.pid, signal.SIGTERM)
+        await term.wait_exit(30)
+        assert "Traceback" not in term.raw and database_is_whole(tmp_path)
+    finally:
+        term.close()

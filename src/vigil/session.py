@@ -40,6 +40,27 @@ KEEP_CHECKPOINTS = 10
 UNFINISHED = ("Tool call {name} with id {id} did not complete - no result was recorded. "      # as the framework says it
               "It may have been cancelled or interrupted.")
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+FREE_PAGES = 5000           # free pages in the checkpoint database above which the close gives the space back
+GIVE_BACK = "VACUUM"
+GIVE_BACK_SECONDS = 5.0     # at most this long, like the end of the tunnel
+
+
+async def _give_back(conn, hurry: asyncio.Event) -> None:
+    """VACUUM: give the freed space of the checkpoint database back to the file system. On a large file it can take
+    long, so it is cut short after GIVE_BACK_SECONDS, when the engineer hurries the end (Ctrl-C) or when a signal
+    ends vigil. VACUUM is one transaction: cut short, SQLite rolls it back and the database stays as it was; the
+    space is given back at a later close."""
+    work = asyncio.ensure_future(conn.execute(GIVE_BACK))
+    hurried = asyncio.ensure_future(hurry.wait())
+    try:
+        await asyncio.wait([work, hurried], timeout=GIVE_BACK_SECONDS, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        hurried.cancel()
+        if not work.done():
+            await conn.interrupt()              # the statement in the database's own thread stops at its next step
+            await asyncio.wait([work], timeout=GIVE_BACK_SECONDS)
+        if work.done() and not work.cancelled():
+            work.exception()                    # an interrupted statement fails; that is the point, not a problem
 
 
 def _private_dir(path: Path) -> None:
@@ -91,6 +112,7 @@ class Session:
         self._task: asyncio.Task | None = None
         self._buffer: tuple[str, list[str]] | None = None  # consecutive deltas, written to the log as one record
         self.log_problem: str | None = None                # set when the log could not be written; shown once, then cleared
+        self._hurry = asyncio.Event()                      # set: the program ends now, the close does no more than it must
 
     @staticmethod
     def latest(cfg: Config) -> str | None:
@@ -157,8 +179,8 @@ class Session:
                     session.cancel()
                     try:                                # give freed space back to the file system now and then
                         free = await (await saver.conn.execute("PRAGMA freelist_count")).fetchone()
-                        if free and free[0] > 5000:
-                            await saver.conn.execute("VACUUM")
+                        if free and free[0] > FREE_PAGES:
+                            await _give_back(saver.conn, session._hurry)
                     except Exception:                   # noqa: BLE001 - e.g. another instance holds the database
                         pass
                     for extra in state.glob("checkpoints.sqlite*"):
@@ -279,6 +301,10 @@ class Session:
                 await self._saver.conn.commit()
         except Exception as problem:       # noqa: BLE001 - housekeeping must never break a session
             self._write({"type": "warning", "text": f"could not remove old checkpoints: {problem}"})
+
+    def hurry(self) -> None:
+        """The engineer wants the program to end now (Ctrl-C while it ends): the close skips what can wait."""
+        self._hurry.set()
 
     def cancel(self) -> None:
         """Stop the running answer, if any. The stream then ends with done/cancelled."""
