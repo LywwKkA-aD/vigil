@@ -1,22 +1,31 @@
 """DeliverableCheck: a task is often graded on the files it leaves, not on the chat answer, and the model sometimes
-says "done" with a requested file missing or a written file broken. Before a final answer is accepted, two things
-are checked mechanically: every file the request asks for ("write ... to `x.json`", "create x.sh") exists, and
-every file written or edited in this run, plus the requested ones, parses (JSON, YAML, TOML, Python, bash). The
-parsers run in the sandbox, never in the vigil process. Problems go back to the model once per run, one line each,
-and only while two calls remain (see checks.steps_left). Nothing is re-run and nothing else is judged.
+says "done" with a requested file missing or a written file broken. Before a final answer is accepted, three things
+are checked mechanically: every file the request asks for ("write ... to `x.json`", "create x.sh", a heading that is
+only a file name) exists; every file written or edited in this run, plus the requested ones, parses (JSON, YAML,
+TOML, Python, bash); and a requested JSON file has the shape of the example the request shows for it (see shape.py).
+The parsers run in the sandbox, never in the vigil process. Problems go back to the model once per run, one line
+each, and only while two calls remain (see checks.steps_left). What can no longer be sent back is told to the
+engineer beside the answer. Nothing is re-run and nothing else is judged.
 
-Finding requested files is conservative on purpose: a false find costs a model call, a missed one costs nothing."""
+Finding requested files is conservative on purpose: a false find costs a model call, a missed one costs nothing.
+A file named only by a heading counts when the heading is one of a numbered list or stands under a section that says
+what to hand in, and when the file was not there when the request came: a heading may also describe an input or a
+pasted file. A heading may name a directory the same way ("### 3. `remediation/<host>/...`"): it is asked for until
+it holds something."""
 import json
 import re
 import shlex
 from pathlib import Path
+from typing import NotRequired
 
-from langchain.agents.middleware import AgentMiddleware, hook_config
+from langchain.agents.middleware import AgentMiddleware, AgentState, hook_config
 from langchain_core.messages import HumanMessage, ToolMessage
 
 from vigil.checks import NOTE, _is_final, _notes, _run_messages, _text, steps_left
+from vigil.compact import REQUEST, SUMMARY
 from vigil.config import Config
 from vigil.sandbox import run_sandboxed
+from vigil.shape import examples, fenced, misshapen
 from vigil.written import written
 
 KIND = "deliverables"
@@ -24,7 +33,7 @@ _EXT = r"(?:json|ya?ml|toml|csv|md|txt|sh|py|conf|cfg|ini|tf|sarif|xml|rules|log
 # A relative path with an extension; not part of a URL, a home path or an absolute path, which the model cannot write.
 _PATH = rf"`?(?<![\w/.~:-])(\.?\w[\w./-]*\.{_EXT})(?![\w/-])`?"
 _NAMED = r"(?:(?:a|an|the|new)\s+)?(?:file\s+)?(?:(?:named|called)\s+)?"
-_INTO = re.compile(rf"\b(?:write|save|store|put|output|export|dump|generate|produce|create)\b[^.\n`]{{0,60}}?"
+_INTO = re.compile(rf"\b(?:write|written|save|saved|store|stored|put|output|export|exported|dump|generate|produce|create)\b[^.\n`]{{0,60}}?"
                    rf"\b(?:to|into|in|as)\s+{_NAMED}{_PATH}", re.I)
 _OBJECT = re.compile(r"\b(?:write|create|generate|produce|add)\s+"
                      r"(?:(?!(?:of|from|for|about|on|in|into|to|with|using|by|that|which|and)\b)[\w-]+\s+){0,3}?"
@@ -34,6 +43,20 @@ _CONDITION = re.compile(r"\b(?:if|unless|when|whether|may|might|optional|optiona
 # A question asks about a file ("How do I write logs to app.log?"), unless it is a polite form of asking for it.
 _POLITE = re.compile(r"\s*(?:please\s+)?(?:can|could|would|will)\s+you\b", re.I)
 _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n")
+# "### 1. `report.json` (workspace root)": a heading that is a file name, a number before it, a remark in brackets after it
+_HEADING = re.compile(rf"^(#{{1,6}})[ \t]+(\d+[.)][ \t]+)?{_PATH}[ \t]*(?:\([^()\n]*\))?[ \t]*$", re.M)
+# "### 3. `remediation/<host>/...` — the corrected files": a heading that is a directory, in backticks; what follows the
+# directory inside them is a placeholder, not a name. Named with its closing slash: "remediation/".
+_DIR_HEADING = re.compile(r"^(#{1,6})[ \t]+(\d+[.)][ \t]+)?`((?:\w[\w.-]*/)+)(?:[<{*\[$.…][^`\n]*)?`"
+                          r"(?:[ \t]*\([^()\n]*\)|[ \t]*[—–:-][ \t]+\S[^\n]*)?[ \t]*$", re.M)
+_ANY_HEADING = re.compile(r"^(#{1,6})[ \t]+(.*)$", re.M)
+# a section that lists what is to be handed in; a heading with a file name elsewhere may show a pasted or an input file
+_HAND_IN = re.compile(r"deliver|hand[ -]?in|\boutputs?\b|\bresults?\b|\bproduce|\bsubmit|what (?:to|you|we|i) (?:need|must|should|want)"
+                      r"|сдать|сдаё|результат|выходн|нужно (?:сделать|получить)", re.I)
+_FENCED = re.compile(r"^```.*?^```[ \t]*$", re.S | re.M)
+LEFT = "vigil_left"                        # in the state: {"id": the answer's id, "unmet": [...]}, see LeftOver
+ABSENT = "vigil_absent"                    # in the state: the heading-named files that were not there when the request came
+MOST_NAMED = 8                             # missing files named in one step-budget note
 
 _PARSED = {"json": "JSON", "yaml": "YAML", "yml": "YAML", "toml": "TOML", "py": "Python", "sh": "bash"}
 _LARGEST = 2_000_000                       # bytes; bigger files are not parsed
@@ -99,12 +122,66 @@ def named(request: str) -> list[str]:
     return list(found)
 
 
+def headed(request: str) -> list[str]:
+    """Relative paths that a heading of the request consists of, in order, each once; a directory ends with a slash.
+    Code blocks are not read."""
+    end = max((m.end() for m in fenced(request, _FENCED)), default=0)      # see shape.fenced: no quadratic time
+    found: dict[str, None] = {}
+    text = _FENCED.sub("", request[:end]) + request[end:]
+    above: list[tuple[int, str]] = []          # the headings this one stands under: (level, title), outermost first
+    for m in _ANY_HEADING.finditer(text):
+        level = len(m.group(1))
+        while above and above[-1][0] >= level:
+            above.pop()
+        named_file = _HEADING.match(text, m.start(), m.end()) or _DIR_HEADING.match(text, m.start(), m.end())
+        # one of a numbered list of things to hand in, or right under a section that says so: "## app.py" above a
+        # pasted file in a question is not a request to write app.py
+        if (named_file and ".." not in named_file.group(3).split("/")
+                and (named_file.group(2) or (above and _HAND_IN.search(above[-1][1])))):
+            found[named_file.group(3)] = None
+        above.append((level, m.group(2)))
+    if not found:
+        return []
+    # "## access.log" and then "the log is in logs/access.log": the heading describes a file that lives elsewhere
+    names = [name + ("" if name.endswith("/") else r"(?![\w/-])") for name in map(re.escape, found)]
+    elsewhere = re.compile(r"(?<![\w~./-])((?:[\w~.-]*/)+)(" + "|".join(names) + ")")
+    for m in elsewhere.finditer(request):
+        if m.group(1) not in ("./", "/"):
+            found.pop(m.group(2), None)
+    return list(found)
+
+
+def _request(run: list) -> str:
+    """The text of the run's request; when a compaction replaced it, the copy the summary keeps, not the summary, which
+    the model wrote."""
+    first = run[0]
+    if isinstance(first, HumanMessage) and first.additional_kwargs.get(SUMMARY):
+        return first.additional_kwargs.get(REQUEST) or ""
+    return _text(first)
+
+
 def _real(workspace: Path, path: str) -> Path | None:
     """The workspace file a path names ("/x" as the file tools show it, or "x"), or None outside the workspace."""
     if path.startswith(("/tmp/", "/.vigil/")):
         return None
     real = (workspace / path.lstrip("/")).resolve()
     return real if real.is_relative_to(workspace) else None
+
+
+def _lacking(workspace: Path, path: str) -> bool:
+    """Whether a requested path is not there: a file that does not exist, a directory ("x/") that does not exist or
+    holds nothing. A path outside the workspace, or one that cannot be looked at, is not said to be lacking."""
+    real = _real(workspace, path)
+    try:
+        if real is None:
+            return False
+        return not real.is_dir() or not any(real.iterdir()) if path.endswith("/") else not real.exists()
+    except OSError:
+        return False
+
+
+def _gone(path: str) -> str:
+    return "does not exist in the workspace" + (" or is empty" if path.endswith("/") else "")
 
 
 def _clean(text: str) -> str:
@@ -152,31 +229,82 @@ def _rejected(run: list) -> bool:
                and (m.additional_kwargs.get("lc_data") or {}).get("decision") == "reject" for m in run)
 
 
+class DeliverableState(AgentState):
+    vigil_absent: NotRequired[list[str]]
+    vigil_left: NotRequired[dict]
+
+
+def _requested(run: list, state) -> list[str]:
+    """What the request asks for: the files its sentences name, and the files and directories its headings name that
+    were not there when it came."""
+    return list(dict.fromkeys([*named(_request(run)), *(state.get(ABSENT) or [])]))
+
+
+def still_missing(cfg: Config, state) -> list[str]:
+    """The requested files that do not exist right now, for the notes of the step budget. Nothing after the engineer
+    turned a call down: a missing file may then be their decision."""
+    run = _run_messages(state.get("messages") or [])
+    if not run or not isinstance(run[0], HumanMessage) or _rejected(run):
+        return []
+    workspace = Path(cfg.workspace).resolve()
+    return [p for p in _requested(run, state) if _lacking(workspace, p)][:MOST_NAMED]
+
+
 class DeliverableCheck(AgentMiddleware):
+    state_schema = DeliverableState
+
     def __init__(self, cfg: Config, limit: int) -> None:
         super().__init__()
         self.cfg, self.limit = cfg, limit          # limit: model calls per run
+
+    async def abefore_agent(self, state, runtime):
+        """A new request: which of the files its headings name are not there yet (a resume does not pass here)."""
+        run = _run_messages(state.get("messages") or [])
+        workspace = Path(self.cfg.workspace).resolve()
+        return {ABSENT: [p for p in (headed(_request(run)) if run else []) if _lacking(workspace, p)]}
 
     @hook_config(can_jump_to=["model"])
     async def aafter_model(self, state, runtime):
         run = _run_messages(state["messages"])
         last = run[-1]
-        if (len(run) < 2 or not _is_final(last) or _notes(run, KIND) or steps_left(state, self.limit) < 2
-                or _text(last).rstrip().endswith("?")):          # a question to the engineer is not a finished answer
-            return None
+        if len(run) < 2 or not _is_final(last) or _text(last).rstrip().endswith("?"):
+            return None                                           # a question to the engineer is not a finished answer
         workspace = Path(self.cfg.workspace).resolve()
-        requested = named(_text(run[0]))
+        requested = _requested(run, state)
         # the engineer turned a call down in this run: a file that is missing may be their decision, and the run
         # tool, which asks no one, must not be pointed at it
-        missing = [] if _rejected(run) else [
-            p for p in requested if (real := _real(workspace, p)) is not None and not real.exists()]
+        missing = [] if _rejected(run) else [p for p in requested if _lacking(workspace, p)]
         bad = await broken(self.cfg, [*written(run, str(workspace)), *requested])
-        if not missing and not bad:
+        odd = await misshapen(self.cfg, {p: wanted for p, wanted in examples(_request(run), requested).items()
+                                         if p not in missing and p not in bad})
+        if not missing and not bad and not odd:
             return None
-        unmet = [f"`{p}` does not exist in the workspace" for p in missing] + [f"`{p}` {text}" for p, text in bad.items()]
-        lines = [f"- The request asks for `{p}`, which does not exist in the workspace." for p in missing]
-        lines += [f"- `{p}` {text}." for p, text in bad.items()]
+        shapes = [f"`{p}`: {text}" for p, texts in odd.items() for text in texts]
+        unmet = [f"`{p}` {_gone(p)}" for p in missing] + [f"`{p}` {text}" for p, text in bad.items()] + shapes
+        if _notes(run, KIND) or steps_left(state, self.limit) < 2:
+            # it went back once already, or no call is left to act on it: the engineer is told if the answer stands,
+            # which a later check may still send back (see LeftOver)
+            return {LEFT: {"id": last.id, "unmet": unmet}}
+        lines = [f"- The request asks for `{p}`, which {_gone(p)}." for p in missing]
+        lines += [f"- `{p}` {text}." for p, text in bad.items()] + [f"- {text}." for text in shapes]
+        if any(" has no `" in text or "there is no `" in text for text in shapes):
+            lines.append("A key of the example that is only sample data need not be in the file.")
+        count = len(missing) + len(bad) + len(shapes)
         runtime.stream_writer({"type": "check", "kind": KIND, "unmet": unmet})
         note = "\n".join(["Before this answer is accepted:", *lines,
-                          f"Fix {'this' if len(lines) == 1 else 'these'}, then give the final answer again."])
+                          f"Fix {'this' if count == 1 else 'these'}, then give the final answer again."])
         return {"messages": [HumanMessage(note, additional_kwargs={NOTE: KIND})], "jump_to": "model"}
+
+
+class LeftOver(AgentMiddleware):
+    """Tells the engineer the problems DeliverableCheck could no longer send back, once the answer is accepted. It
+    comes before the checks in the middleware list (after_model hooks run in reverse order): an answer that another
+    check sends back does not stand, and the problems it had are not told."""
+    state_schema = DeliverableState
+
+    async def aafter_model(self, state, runtime):
+        last = (state.get("messages") or [None])[-1]
+        left = state.get(LEFT) or {}
+        if _is_final(last) and last.id is not None and left.get("id") == last.id:
+            runtime.stream_writer({"type": "check", "kind": KIND, "unmet": left.get("unmet") or [], "left": True})
+        return None

@@ -110,7 +110,10 @@ steps probing nor assumes tools that are absent. Only fixed sentences and versio
 
 - **Step budget.** A request may use `run_limit` model calls (150). Every 25 calls the model gets a neutral
   checkpoint; from half of the budget on, the checkpoint asks for a first version of whatever the request wants and
-  does not exist yet; 5 calls before the end the model is told to finish; the last call is always spent on the answer. After a step
+  does not exist yet, and names the requested files that are not in the workspace. From then on every call carries
+  one line naming the requested files that are still missing, until they are written; 5 calls before the end the model
+  is told to finish; the last call is always spent on the answer, and the model is told which requested files it
+  can no longer write, so that it says so. After a step
   limit, `/retry` continues with a fresh budget and keeps what was done.
 - **Thinking.** Earlier replies go back to the server with their thinking (`send_thinking = "all"`; `"off"` for
   comparison), so a later step does not re-derive an earlier one. Near the context limit the thinking of the oldest
@@ -138,14 +141,22 @@ steps probing nor assumes tools that are absent. Only fixed sentences and versio
 
 - **Format guard.** When the request demands an answer that is only one JSON object or only one code block and the
   answer holds exactly one plus other text, vigil keeps the object or block and shows what it removed.
-- **Deliverable check.** Before a final answer is accepted, every file the request asks for must exist, and every
-  file written in the run must parse. Otherwise the model gets one note naming each problem and answers again.
+- **Deliverable check.** Before a final answer is accepted, every file the request asks for must exist (named in a
+  sentence, "write the result to `report.json`", or by a heading that is only the file's name, in a numbered list or
+  under a section that says what to hand in; such a heading may also name a directory, "`remediation/<host>/...`",
+  which must then hold something), every file written
+  in the run must parse, and a requested JSON file must have the shape of the example the request shows for it: a
+  list where the example has a list, the example's top-level keys, the keys of the entries of its lists. Values
+  are not compared, extra keys and `null` are fine, and an example that may belong to another file is not used. Otherwise the model gets one note naming each problem and answers
+  again. What can no longer be sent back (the note was used, or no step is left) is shown to you beside the answer
+  as "left"; `vigil run` prints it on standard error and puts it under `left` in the `--json` result.
 
 `check_requirements = false` (default off): a second look at the answer against the request's requirements, with
 two short side requests to the model. A failed side request skips the check; it never costs you the answer.
 
-An answer the server cut off or broke off, or a reply with only thinking, is never passed off as the answer: vigil
-says so and `/retry` asks again. A tool call the model wrote as text instead of sending it is run when it is the whole
+An answer the server cut off or broke off is never passed off as the answer: vigil says so and `/retry` asks
+again. A reply with no answer and no tool call (only thinking, or nothing at all) does not end the run: the model
+is asked again by itself, up to two times in a row; after the third such reply vigil says so and `/retry` asks again. A tool call the model wrote as text instead of sending it is run when it is the whole
 reply and names a tool there is; when it cannot be run (a tool that does not exist, arguments that cannot be read),
 nothing is executed and the model is asked again. Such text is never shown as the answer.
 

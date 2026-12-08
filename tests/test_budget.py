@@ -99,3 +99,79 @@ async def test_a_check_sends_an_answer_back_only_while_two_model_calls_are_left(
 def test_steps_left_counts_the_reply_being_checked_as_used():
     from vigil.checks import steps_left
     assert steps_left({"vigil_steps": 3}, 5) == 2 and steps_left({}, 3) == 2 and steps_left({"vigil_steps": 3}, 3) == 0
+
+
+async def ask(mock_server, tmp_path, script, request, **cfg):
+    from langchain_core.messages import HumanMessage
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from vigil.agent import build_agent
+    from vigil.config import Config
+    srv = await mock_server(script)
+    agent = build_agent(Config.load(None, workspace=tmp_path, base_url=srv.url, check_ran_code=False, **cfg), InMemorySaver())
+    out = await agent.ainvoke({"messages": [HumanMessage(request)]}, {"configurable": {"thread_id": "t"}})
+    return out, srv
+
+
+REPORT = "Audit the hosts.\n\n## 1. `report.json` (workspace root)\n\nOne object.\n\nAlso write the totals to `summary.csv`."
+
+
+async def test_the_late_notes_name_the_requested_files_that_do_not_exist_yet(mock_server, tmp_path):
+    script = [call("ls", path="/") for _ in range(7)] + [{"content": "done"}]
+    out, srv = await ask(mock_server, tmp_path, script, REPORT, run_limit=8)
+    near, last = last_user(srv.requests[3]), last_user(srv.requests[7])
+    assert "5 model calls are left" in near and near.endswith("Not in the workspace yet: `summary.csv`, `report.json`.")
+    assert "last step" in last and ("`summary.csv` and `report.json` do not exist in the workspace and can no longer be written: "
+                                    "say so in the answer") in last
+    assert "Not in the workspace yet" not in last_user(srv.requests[2])
+
+
+async def test_a_file_that_exists_is_not_named_and_the_early_checkpoint_stays_neutral(mock_server, tmp_path):
+    script = ([call("write_file", file_path="/report.json", content="{}"), call("write_file", file_path="/summary.csv", content="a\n")]
+              + [call("ls", path="/") for _ in range(57)] + [{"content": "done"}])
+    out, srv = await ask(mock_server, tmp_path, script, REPORT, run_limit=60)
+    for used in (25, 50, 55, 59):
+        assert "Not in the workspace yet" not in last_user(srv.requests[used]) and "do not exist" not in last_user(srv.requests[used])
+
+
+async def test_the_late_checkpoint_names_what_is_missing_and_the_neutral_one_does_not(mock_server, tmp_path):
+    script = [call("ls", path="/") for _ in range(59)] + [{"content": "done"}]
+    out, srv = await ask(mock_server, tmp_path, script, REPORT, run_limit=60)
+    assert "Not in the workspace yet" not in last_user(srv.requests[25])
+    assert last_user(srv.requests[50]).endswith("Not in the workspace yet: `summary.csv`, `report.json`.")
+
+
+FLEET = REPORT + "\n\n## 2. `fixes/<host>/...` — the corrected files\n"
+
+
+async def test_from_half_of_the_budget_on_every_call_names_what_is_still_missing(mock_server, tmp_path):
+    script = ([call("ls", path="/") for _ in range(12)]
+              + [call("write_file", file_path="/report.json", content="{}"), call("write_file", file_path="/summary.csv", content="a\n")]
+              + [call("ls", path="/") for _ in range(2)] + [call("write_file", file_path="/fixes/a/x.conf", content="a\n")]
+              + [call("ls", path="/") for _ in range(2)] + [{"content": "done"}])
+    out, srv = await ask(mock_server, tmp_path, script, FLEET, run_limit=24)
+    assert out["messages"][-1].content == "done" and len(srv.requests) == 20
+    for used in range(12):
+        assert "[Step budget]" not in last_user(srv.requests[used]), used
+    assert last_user(srv.requests[12]) == ("[Step budget] 12 model calls are left, and `summary.csv`, `report.json` and `fixes/` "
+                                           "are not in the workspace yet. Write a first version now, from what you have "
+                                           "established, and correct it as you check further.")
+    assert "9 model calls are left, and `fixes/` is not in the workspace yet." in last_user(srv.requests[15])
+    assert "[Step budget]" not in last_user(srv.requests[17]) and "[Step budget]" not in last_user(srv.requests[18])
+    assert "[Step budget]" not in " ".join(str(m.content) for m in out["messages"])
+
+
+async def test_the_reminder_does_not_replace_a_checkpoint_or_the_note_before_the_end(mock_server, tmp_path):
+    script = [call("ls", path="/") for _ in range(59)] + [{"content": "done"}]
+    out, srv = await ask(mock_server, tmp_path, script, REPORT, run_limit=60)
+    assert "[Step budget]" not in last_user(srv.requests[29])
+    assert "Write a first version now" in last_user(srv.requests[30]) and "Write a first version now" in last_user(srv.requests[56])
+    for used in (50, 55, 59):
+        assert "Write a first version now" not in last_user(srv.requests[used]), used
+    assert last_user(srv.requests[50]).endswith("Not in the workspace yet: `summary.csv`, `report.json`.")
+
+
+async def test_no_reminder_when_the_request_names_no_file(mock_server, tmp_path):
+    script = [call("ls", path="/") for _ in range(19)] + [{"content": "done"}]
+    out, srv = await ask(mock_server, tmp_path, script, "Audit the hosts.", run_limit=20)
+    assert [used for used, r in enumerate(srv.requests) if "[Step budget]" in last_user(r)] == [15, 19]

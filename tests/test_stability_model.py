@@ -124,22 +124,24 @@ async def test_a_call_with_wrong_argument_types_next_to_a_good_call_is_told_why_
 # ---- replies that are not answers
 
 async def test_a_reply_with_thinking_and_no_answer_is_reported(bad_server, tmp_path):
-    srv = await bad_server([{"reasoning": "let me think about the request", "content": ""}])
+    # it is asked again twice (repair.EmptyReply); the third such reply in a row ends the run
+    srv = await bad_server([{"reasoning": "let me think about the request", "content": ""}] * 3)
     [events] = await ask(config(tmp_path, srv.url), "check the firewall rules")
-    assert said(events, "notice", "error"), [e["type"] for e in events]
+    assert any("without an answer" in text for text in said(events, "notice", "error")), events
+    assert len(srv.requests) == 3
 
 
 async def test_cli_run_with_an_empty_reply_does_not_exit_0_as_if_it_had_answered(bad_server, tmp_path, capsys):
-    srv = await bad_server([{"content": ""}])
+    srv = await bad_server([{"content": ""}] * 3)
     code = await asyncio.to_thread(main, ["run", "--task", "-", "--workspace", str(tmp_path), "--set", f"base_url={srv.url}"],
                                    "check the firewall rules")
     assert code != 0, capsys.readouterr()
 
 
 async def test_a_final_reply_with_only_thinking_is_reported_and_not_passed_off_as_an_answer(mock_server, tmp_path):
-    srv = await mock_server([{"content": "", "reasoning": "The answer is 42."}])
+    srv = await mock_server([{"content": "", "reasoning": "The answer is 42."}] * 3)
     result = await run_task(config(tmp_path, srv.url), "what is it")
-    assert result["answer"] == "" and result["error"], result["events"]
+    assert result["answer"] == "" and "without an answer" in result["error"] and result["model_calls"] == 3, result["events"]
 
 
 async def test_a_reply_the_server_aborted_is_not_passed_off_as_the_answer(bad_server, tmp_path):

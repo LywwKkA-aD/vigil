@@ -19,7 +19,7 @@ from vigil.budget import StepBudget
 from vigil.checks import RanCodeCheck, RequirementCheck
 from vigil.compact import Compaction, ThinkingSent
 from vigil.config import Config
-from vigil.deliverables import DeliverableCheck
+from vigil.deliverables import DeliverableCheck, LeftOver, still_missing
 from vigil.envsheet import HEADING as ENVIRONMENT
 from vigil.files import WorkspaceFiles
 from vigil.formatguard import FormatGuard
@@ -29,7 +29,7 @@ from vigil.index.lookup import make_lookup
 from vigil.model import LocalChat, make_model, silent
 from vigil.prompts import system_prompt
 from vigil.sandbox import home_inside, kept_read_only, tool_dirs
-from vigil.repair import ToolCallRepair
+from vigil.repair import EmptyReply, ToolCallRepair
 from vigil.skilltool import make_skill_tool
 
 FILE_TOOLS = ["ls", "read_file", "write_file", "edit_file", "glob", "grep"]
@@ -149,7 +149,9 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
     environment = any(section.startswith(ENVIRONMENT) for section in frame.sections)
     middleware = [
         PatchToolCallsMiddleware(),      # a call left without a result (cancel, unanswered approval) gets one
-        StepBudget(cfg.run_limit),       # outside the repair, so that it sees the reply after the repair
+        # outside the repair, so that it sees the reply after the repair; its late notes name the requested files
+        # that do not exist yet
+        StepBudget(cfg.run_limit, missing=(lambda state: still_missing(cfg, state)) if cfg.answer_checks else None),
         ToolCallRepair(),
         FilesystemMiddleware(
             backend=files, tools=FILE_TOOLS, custom_tool_descriptions={"grep": GREP_DESCRIPTION},
@@ -172,11 +174,16 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
         *([ThinkingSent()] if cfg.send_thinking == "all" else []),     # inside the retry: one report per request sent
         # FormatGuard before the checks: after_model hooks run in reverse order, so it sees only the accepted answer
         *([FormatGuard()] if cfg.answer_checks else []),
+        # after the checks in the order the hooks run: it tells what is left only on the answer that stands
+        *([LeftOver()] if cfg.answer_checks else []),
         # checks that may send an answer back: after ModelCallLimitMiddleware, see checks.steps_left
         *([RanCodeCheck(cfg.run_limit)] if cfg.check_ran_code else []),
         *([RequirementCheck(model, cfg.run_limit)] if cfg.check_requirements else []),
         # last in the list, so first to look: a mechanical find is cheaper than the grader's model call
         *([DeliverableCheck(cfg, cfg.run_limit)] if cfg.answer_checks else []),
+        # after the checks in the list, so before them in the order the hooks run: a reply with no answer and no
+        # tool call is asked again before any check takes it for the answer
+        EmptyReply(cfg.run_limit),
         *extra_middleware,
     ]
     tools = [make_run(cfg), *([make_run_host(cfg)] if frame.run_host else []), *([make_lookup(cfg)] if frame.lookup else []),

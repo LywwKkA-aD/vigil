@@ -176,3 +176,31 @@ async def test_a_reply_to_a_request_with_a_very_large_paste_is_still_the_answer(
                             "count the failed logins:\n" + log)
     assert result["error"] is None and result["answer"] == "3000 failed logins"
     assert (result["model_calls"], result["usage"]["completion_tokens"]) == (1, 4)
+
+
+async def test_what_the_checks_could_not_send_back_is_in_the_result(mock_server, tmp_path):
+    srv = await mock_server([{"content": "Done."}, {"content": "All files are written."}])
+    result = await run_task(Config.load(None, workspace=tmp_path, base_url=srv.url), "Write the result to `report.json`.")
+    assert result["answer"] == "All files are written." and result["error"] is None
+    assert result["left"] == ["`report.json` does not exist in the workspace"]
+    srv = await mock_server([{"content": "4"}])
+    assert (await run_task(Config.load(None, workspace=tmp_path, base_url=srv.url), "what is 2+2?"))["left"] == []
+
+
+async def test_cli_run_says_on_standard_error_which_requested_file_is_not_there(mock_server, tmp_path, capsys):
+    srv = await mock_server([{"content": "Done."}, {"content": "All files are written."}])
+    task = tmp_path / "task.txt"
+    task.write_text("Write the result to `report.json`.")
+    code = await asyncio.to_thread(main, ["--workspace", str(tmp_path), "--set", f"base_url={srv.url}", "run", "--task", str(task)])
+    captured = capsys.readouterr()
+    assert code == 0 and captured.out.strip() == "All files are written."
+    assert "vigil: note: `report.json` does not exist in the workspace" in captured.err
+
+
+async def test_a_reply_with_only_thinking_in_the_middle_of_a_run_does_not_end_it(mock_server, tmp_path):
+    # a run on the real model once ended at call 10 of 150 with 8,000 tokens of thinking and nothing else
+    srv = await mock_server([call("run", command="echo hi"), {"content": "", "reasoning": "Now I will write the script."},
+                             {"content": "The answer is 4."}])
+    result = await run_task(Config.load(None, workspace=tmp_path, base_url=srv.url), "what is 2+2?")
+    assert result["answer"] == "The answer is 4." and result["error"] is None and result["model_calls"] == 3
+    assert {"type": "check", "kind": "empty_reply"} in result["events"]

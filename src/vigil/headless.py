@@ -85,6 +85,9 @@ async def run_task(cfg: Config, text: str, skills=()) -> dict:
                   "completion_tokens": sum(u["completion_tokens"] or 0 for u in usage)},
         "events": joined,
         "skills": _skills(catalogue, events),
+        # problems with the requested or written files that could no longer go back to the model: the answer stands,
+        # and whoever reads the result is told
+        "left": [str(item) for e in events if e["type"] == "check" and e.get("left") for item in e.get("unmet") or []],
     }
 
 
@@ -102,7 +105,7 @@ def _warn_at_start(session: Session) -> None:
 def _not_started(error: str, started: float, unreachable: bool) -> dict:
     """The result of a run that never reached the model: `session` stays None."""
     return {"answer": "", "error": error, "unreachable": unreachable, "session": None, "model_calls": 0, "tool_calls": 0,
-            "wall_s": round(time.monotonic() - started, 2), "usage": {"prompt_tokens": 0, "completion_tokens": 0}, "events": []}
+            "wall_s": round(time.monotonic() - started, 2), "usage": {"prompt_tokens": 0, "completion_tokens": 0}, "events": [], "left": []}
 
 
 def _skills(catalogue: list[str], events: list[dict]) -> dict:
