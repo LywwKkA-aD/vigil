@@ -171,6 +171,7 @@ def test_a_restore_that_fails_is_reported_and_the_other_files_are_still_restored
 
 # ---- the file tools and the session
 
+import asyncio                                                 # noqa: E402
 import json                                                    # noqa: E402
 
 from tests.test_session import collect, config                 # noqa: E402
@@ -263,3 +264,92 @@ async def test_a_session_continued_later_can_still_undo_its_last_request_with_fi
     async with Session.open(cfg, sid) as later:
         assert actions(await later.undo_files()) == {"new.txt": "delete"}
         assert not (cfg.workspace / "new.txt").exists()
+
+
+# ---- the /undo command in the terminal
+
+from tests.test_app import input_line, launch                  # noqa: E402,F401 - the fixture is used by name
+
+EDITS = [tool("edit_file", file_path="/a.txt", old_string="v0", new_string="v1"),
+         tool("write_file", 1, file_path="/made \x1b[2Jby.txt", content="x\n"), {"content": "changed both"}]
+
+
+QUESTION = "y = the conversation and these files"
+
+
+async def times(term, text, count, timeout=30.0):
+    """Wait until `text` is on the screen `count` times: an earlier copy of it must not be taken for the new one."""
+    deadline = asyncio.get_running_loop().time() + timeout
+    while term.text().count(text) < count:
+        assert asyncio.get_running_loop().time() < deadline, f"{text!r} did not appear {count} times:\n{term.text()}"
+        await asyncio.sleep(0.05)
+
+
+async def asked(term, srv, tmp_path):
+    (tmp_path / "ws" / "a.txt").write_text("v0\n")
+    await input_line(term)
+    term.send("change things\r")
+    await term.wait_for("changed both", timeout=60)
+    await input_line(term)
+    term.send("/undo\r")
+    await term.wait_for("y = the conversation and these files")
+    return term.text().split("/undo")[-1]
+
+
+async def test_undo_shows_what_it_would_do_with_the_files_and_does_it_after_a_yes(mock_server, tmp_path, launch):
+    srv = await mock_server(EDITS)
+    term = launch(srv.url)
+    shown = await asked(term, srv, tmp_path)
+    assert "put back  a.txt" in shown and "remove    made" in shown and "\x1b[2J" not in term.raw.split("/undo")[-1]
+    assert "Changes made by commands are not undone" in shown
+    assert (tmp_path / "ws" / "a.txt").read_text() == "v1\n"            # nothing happens before the answer
+    term.send("y\r")
+    await term.wait_for("1 file put back, 1 removed")
+    assert (tmp_path / "ws" / "a.txt").read_text() == "v0\n" and [p.name for p in (tmp_path / "ws").iterdir()] == ["a.txt"]
+    await input_line(term)
+    term.send("/undo\r")
+    await term.wait_for("there is nothing to undo")
+
+
+async def test_undo_answered_with_c_takes_back_the_conversation_only_and_with_n_nothing(mock_server, tmp_path, launch):
+    srv = await mock_server([*EDITS, {"content": "the conversation is still here"}])
+    term = launch(srv.url)
+    await asked(term, srv, tmp_path)
+    term.send("n\r")
+    await term.wait_for("nothing was undone")
+    await input_line(term)
+    term.send("/undo\r")
+    await times(term, QUESTION, 2)
+    term.send("\x1b")                                                   # Esc is a no, like at /trust
+    await times(term, "nothing was undone", 2)
+    await input_line(term)
+    term.send("/undo\r")
+    await times(term, QUESTION, 3)
+    term.send("c\r")
+    await term.wait_for("the files stay as they are")
+    assert (tmp_path / "ws" / "a.txt").read_text() == "v1\n"
+    await input_line(term)
+    term.send("/undo\r")
+    await term.wait_for("there is nothing to undo")
+
+
+async def test_undo_chat_asks_nothing_and_a_file_changed_since_is_named_with_its_copy(mock_server, tmp_path, launch):
+    srv = await mock_server([*EDITS, *EDITS[:1], {"content": "again"}])
+    term = launch(srv.url)
+    await asked(term, srv, tmp_path)
+    (tmp_path / "ws" / "a.txt").write_text("v1\nmy own line\n")
+    term.send("y\r")
+    await term.wait_for("0 files put back, 1 removed")
+    shown = term.text().replace("\n", "")                               # the line is longer than the window
+    assert "left      a.txt: changed after the model's last edit;" in shown and "the earlier version is at" in shown
+    assert "/state/undo/" in shown
+    assert (tmp_path / "ws" / "a.txt").read_text() == "v1\nmy own line\n"
+    (tmp_path / "ws" / "a.txt").write_text("v0\n")
+    await input_line(term)
+    term.send("edit again\r")
+    await term.wait_for("again", timeout=60)
+    await input_line(term)
+    term.send("/undo chat\r")
+    await term.wait_for("the files stay as they are")
+    assert "y = the conversation" not in term.text().split("/undo chat")[-1]
+    assert (tmp_path / "ws" / "a.txt").read_text() == "v1\n"

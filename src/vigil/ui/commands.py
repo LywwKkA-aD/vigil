@@ -6,7 +6,7 @@ _COMMAND = re.compile(r"/([A-Za-z]+)(?:[ \t]+(.*))?")   # one line: a paste that
 HELP = """\
 /effort off|high|xhigh   how hard the model thinks (now and for the rest of the session)
 /thinking on|off         show or hide the model's thinking text
-/undo                    remove the last request and its answer from the conversation (files are not restored)
+/undo [chat]             take back the last request and its answer; files its file tools changed are put back after you say yes (chat: never)
 /retry                   continue a stopped answer, or ask the last request again
 /context                 how full the context is
 /compact                 replace the older part of the conversation by a summary (happens by itself when the context fills up)

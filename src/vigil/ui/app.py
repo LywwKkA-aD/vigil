@@ -75,6 +75,24 @@ class _Stopped(Exception):
     """The engineer stopped a command with Esc or Ctrl-C."""
 
 
+UNDO_QUESTION = "y = the conversation and these files, c = the conversation only, n = nothing: "
+_UNDO_WORDS = {"restore": "put back", "delete": "remove  ", "skip": "left    "}
+
+
+def undo_lines(steps) -> list[str]:
+    """One line per file of an undo: what happens to it, and for a file that is left, why and where its earlier
+    version is kept. Names come from the model and the workspace: they are shown safe."""
+    lines = []
+    for step in steps:
+        line = f"  {_UNDO_WORDS[step.action]}  {sanitize(step.path)}"
+        if step.action == "delete":
+            line += " (the request made it)"
+        if step.action == "skip":
+            line += f": {step.reason}" + (f"; the earlier version is at {sanitize(str(step.copy))}" if step.copy else "")
+        lines.append(line)
+    return lines
+
+
 class App:
     def __init__(self, cfg: Config, session_id: str | None = None, continue_last: bool = False) -> None:
         self.cfg = cfg
@@ -385,10 +403,8 @@ class App:
                 self._pinned = list(dict.fromkeys([*self._pinned, arg.lower()]))
                 self._say(f"{', '.join(self._pinned)}: attached to your next request")
         elif name == "undo":
-            done = await self.session.undo()
+            await self._undo(arg)
             self.status.context_used = estimate(await self.session.messages())
-            self._say("removed the last request and its answer; files in the workspace are not restored" if done
-                      else "there is nothing to undo (a request already replaced by a summary cannot be undone)")
         elif name == "model":
             if arg not in ACTIONS:
                 self._say(f"usage: /model {'|'.join(ACTIONS)}")
@@ -463,6 +479,40 @@ class App:
             self._say(trusting.record(self.cfg, pending))
         else:
             self._say("not trusted")
+
+    async def _undo(self, arg: str) -> None:
+        """/undo: the last request and its answer leave the conversation. When that request's file tools changed
+        files, the engineer sees what would be put back and decides; `/undo chat` never touches files."""
+        nothing = "there is nothing to undo (a request already replaced by a summary cannot be undone)"
+        if arg not in ("", "chat"):
+            self._say("usage: /undo [chat]")
+            return
+        plan = [] if arg == "chat" else await self.session.undo_plan()
+        if not plan:
+            done = plan is not None and await self.session.undo()
+            self._say(("removed the last request and its answer; " +
+                       ("the files stay as they are" if arg == "chat" else "it changed no files with the file tools"))
+                      if done else nothing)
+            return
+        self._say("undo the last request: it and its answer leave the conversation, and its files:")
+        for line in undo_lines(plan):
+            self._say(line)
+        self._say("Changes made by commands are not undone.")
+        try:
+            answer = (await self._question_line(UNDO_QUESTION)).strip().lower()
+        except (KeyboardInterrupt, EOFError):
+            answer = ""
+        if answer in ("y", "yes"):
+            done = await self.session.undo_files() or []
+            back, gone = (sum(step.action == kind for step in done) for kind in ("restore", "delete"))
+            for line in undo_lines([step for step in done if step.action == "skip"]):
+                self._say(line, "warn")
+            self._say(f"removed the last request and its answer; {back} file{'' if back == 1 else 's'} put back, {gone} removed")
+        elif answer in ("c", "chat"):
+            await self.session.undo()
+            self._say("removed the last request and its answer; the files stay as they are")
+        else:
+            self._say("nothing was undone")
 
     # ---- the program
 
@@ -539,7 +589,8 @@ class App:
         self.console.print(banner(self.look, self.status, self.cfg.workspace, version("vigil")))
         ws = Path(self.cfg.workspace)
         if not any((folder / ".git").exists() for folder in (ws, *ws.parents)):
-            self._say("this workspace is not under git: the model can change files here and nothing can bring them back", "warn")
+            self._say("this workspace is not under git: /undo puts back what the model's file tools changed, "
+                      "but nothing brings back what its commands change", "warn")
         if home_inside(ws):
             self._say("the workspace holds your home folder: the model can change files anywhere in it except your "
                       "dot-files; start vigil in a project folder instead", "warn")
