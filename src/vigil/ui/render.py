@@ -472,6 +472,9 @@ class Renderer:
                              "sent back to the model", style=self.look.dim))
             for item in unmet or []:
                 self._print(Text("  · " + sanitize(str(item)), style=self.look.dim))
+        elif event.get("failed"):
+            self._print(Text("◇ check: the requirement check could not run (its request to the model server failed); "
+                             "the answer was not checked against the request", style=self.look.dim))
         elif unmet is None:
             self._print(Text("◇ check: the checker gave no readable verdict", style=self.look.dim))
         elif not unmet:

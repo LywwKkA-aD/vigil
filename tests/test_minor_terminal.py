@@ -591,3 +591,29 @@ def test_output_to_a_terminal_that_has_gone_ends_without_a_traceback(tmp_path, c
     told = (tmp_path / "err").read_text()
     assert "Traceback" not in told and "Exception ignored" not in told, told
     assert done.returncode == 0
+
+
+# ---- a requirement check that could not run
+
+async def test_a_requirement_check_whose_request_failed_says_it_could_not_run(mock_server, tmp_path):
+    import io
+    from rich.console import Console
+    from tests.test_checks import go, requirements
+    from vigil.ui.render import Renderer
+    _, _, events = await go(mock_server, tmp_path, [{"status": 500, "error": "server error"}, {"content": "v1"}],
+                            requirements)
+    failed = [e for e in events if e["type"] == "check"]
+    assert failed and failed[-1].get("failed") is True, events
+    console = Console(record=True, width=120, file=io.StringIO())
+    Renderer(console).feed(failed[-1])
+    shown = console.export_text()
+    assert "could not run" in shown and "verdict" not in shown, shown
+
+
+def test_a_grader_reply_that_cannot_be_read_still_says_so():
+    import io
+    from rich.console import Console
+    from vigil.ui.render import Renderer
+    console = Console(record=True, width=120, file=io.StringIO())
+    Renderer(console).feed({"type": "check", "kind": "requirements", "total": 2, "unmet": None})
+    assert "no readable verdict" in console.export_text()
