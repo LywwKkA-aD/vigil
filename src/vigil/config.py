@@ -54,6 +54,8 @@ class Config:
     answer_checks: bool = True             # mechanical checks of the final answer, no model call: a JSON-only (or one
                                            # code block only) answer is cut down to that object or block; named output
                                            # files that are missing and written files that do not parse go back once
+    undo_keep_days: int = 30               # copies kept for /undo are removed when their session has not changed for
+                                           # this many days (looked at when a session opens); 0: never
     theme: str = "ember"
     shift_enter: bool = True         # ask the terminal to report Shift+Enter apart from Enter (kitty keyboard protocol,
                                      # or modifyOtherKeys in tmux), so that it starts a new line; false: never ask
@@ -117,6 +119,8 @@ class Config:
         for key in ("remote_chat_port", "remote_embed_port"):
             if not 0 <= getattr(cfg, key) <= 65535:
                 raise ValueError(f"{key} must be between 0 (the port of the URL) and 65535, got {getattr(cfg, key)!r}")
+        if cfg.undo_keep_days < 0:
+            raise ValueError(f"undo_keep_days must be 0 (never remove) or more, got {cfg.undo_keep_days!r}")
         if not cfg.temperature >= 0:
             raise ValueError(f"temperature must be 0 or more, got {cfg.temperature!r}")
         if not 0 < cfg.top_p <= 1:

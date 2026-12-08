@@ -59,7 +59,10 @@ before it was killed. An approved host command shows that it is running until it
   version is kept.
 - What commands change (`run`, `run_host`) is not seen and not undone. Neither is anything outside the workspace.
 - `/undo` again goes back one more request. A request already replaced by a summary cannot be undone.
-- The copies live in `state_dir/undo/<session id>/`, private to you; files over 20 MB are not copied.
+- The copies live in `state_dir/undo/<session id>/`, private to you; files over 20 MB are not copied. When a session
+  opens, the copies of sessions in which nothing changed for more than 30 days are removed (`undo_keep_days = 30`;
+  `0` keeps them for ever). Such a session can still be continued; its `/undo` then takes back the conversation
+  only.
 
 ## What the model can do
 
