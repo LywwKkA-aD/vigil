@@ -10,9 +10,21 @@ read once when a session starts and stays byte-identical for that session; a cha
 
 ## The terminal
 
-Enter sends, Alt-Enter (or Ctrl-J) starts a new line. Esc or Ctrl-C stops what is running: an answer, `/compact`,
-`/model`. At an approval question Esc, Ctrl-C or Ctrl-D stop the run: nothing that waited for your approval runs, and
-`/retry` asks again.
+Enter sends; Alt-Enter or Ctrl-J start a new line in every terminal. Esc or Ctrl-C stops what is running: an
+answer, `/compact`, `/model`. At an approval question Esc, Ctrl-C or Ctrl-D stop the run: nothing that waited for
+your approval runs, and `/retry` asks again. Pressing Ctrl-C several times to stop an answer does not end vigil: for
+1.5 s after a stop, Ctrl-C at the input line does not count towards leaving.
+
+**Shift+Enter** starts a new line in terminals that can report it: Alacritty (0.13 or later), kitty, foot, WezTerm
+and Ghostty, with nothing to set. Ptyxis, GNOME Terminal and other VTE terminals send the same key for Enter and
+Shift+Enter and have no setting to change that: use Alt-Enter or Ctrl-J there. Inside tmux it needs
+`set -s extended-keys on` in `~/.tmux.conf` and an outer terminal that reports it. In Alacritty you can make
+Shift+Enter send Alt-Enter, which then works everywhere, also through tmux and SSH:
+
+    [keyboard]
+    bindings = [{ key = "Enter", mods = "Shift", chars = "\u001b\r" }]
+
+If a terminal misbehaves with the keyboard request, `shift_enter = false` stops vigil from asking.
 
 Keys typed while vigil is busy are dropped, on purpose: nothing you typed before a question was on screen can answer
 it, and nothing is sent to the model unseen. Ctrl-Z suspends vigil like any terminal program (`fg` brings it back).
@@ -25,7 +37,7 @@ before it was killed. An approved host command shows that it is running until it
 | `/help` | the commands |
 | `/new`, `/resume [id]` | a new session; list or continue earlier sessions of this workspace (`vigil -c` continues the last) |
 | `/retry` | ask the last request again; after a step limit or a stop it continues the run instead of starting over |
-| `/undo` | take back the last request and its answer (a request already replaced by a summary cannot be undone) |
+| `/undo`, `/undo chat` | take back the last request and its answer, and put back the files it changed (below); `chat`: the conversation only |
 | `/compact` | replace the older part of the conversation with a summary now |
 | `/context` | how full the model's context is |
 | `/effort off\|high\|xhigh`, `/thinking on\|off` | reasoning effort; show or hide the model's thinking |
@@ -33,6 +45,19 @@ before it was killed. An approved host command shows that it is running until it
 | `/skills`, `/skill <name>` | list the skills; attach one to the next request |
 | `/model start\|stop\|status` | the model servers (your `models_command`) |
 | `/theme <name>`, `/quit` | |
+
+### Undo
+
+`/undo` removes the last request and its answer from the conversation. When the model's file tools (`write_file`,
+`edit_file`) changed files during that request, vigil first shows what it would do with each file and asks:
+`y` puts the files back and removes the conversation part, `c` removes the conversation part only, `n` does nothing.
+
+- A file is put back exactly as it was before the request (content and mode), a file the request created is removed,
+  but only while the file is exactly what the model left. A file that you, a command or another program changed
+  afterwards is never touched: vigil names it and tells you where the earlier version is kept.
+- What commands change (`run`, `run_host`) is not seen and not undone. Neither is anything outside the workspace.
+- `/undo` again goes back one more request. A request already replaced by a summary cannot be undone.
+- The copies live in `state_dir/undo/<session id>/`, private to you; files over 20 MB are not copied.
 
 ## What the model can do
 
@@ -46,8 +71,10 @@ before it was killed. An approved host command shows that it is running until it
 - **`lookup`**: search of the local document index. Offered only when the index holds documents.
 - **`skill`**: load the text of a skill from the catalogue (below).
 
-If the workspace is your home folder, vigil warns at the start and protects your dot-files and vigil's own
-configuration and state from sandboxed commands; start it in a project folder instead.
+If the workspace is your home folder or a folder above it, vigil warns at the start and protects your dot-files and
+vigil's own configuration and state from sandboxed commands, also against renaming the folders that lead to them;
+start it in a project folder instead. Sockets that other programs left in the workspace (an ssh connection kept
+open, a desktop service) are closed to sandboxed commands; a command can still use sockets it makes itself.
 
 ### Programs in the sandbox
 
@@ -56,8 +83,10 @@ inside the sandbox and put last on its `PATH`, so the system's programs win:
 
     tool_dirs = "auto"     # auto: the Homebrew prefix when there is one | off | "/opt/tools:/another/dir"
 
-A tool directory is refused when it would show the sandbox what it hides (your home folder, `/home`, `/`, `/run`),
-and one that lies inside the workspace is read-only for the model like the others.
+A tool directory is refused when it would show the sandbox what it hides (your home folder, `/home`, `/`, `/run`,
+vigil's own state and configuration), and one that lies inside the workspace is read-only for the model like the
+others. An entry whose last part is `bin` or `sbin` is shown alone and put on `PATH` as it is: for pipx and uv tools
+write `tool_dirs = "~/.local/bin"`, not `~/.local`.
 
 `vigil tools` lists a catalogue of programs useful for DevSecOps work (yq, gawk, shellcheck, hadolint, kubectl, helm,
 kustomize, kubeconform, opentofu, gitleaks, semgrep, trivy, grype, syft, cosign, opa, conftest, step, …) and says
@@ -148,7 +177,9 @@ A `SKILL.md` has front matter and a Markdown body:
     Stop when …
 
 `/skill <name>` attaches a skill to your next request; `vigil run --skill <name>` does the same without a terminal;
-`vigil skills` lists every skill found and why others are not loaded.
+`vigil skills` lists every skill found and why others are not loaded. `/trust` reads the files again as the next
+session will and names each trusted file that will still not be loaded, with the reason (a skill name already used
+by a built-in or your own skill, the `skills` or `instructions` setting, an empty file).
 
     skills = "all"         # all | builtin | off
     skill_hints = "off"    # on: a request that strongly matches a skill gets one line naming it
@@ -159,7 +190,8 @@ A `SKILL.md` has front matter and a Markdown body:
 
 Exit 0: an answer; 1: stopped or failed (cut off, step limit, no answer); 2: the run never started (the model server
 is not reachable, a bad setting); 130: Ctrl-C. `--json` holds the answer, the events, the counts and the usage; it is
-written before the answer is printed.
+written before the answer is printed. Start-up warnings (untrusted workspace files, skills that cannot be read)
+go to standard error as `vigil: note: …`; standard output carries only the answer.
 
 ## For measurements
 

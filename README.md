@@ -126,7 +126,8 @@ Every command takes `--workspace DIR`, `--config FILE` and `--set key=value` (on
 `vigil run` exits 0 with an answer, 1 when stopped or failed, 2 when the run never started (server not reachable, a
 bad setting), 130 on Ctrl-C; it never offers `run_host`.
 
-In the terminal: Enter sends, Alt-Enter (or Ctrl-J) starts a new line, Esc or Ctrl-C stops what is running.
+In the terminal: Enter sends; Alt-Enter or Ctrl-J start a new line, and so does Shift+Enter where the terminal
+reports it (Alacritty, kitty, foot, WezTerm, Ghostty; see the guide for others). Esc or Ctrl-C stops what is running.
 At an approval question Esc, Ctrl-C or Ctrl-D stop the run and nothing that waited for approval runs.
 
 <details>
@@ -137,7 +138,7 @@ At an approval question Esc, Ctrl-C or Ctrl-D stop the run and nothing that wait
 | `/help` | the commands |
 | `/new`, `/resume [id]` | a new session; list or continue earlier sessions of this workspace |
 | `/retry` | ask the last request again; after a step limit or a stop it continues the run |
-| `/undo` | take back the last request and its answer |
+| `/undo`, `/undo chat` | take back the last request and its answer; files its file tools changed are put back after you say yes, and only while they are what the model left |
 | `/compact` | replace the older part of the conversation with a summary now |
 | `/context` | how full the model's context is |
 | `/effort off\|high\|xhigh`, `/thinking on\|off` | reasoning effort; show or hide the model's thinking |
