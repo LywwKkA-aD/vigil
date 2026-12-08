@@ -218,6 +218,8 @@ def _run(cfg: Config, args, stdin: str | None) -> int:
             print(answer, flush=True)
         except BrokenPipeError:                              # | head -1: the reader has what it wanted
             quiet_stdout()
+    for item in result.get("left") or []:                     # the answer may say "done": the reader is told what is not
+        print(f"vigil: note: {sanitize(item)}", file=sys.stderr)
     code = 0
     if result["error"]:
         error = sanitize(result["error"]) if _is_terminal(sys.stderr) else result["error"]

@@ -9,7 +9,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from tests.test_agent import call
 from vigil.agent import build_agent
 from vigil.config import Config
-from vigil.deliverables import broken, named
+from vigil.deliverables import broken, headed, named
 from vigil.events import stream_events
 from vigil.sandbox import sandbox_available
 
@@ -23,6 +23,8 @@ from vigil.sandbox import sandbox_available
     ("Generate a SARIF report in `results.sarif`.", ["results.sarif"]),
     ("Put the rules into a file named waf.rules", ["waf.rules"]),
     ("Write `a.json`. Then write the summary to b.md", ["a.json", "b.md"]),
+    ("1. **An audit**: every violation in what is deployed, written to `report.json` in the repository root.", ["report.json"]),
+    ("The findings are saved as findings.yaml and reviewed tomorrow.", ["findings.yaml"]),
 ])
 def test_files_the_request_asks_for_are_found(request_text, paths):
     assert named(request_text) == paths
@@ -44,6 +46,18 @@ def test_files_the_request_asks_for_are_found(request_text, paths):
 ])
 def test_inputs_conditions_negations_and_paths_outside_the_workspace_are_not_deliverables(request_text):
     assert named(request_text) == []
+
+
+@pytest.mark.parametrize("request_text, paths", [
+    ("## 1. `report.json` (workspace root)\n\nOne JSON object.", ["report.json"]),
+    ("Intro.\n\n## report.json\n\ntext\n\n### 2. `summary.csv` (в корне рабочей папки)\n", ["report.json", "summary.csv"]),
+    ("### 3) out/rules.yaml\n", ["out/rules.yaml"]),
+    ("## inventory.csv: the input\n## How to read `config.yaml`\n# Notes\n## `remediation/<host>/...`\n", []),
+    ("Text that mentions ## report.json in a line\n```\n## inside.json\n```\n", []),
+    ("## ../outside.json\n## /etc/passwd.txt\n", []),
+])
+def test_a_heading_that_is_only_a_file_name_names_a_file_the_request_describes(request_text, paths):
+    assert headed(request_text) == paths
 
 
 needs_sandbox = pytest.mark.skipif(not sandbox_available(), reason="bwrap is not installed")
@@ -167,3 +181,60 @@ async def test_a_requested_file_the_model_wrote_is_reported_once(mock_server, tm
     _, srv, _, _ = await run(mock_server, tmp_path, script, WRITE_REPORT)
     [note] = notes(srv)
     assert note.count("does not parse as JSON") == 1
+
+
+HEADED = ("Audit the fleet.\n\n## What to hand in\n\n### 1. `report.json` (workspace root)\n\n```json\n"
+          '{"audit_date": "2026-12-01", "hosts": [{"host": "srv-00", "compliant": false}]}\n```\n\nThanks!')
+
+
+@needs_sandbox
+async def test_a_file_named_only_by_a_heading_must_exist(mock_server, tmp_path):
+    script = [{"content": "Done."}, call("write_file", file_path="/report.json",
+                                         content='{"audit_date": "x", "hosts": []}'), {"content": "Written."}]
+    events, srv, _, _ = await run(mock_server, tmp_path, script, HEADED)
+    assert notes(srv) == ["Before this answer is accepted:\n"
+                          "- The request asks for `report.json`, which does not exist in the workspace.\n"
+                          "Fix this, then give the final answer again."]
+    assert [e["text"] for e in events if e["type"] == "answer"] == ["Written."]
+
+
+@needs_sandbox
+async def test_a_file_in_another_shape_than_the_example_of_the_request_goes_back_once(mock_server, tmp_path):
+    keyed = json.dumps({"audit_date": "x", "hosts": {"srv-01": {"compliant": True}}})
+    listed = json.dumps({"audit_date": "x", "hosts": [{"host": "srv-01", "compliant": True}]})
+    script = [call("run", command=f"echo '{keyed}' > report.json"), {"content": "Done."},
+              call("write_file", file_path="/report.json", content=listed), {"content": "Fixed."}]
+    events, srv, _, _ = await run(mock_server, tmp_path, script, HEADED)
+    assert notes(srv) == ["Before this answer is accepted:\n"
+                          "- `report.json`: `hosts` is an object; the request's example shows a list there.\n"
+                          "Fix this, then give the final answer again."]
+    assert len(srv.requests) == 4 and [e["text"] for e in events if e["type"] == "answer"] == ["Fixed."]
+    assert not any(e.get("left") for e in events if e["type"] == "check")
+
+
+@needs_sandbox
+async def test_a_missing_key_of_the_example_is_named_with_a_word_on_sample_keys(mock_server, tmp_path):
+    script = [call("write_file", file_path="/report.json", content='{"hosts": [{"name": "a", "compliant": true}]}'),
+              {"content": "Done."}, {"content": "Done."}]
+    _, srv, _, _ = await run(mock_server, tmp_path, script, HEADED)
+    [note] = notes(srv)
+    assert "- `report.json`: there is no `audit_date`, which the request's example has." in note
+    assert "- `report.json`: `hosts[0]` has no `host`, which the entries of the request's example have." in note
+    assert "A key of the example that is only sample data need not be in the file." in note
+
+
+@needs_sandbox
+async def test_a_file_under_a_heading_that_was_there_before_the_request_is_an_input_and_is_left_alone(mock_server, tmp_path):
+    (tmp_path / "report.json").write_text('{"hosts": {"not": "the shape"}, "broken": ')
+    _, srv, _, _ = await run(mock_server, tmp_path, [{"content": "It describes last week's audit."}], HEADED)
+    assert len(srv.requests) == 1 and not notes(srv)
+
+
+@needs_sandbox
+@pytest.mark.parametrize("settings, requests", [({}, 2), ({"run_limit": 2}, 1)])
+async def test_what_can_no_longer_be_sent_back_is_told_to_the_engineer(mock_server, tmp_path, settings, requests):
+    events, srv, _, _ = await run(mock_server, tmp_path, [{"content": "Done."}, {"content": "All files are written."}],
+                                  WRITE_REPORT, **settings)
+    assert len(srv.requests) == requests
+    assert [e for e in events if e["type"] == "check" and e.get("left")] == [
+        {"type": "check", "kind": "deliverables", "unmet": ["`report.json` does not exist in the workspace"], "left": True}]

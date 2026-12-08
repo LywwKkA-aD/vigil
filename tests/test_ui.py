@@ -264,3 +264,10 @@ def test_pinned_and_hinted_skills_are_one_line_each():
 @pytest.mark.parametrize("line, expected", [("/skill verify-code", ("skill", "verify-code")), ("/skills", ("skills", ""))])
 def test_the_skill_commands_parse(line, expected):
     assert parse(line) == expected
+
+
+def test_problems_that_could_not_be_sent_back_are_shown_as_left():
+    out, _ = render([{"type": "check", "kind": "deliverables", "left": True,
+                      "unmet": ["`report.json` does not exist in the workspace"]}])
+    assert "check: 1 problem with the requested or written files is left — the answer stands" in out
+    assert "· `report.json` does not exist in the workspace" in out and "sent back" not in out

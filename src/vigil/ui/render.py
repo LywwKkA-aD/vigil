@@ -561,8 +561,10 @@ class Renderer:
                     self._print(Text("  · …", style=self.look.dim))
         elif event.get("kind") == "deliverables":
             count = len(unmet or [])
-            self._print(Text(f"◇ check: {count} problem{'' if count == 1 else 's'} with the requested or written files — "
-                             "sent back to the model", style=self.look.dim))
+            what = (f"{'is' if count == 1 else 'are'} left — the answer stands" if event.get("left")
+                    else "— sent back to the model")
+            self._print(Text(f"◇ check: {count} problem{'' if count == 1 else 's'} with the requested or written files "
+                             + what, style=self.look.dim))
             for item in unmet or []:
                 self._print(Text("  · " + sanitize(str(item)), style=self.look.dim))
         elif event.get("failed"):

@@ -19,7 +19,7 @@ from vigil.budget import StepBudget
 from vigil.checks import RanCodeCheck, RequirementCheck
 from vigil.compact import Compaction, ThinkingSent
 from vigil.config import Config
-from vigil.deliverables import DeliverableCheck
+from vigil.deliverables import DeliverableCheck, still_missing
 from vigil.envsheet import HEADING as ENVIRONMENT
 from vigil.files import WorkspaceFiles
 from vigil.formatguard import FormatGuard
@@ -149,7 +149,9 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
     environment = any(section.startswith(ENVIRONMENT) for section in frame.sections)
     middleware = [
         PatchToolCallsMiddleware(),      # a call left without a result (cancel, unanswered approval) gets one
-        StepBudget(cfg.run_limit),       # outside the repair, so that it sees the reply after the repair
+        # outside the repair, so that it sees the reply after the repair; its late notes name the requested files
+        # that do not exist yet
+        StepBudget(cfg.run_limit, missing=(lambda state: still_missing(cfg, state)) if cfg.answer_checks else None),
         ToolCallRepair(),
         FilesystemMiddleware(
             backend=files, tools=FILE_TOOLS, custom_tool_descriptions={"grep": GREP_DESCRIPTION},
