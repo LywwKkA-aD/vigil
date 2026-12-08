@@ -11,6 +11,7 @@ import re
 import secrets
 import sqlite3
 import time
+import uuid
 from contextlib import asynccontextmanager
 from dataclasses import fields
 from pathlib import Path
@@ -35,6 +36,7 @@ from vigil.skillhints import hint_note, hints
 from vigil.skilltool import PINNED, PINS, loaded, pin_note
 from vigil.model import make_model
 from vigil.remote import RemoteError, Tunnel
+from vigil.undo import Journal, Step
 
 KEEP_CHECKPOINTS = 10
 UNFINISHED = ("Tool call {name} with id {id} did not complete - no result was recorded. "      # as the framework says it
@@ -107,7 +109,11 @@ class Session:
         self.frame = frame or make_frame(cfg)             # fixed for the life of the session
         self.instructions = Found()                       # the instruction files read at the start (in self.frame)
         self.skills = skillset.Found()                    # the skills found at the start (their catalogue is in self.frame)
-        self.agent = build_agent(cfg, saver, model=model, session_allow=self.allow, frame=self.frame, session_id=session_id)
+        # what each file was before a request changed it (for /undo): beside the session's other state, outside the
+        # folder the model reads as /.vigil/
+        self.journal = Journal(Path(cfg.state_dir) / "undo" / (re.sub(r"[^A-Za-z0-9_-]", "_", session_id) or "_"), cfg.workspace)
+        self.agent = build_agent(cfg, saver, model=model, session_allow=self.allow, frame=self.frame, session_id=session_id,
+                                 journal=self.journal)
         self._config = {"configurable": {"thread_id": session_id}, "recursion_limit": cfg.run_limit * 12 + 50}
         self._task: asyncio.Task | None = None
         self._buffer: tuple[str, list[str]] | None = None  # consecutive deltas, written to the log as one record
@@ -218,7 +224,7 @@ class Session:
         current = {f.name: getattr(self.cfg, f.name) for f in fields(Config)}
         self.cfg = Config.load(None, **{**current, **changes})
         self.agent = build_agent(self.cfg, self._saver, model=self._model, session_allow=self.allow, frame=self.frame,
-                                 session_id=self.id)
+                                 session_id=self.id, journal=self.journal)
         self._config = {"configurable": {"thread_id": self.id}, "recursion_limit": self.cfg.run_limit * 12 + 50}
         self._write({"type": "settings", **changes})
 
@@ -316,13 +322,15 @@ class Session:
         known = {f.name for f in self.frame.skills}
         return [n for n in names if n not in known]
 
-    async def send(self, text: str, skills=()) -> AsyncIterator[dict]:
-        """`skills`: names of catalogue skills the engineer pinned to this request; their bodies follow it as a note."""
+    async def send(self, text: str, skills=(), *, _replaces: str | None = None) -> AsyncIterator[dict]:
+        """`skills`: names of catalogue skills the engineer pinned to this request; their bodies follow it as a note.
+        `_replaces`: the id of the request this one asks again (/retry), whose file record it takes over."""
         pinned = list(dict.fromkeys(n.strip().lower() for n in skills))
         unknown = self.unknown_skills(pinned)
         if unknown:
             raise ValueError(f"no skill named {', '.join(unknown)} in this session")
-        messages: list = [HumanMessage(text)]
+        request = HumanMessage(text, id=str(uuid.uuid4()))      # the id names the request's file record for /undo
+        messages: list = [request]
         await self._settle()
         history = await self.messages() if pinned or self.cfg.skill_hints == "on" else []
         if pinned:
@@ -333,6 +341,7 @@ class Session:
         if hinted:
             messages.append(hint_note(hinted))
         self._write({"type": "user", "text": text})
+        self.journal.begin(request.id, replaces=_replaces)
         if pinned or hinted:
             event = {"type": "skills", "pinned": pinned, "hinted": hinted}
             self._record(event)
@@ -407,7 +416,7 @@ class Session:
                                       "does not have (/skills lists its skills); type the request again")
             else:
                 await self._remove(messages, start)
-                stream = self.send(text, skills=pinned)
+                stream = self.send(text, skills=pinned, _replaces=messages[start].id)
         async for event in stream:
             yield event
 
@@ -450,17 +459,46 @@ class Session:
         self._write(info)
         return info
 
-    async def undo(self) -> bool:
-        """Remove the last request and everything after it from the conversation. Files are not restored. False:
-        there is no request, or a compaction replaced it, and the summary must stay (it holds the earlier work too)."""
+    async def _undoable(self) -> tuple[list, int] | None:
+        """The conversation and where its last request starts; None when there is no request, or a compaction
+        replaced it and the summary must stay (it holds the earlier work too)."""
         messages = await self.messages()
         found = _last_request(messages)
-        if found is None or found[2]:
+        return None if found is None or found[2] else (messages, found[0])
+
+    async def undo_plan(self) -> list[Step] | None:
+        """What an undo could do with the files the last request's file tools changed (maybe nothing: an empty
+        list). None: there is nothing to undo."""
+        found = await self._undoable()
+        return None if found is None else self.journal.plan(found[0][found[1]].id or "")
+
+    async def undo(self) -> bool:
+        """Remove the last request and everything after it from the conversation; files stay as they are. False:
+        there is nothing to undo."""
+        found = await self._undoable()
+        if found is None:
             return False
-        await self._remove(messages, found[0])
+        messages, start = found
+        self.journal.close(messages[start].id or "")
+        await self._remove(messages, start)
         return True
 
-    async def _remove(self, messages: list, start: int) -> None:
+    async def undo_files(self) -> list[Step] | None:
+        """Like undo(), and first put back the files the request's file tools changed, each one only while it is
+        exactly what the model left. What was done with each file; None: there is nothing to undo."""
+        from vigil.files import detached
+        found = await self._undoable()
+        if found is None:
+            return None
+        messages, start = found
+        steps = await detached(self.journal.apply, messages[start].id or "")
+        await self._remove(messages, start, files={
+            "restored": [s.path for s in steps if s.action == "restore"],
+            "deleted": [s.path for s in steps if s.action == "delete"],
+            "left": [s.path for s in steps if s.action == "skip"]})
+        return steps
+
+    async def _remove(self, messages: list, start: int, files: dict | None = None) -> None:
         if start < len(messages):
             await self.agent.aupdate_state(self._config, {"messages": [RemoveMessage(id=m.id) for m in messages[start:]]})
-            self._write({"type": "undo", "removed": len(messages) - start})
+            self._write({"type": "undo", "removed": len(messages) - start, **({"files": files} if files is not None else {})})

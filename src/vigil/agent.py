@@ -99,10 +99,11 @@ class RealPaths(AgentMiddleware):
 
 def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
                 session_allow: set[tuple[str, str]] | None = None, extra_middleware: tuple = (),
-                frame: Frame | None = None, session_id: str | None = None):
+                frame: Frame | None = None, session_id: str | None = None, journal=None):
     """`session_allow` holds (command, workspace) pairs the user allowed for this session; it is read at call time.
     `frame`: what a session fixed at its start (tools, prompt sections); a session passes the same one every time.
-    `session_id` names the folder of set-aside files; without it the agent gets a new folder of its own."""
+    `session_id` names the folder of set-aside files; without it the agent gets a new folder of its own.
+    `journal` (vigil.undo.Journal): told about every write of the file tools in the workspace, for /undo."""
     workspace = Path(cfg.workspace)
     frame = frame or make_frame(cfg)
     model = model or make_model(cfg)
@@ -127,7 +128,7 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
     # folder under the state directory and shown to the model as /.vigil/..., so nothing appears in the user's project.
     session_id = session_id or "agent-" + secrets.token_hex(4)
     artifacts = session_dir(cfg, session_id)
-    files = CompositeBackend(default=WorkspaceFiles(workspace),
+    files = CompositeBackend(default=WorkspaceFiles(workspace, journal=journal),
                              routes={"/.vigil/": WorkspaceFiles(artifacts),
                                      # the same directory that sandboxed commands see as /tmp
                                      "/tmp/": WorkspaceFiles(scratch(cfg))},

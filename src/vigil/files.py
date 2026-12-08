@@ -134,8 +134,17 @@ _KINDS = {"image": "an image", "audio": "audio", "video": "a video", ".pdf": "a 
 class WorkspaceFiles(FilesystemBackend):
     """A FilesystemBackend in virtual mode (paths are relative to `root_dir`)."""
 
-    def __init__(self, root_dir) -> None:
+    def __init__(self, root_dir, journal=None) -> None:
+        """`journal` (vigil.undo.Journal): told before and after every write, so that /undo can put files back."""
         super().__init__(root_dir=root_dir, virtual_mode=True)
+        self._journal = journal
+
+    def _note(self, when: str, target) -> None:
+        if self._journal is not None:
+            try:
+                getattr(self._journal, when)(target)
+            except Exception:  # noqa: BLE001 - keeping a copy for /undo must never cost the write itself
+                pass
 
     def read(self, file_path: str, offset: int = 0, limit: int = 2000) -> ReadResult:
         kind = _get_backend_read_file_type(file_path)
@@ -195,12 +204,19 @@ class WorkspaceFiles(FilesystemBackend):
         if mode is not None and not stat.S_ISREG(mode) and not stat.S_ISLNK(mode):
             return WriteResult(error=f"Error writing file '{file_path}': it is not a regular file (a named pipe, socket, "
                                      "device or directory); nothing was written")
-        if mode is None or stat.S_ISLNK(mode):
-            return super().write(file_path, content)          # a new file; a link is refused there in its own words
+        if stat.S_ISLNK(mode or 0):
+            return super().write(file_path, content)          # a link is refused there in its own words
+        self._note("before", target)
+        if mode is None:
+            result = super().write(file_path, content)        # a new file
+            if not result.error:
+                self._note("after", target)
+            return result
         try:
             _replace(target, content.encode("utf-8"))
         except (OSError, UnicodeEncodeError) as problem:
             return WriteResult(error=f"Error writing file '{file_path}': {problem}")
+        self._note("after", target)
         return WriteResult(path=file_path)
 
     def edit(self, file_path: str, old_string: str, new_string: str, replace_all: bool = False) -> EditResult:
@@ -233,7 +249,9 @@ class WorkspaceFiles(FilesystemBackend):
             changed, occurrences = result
             if os.path.islink(target):                    # replaced since it was read: not followed
                 return EditResult(error=f"Error editing file '{file_path}': it is a link")
+            self._note("before", target)
             _replace(target, changed.encode("utf-8", "surrogateescape"))
+            self._note("after", target)
             return EditResult(path=file_path, occurrences=int(occurrences))
         except (OSError, UnicodeError) as problem:
             return EditResult(error=f"Error editing file '{file_path}': {problem}")

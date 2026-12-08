@@ -167,3 +167,99 @@ def test_a_restore_that_fails_is_reported_and_the_other_files_are_still_restored
     assert steps["a.txt"].action == "restore" and (ws / "a.txt").read_bytes() == b"a0\n"
     assert steps["sub/b.txt"].action == "skip" and "could not be put back" in steps["sub/b.txt"].reason
     assert (ws / "sub" / "b.txt").read_bytes() == b"b1\n"
+
+
+# ---- the file tools and the session
+
+import json                                                    # noqa: E402
+
+from tests.test_session import collect, config                 # noqa: E402
+from vigil.files import WorkspaceFiles                         # noqa: E402
+from vigil.session import Session                              # noqa: E402
+
+
+def tool(name, n=0, **args):
+    return {"tool_calls": [{"id": f"id-{name}-{n}", "name": name, "arguments": json.dumps(args)}]}
+
+
+def test_the_file_tools_record_what_they_change_and_nothing_else(tmp_path, ws):
+    (ws / "app.conf").write_bytes(b"port = 22\r\nroot = yes\r\n")
+    j = journal(tmp_path, ws)
+    files = WorkspaceFiles(ws, journal=j)
+    j.begin("r1")
+    assert files.write("/new.txt", "made\n").error is None
+    assert files.edit("/app.conf", "root = yes", "root = no").error is None
+    assert files.edit("/app.conf", "no such text", "x").error                      # failed: the file is as it was
+    assert files.write("/app.conf", "written over\n").error is None
+    files.read("/app.conf")
+    assert actions(j.apply("r1")) == {"new.txt": "delete", "app.conf": "restore"}
+    assert (ws / "app.conf").read_bytes() == b"port = 22\r\nroot = yes\r\n" and not (ws / "new.txt").exists()
+    assert WorkspaceFiles(ws).write("/plain.txt", "no journal\n").error is None     # the tools work without one
+
+
+async def test_undo_with_files_puts_back_what_the_request_changed(mock_server, tmp_path):
+    srv = await mock_server([tool("write_file", file_path="/new.txt", content="made\n"),
+                             tool("edit_file", 1, file_path="/a.txt", old_string="v0", new_string="v1"),
+                             {"content": "done"}])
+    cfg = config(tmp_path, srv.url)
+    (cfg.workspace / "a.txt").write_text("v0\n")
+    async with Session.open(cfg) as s:
+        await collect(s.send("change things"))
+        assert (cfg.workspace / "a.txt").read_text() == "v1\n" and (cfg.workspace / "new.txt").exists()
+        assert actions(await s.undo_plan()) == {"new.txt": "delete", "a.txt": "restore"}
+        assert actions(await s.undo_files()) == {"new.txt": "delete", "a.txt": "restore"}
+        assert (cfg.workspace / "a.txt").read_text() == "v0\n" and not (cfg.workspace / "new.txt").exists()
+        assert await s.messages() == [] and await s.undo_plan() is None and await s.undo_files() is None
+        log = [json.loads(line) for line in s._log_path.read_text().splitlines()]
+        assert [r["files"] for r in log if r["type"] == "undo"] == [{"restored": ["a.txt"], "deleted": ["new.txt"], "left": []}]
+    assert not list((tmp_path / "state" / "artifacts").rglob("manifest.json"))      # not where the model reads
+
+
+async def test_undo_of_the_conversation_alone_leaves_the_files_and_offers_them_no_more(mock_server, tmp_path):
+    srv = await mock_server([tool("write_file", file_path="/one.txt", content="1\n"), {"content": "first"},
+                             tool("write_file", file_path="/two.txt", content="2\n"), {"content": "second"}])
+    cfg = config(tmp_path, srv.url)
+    async with Session.open(cfg) as s:
+        await collect(s.send("one"))
+        await collect(s.send("two"))
+        assert await s.undo() is True                                               # as before: the conversation only
+        assert (cfg.workspace / "two.txt").exists()
+        assert actions(await s.undo_plan()) == {"one.txt": "delete"}                # the request before it, not "two"
+        await s.undo_files()
+        assert not (cfg.workspace / "one.txt").exists() and (cfg.workspace / "two.txt").exists()
+
+
+async def test_a_file_changed_since_is_left_and_the_conversation_is_still_undone(mock_server, tmp_path):
+    srv = await mock_server([tool("edit_file", file_path="/a.txt", old_string="v0", new_string="v1"), {"content": "done"}])
+    cfg = config(tmp_path, srv.url)
+    (cfg.workspace / "a.txt").write_text("v0\n")
+    async with Session.open(cfg) as s:
+        await collect(s.send("edit"))
+        (cfg.workspace / "a.txt").write_text("v1\nand my own line\n")
+        [step] = await s.undo_files()
+        assert step.action == "skip" and step.copy.read_text() == "v0\n"
+        assert (cfg.workspace / "a.txt").read_text() == "v1\nand my own line\n" and await s.messages() == []
+
+
+async def test_a_request_asked_again_is_undone_back_to_before_its_first_attempt(mock_server, tmp_path):
+    srv = await mock_server([tool("edit_file", file_path="/a.txt", old_string="v0", new_string="first"), {"content": "one"},
+                             tool("edit_file", file_path="/a.txt", old_string="first", new_string="second"), {"content": "two"}])
+    cfg = config(tmp_path, srv.url)
+    (cfg.workspace / "a.txt").write_text("v0\n")
+    async with Session.open(cfg) as s:
+        await collect(s.send("edit"))
+        await collect(s.retry())
+        assert (cfg.workspace / "a.txt").read_text() == "second\n"
+        assert actions(await s.undo_files()) == {"a.txt": "restore"}
+        assert (cfg.workspace / "a.txt").read_text() == "v0\n" and await s.messages() == []
+
+
+async def test_a_session_continued_later_can_still_undo_its_last_request_with_files(mock_server, tmp_path):
+    srv = await mock_server([tool("write_file", file_path="/new.txt", content="made\n"), {"content": "done"}])
+    cfg = config(tmp_path, srv.url)
+    async with Session.open(cfg) as s:
+        await collect(s.send("make it"))
+        sid = s.id
+    async with Session.open(cfg, sid) as later:
+        assert actions(await later.undo_files()) == {"new.txt": "delete"}
+        assert not (cfg.workspace / "new.txt").exists()
