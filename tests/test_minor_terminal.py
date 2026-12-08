@@ -17,7 +17,8 @@ from prompt_toolkit.keys import Keys
 from tests.conftest import DOWN
 from tests.ptyterm import PtyTerminal
 from tests.test_hunt2_terminal import JOB, in_a_shell
-from tests.test_stability_ui_input import ControllingTerminal, call, environment, input_line, launch  # noqa: F401
+from tests.test_stability_ui_input import (ControllingTerminal, _input_line_shown, call, environment, input_line,  # noqa: F401
+                                           launch)
 from vigil.ui.keys import ASK, KITTY_OFF, KITTY_ON, XTERM_OFF, XTERM_ON, Keyboard, KeyParser
 
 
@@ -366,6 +367,13 @@ async def test_with_shift_enter_off_the_terminal_is_not_even_asked(mock_server, 
         term.close()
 
 
+class TmuxWindow(PtyTerminal):
+    """The terminal window tmux runs in; the screen model does not know tmux's own status questions (CSI ? n)."""
+
+    def _understood(self, text):
+        return re.sub(r"\x1b\[\?[\d;]*n", "", text)
+
+
 @pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
 async def test_inside_tmux_shift_enter_makes_a_new_line_and_tmux_is_put_back(mock_server, tmp_path):
     """tmux (extended-keys on) between the terminal window and vigil: the window reports Shift+Enter (here as CSI u),
@@ -378,19 +386,21 @@ async def test_inside_tmux_shift_enter_makes_a_new_line_and_tmux_is_put_back(moc
     (tmp_path / "ws").mkdir(exist_ok=True)
     env = environment(tmp_path)
     env.pop("TMUX", None)
-    term = PtyTerminal([*tmux, "new-session", sys.executable, "-m", "vigil", "--workspace", str(tmp_path / "ws"),
+    term = TmuxWindow([*tmux, "new-session", sys.executable, "-m", "vigil", "--workspace", str(tmp_path / "ws"),
                         "--set", f"base_url={srv.url}", "--set", f"embed_url={DOWN}"], env, str(tmp_path))
 
     def mode() -> str:
         return subprocess.run([*tmux, "display", "-p", "#{pane_key_mode}"], capture_output=True, text=True,
                               timeout=10).stdout.strip()
+    async def shown():                              # tmux answers vigil's cursor questions itself: the screen tells
+        await until(lambda: _input_line_shown(term.text()), "the input line is shown", timeout=40)
     try:
-        await input_line(term)
+        await shown()
         assert mode() == "Ext 1"
         term.send("a\x1b[13;2ub\r")
         await term.wait_for("answered", timeout=30)
         assert srv.requests[0]["messages"][-1]["content"] == "a\nb"
-        await input_line(term)
+        await shown()                               # the input line that took the request was gone with the answer
         term.send("/quit\r")
         await until(lambda: "Pane is dead" in term.text(), "vigil ended in its pane")
         assert mode() == "VT10x"
@@ -617,3 +627,19 @@ def test_a_grader_reply_that_cannot_be_read_still_says_so():
     console = Console(record=True, width=120, file=io.StringIO())
     Renderer(console).feed({"type": "check", "kind": "requirements", "total": 2, "unmet": None})
     assert "no readable verdict" in console.export_text()
+
+
+# ---- the tests' own wait for the input line
+
+@pytest.mark.parametrize("helper", ["test_app", "test_stability_ui_input"])
+async def test_the_wait_for_the_input_line_does_not_take_the_one_that_is_still_on_the_screen(mock_server, launch, helper):
+    """Right after a line was typed, the input line that takes it can still be on the screen. A helper that returned
+    then let the test type while the program was not reading yet, and the program drops such keys by design."""
+    import importlib
+    wait = importlib.import_module(f"tests.{helper}").input_line
+    srv = await mock_server([])
+    term = launch(srv.url)
+    await wait(term)
+    term.send("/help\r")
+    await wait(term)
+    assert "/effort off|high|xhigh" in term.text(), term.text()       # the program took the line before it came back

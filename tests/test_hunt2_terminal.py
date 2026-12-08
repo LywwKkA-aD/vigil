@@ -24,6 +24,15 @@ from vigil.ui.render import Renderer
 pytestmark = pytest.mark.skipif(not sandbox_available(), reason="bwrap is not installed")
 
 
+async def reached(condition, what, timeout=20.0):
+    """Wait for a condition; fail when it did not come, so a test cannot pass without its case."""
+    for _ in range(int(timeout / 0.05)):
+        if condition():
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"not reached: {what}")
+
+
 # ---- Ctrl-Z: raw mode makes it a key; it must still stop vigil as a job of the shell, and fg must bring it back
 
 JOB = 'set -m; "$@"; echo "STOPPED-$?"; stty -a | grep -o -- " -\\?icanon" | sed "s/^/MODE/"; fg; echo "ENDED-$?"'
@@ -122,15 +131,9 @@ async def test_ctrl_z_at_an_approval_question_and_fg_asks_it_once_more(mock_serv
         await term.wait_for("y = yes")
         term.send("\x1a")
         await term.wait_for("STOPPED-148")
-        for _ in range(400):                            # fg: the question is drawn again
-            if "y = yes" in term.text().split("STOPPED-148")[-1]:
-                break
-            await asyncio.sleep(0.05)
+        await reached(lambda: "y = yes" in term.text().split("STOPPED-148")[-1], "fg: the question is drawn again")
         term.send("y")                                  # typed after fg: the question takes it, and was drawn once
-        for _ in range(400):
-            if "model: y" in term.text().split("STOPPED-148")[-1]:
-                break
-            await asyncio.sleep(0.05)
+        await reached(lambda: "model: y" in term.text().split("STOPPED-148")[-1], "the question took the y")
         after_fg = term.text().split("STOPPED-148")[-1]
         assert after_fg.count("y = yes") == 1, term.text()
         term.send("\r")
@@ -258,10 +261,7 @@ async def test_a_signal_while_vigil_ends_shows_no_traceback(launch, tmp_path):
     try:
         await input_line(term, timeout=40)
         term.send("/quit\r")
-        for _ in range(400):
-            if (fake / "told").exists():
-                break
-            await asyncio.sleep(0.05)
+        await reached(lambda: (fake / "told").exists(), "vigil was ending: its tunnel was told to stop")
         os.kill(term.process.pid, signal.SIGTERM)
         await term.wait_exit(30)
         assert "Traceback" not in term.raw, term.text()

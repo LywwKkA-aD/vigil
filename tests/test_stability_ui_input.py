@@ -84,9 +84,10 @@ def _input_line_shown(text: str) -> bool:
 
 
 async def input_line(term, timeout=20.0):
-    """Wait until the input line is back (drawn whole, with its status bar) and reads keys."""
+    """Wait until the input line is back (drawn whole, with its status bar, by a prompt started after the test last
+    typed) and reads keys."""
     deadline = asyncio.get_running_loop().time() + timeout
-    while not _input_line_shown(term.text()):
+    while not (term.prompt_since_sent() and _input_line_shown(term.text())):
         if asyncio.get_running_loop().time() > deadline:
             raise AssertionError(f"the input line did not come back:\n{term.text()}")
         await asyncio.sleep(0.05)
