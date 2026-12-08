@@ -6,6 +6,9 @@ with several deliverables the model twice investigated for 145 calls and had not
 asked at two thirds it had 25 calls left for three deliverables. 5 calls before the
 end the model is told to settle on a tested version, and the last step is spent on the answer: the model is asked to
 answer from what it has, and if it still asks for a tool, it is asked once more without tools.
+From half of the budget on, every call that has no other note names the requested files that are not in the workspace
+yet: a note is seen for one call only, and on a fleet audit the model read the checkpoints at calls 75 and 100,
+answered "none exist yet", went on investigating until call 125 and ran out of calls with one deliverable unwritten.
 The notes go into the request only, not into the stored conversation.
 The calls are counted in the stored state (STEPS), from the engineer's request on: an approval or a /retry that
 continues the run goes on with the same budget. The framework's own count starts again at every resume."""
@@ -33,6 +36,8 @@ LAST = ("[Step budget] This is the last step of this run: you cannot use tools a
         "on what you could not verify.")
 
 MISSING = "Not in the workspace yet: {files}."
+REMIND = ("[Step budget] {left} model calls are left, and {files} {are} not in the workspace yet. Write a first version now, "
+          "from what you have established, and correct it as you check further.")
 MISSING_LAST = ("{files} {does} not exist in the workspace and can no longer be written: say so in the answer, and give "
                 "there what the file was to hold if you have it.")
 
@@ -74,6 +79,10 @@ class StepBudget(AgentMiddleware):
         self.limit = limit
         self.missing = missing             # state -> the requested files that do not exist right now (or None: not told)
 
+    @staticmethod
+    def _listed(absent: list[str]) -> str:
+        return absent[0] if len(absent) == 1 else ", ".join(absent[:-1]) + " and " + absent[-1]
+
     def _absent(self, request) -> list[str]:
         try:
             return [f"`{path}`" for path in (self.missing(request.state) if self.missing else [])]
@@ -91,8 +100,7 @@ class StepBudget(AgentMiddleware):
         if used >= self.limit - 1:
             absent, last = self._absent(request), LAST
             if absent:
-                files = absent[0] if len(absent) == 1 else ", ".join(absent[:-1]) + " and " + absent[-1]
-                last += "\n" + MISSING_LAST.format(files=files, does="does" if len(absent) == 1 else "do")
+                last += "\n" + MISSING_LAST.format(files=self._listed(absent), does="does" if len(absent) == 1 else "do")
             final = request.override(messages=[*request.messages, HumanMessage(last)])
             response = await handler(final)
             if not _wants_tools(response):
@@ -106,6 +114,8 @@ class StepBudget(AgentMiddleware):
             note = (LATE if late else CHECKPOINT).format(used=used, limit=self.limit, left=self.limit - used)
         if note and (note is NEAR or late) and (absent := self._absent(request)):
             note += "\n" + MISSING.format(files=", ".join(absent))
+        elif not note and used >= self.limit * LATE_FROM and (absent := self._absent(request)):
+            note = REMIND.format(left=self.limit - used, files=self._listed(absent), are="is" if len(absent) == 1 else "are")
         if note:
             request = request.override(messages=[*request.messages, HumanMessage(note)])
         return await handler(request)

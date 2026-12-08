@@ -10,7 +10,8 @@ engineer beside the answer. Nothing is re-run and nothing else is judged.
 Finding requested files is conservative on purpose: a false find costs a model call, a missed one costs nothing.
 A file named only by a heading counts when the heading is one of a numbered list or stands under a section that says
 what to hand in, and when the file was not there when the request came: a heading may also describe an input or a
-pasted file."""
+pasted file. A heading may name a directory the same way ("### 3. `remediation/<host>/...`"): it is asked for until
+it holds something."""
 import json
 import re
 import shlex
@@ -44,6 +45,10 @@ _POLITE = re.compile(r"\s*(?:please\s+)?(?:can|could|would|will)\s+you\b", re.I)
 _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n")
 # "### 1. `report.json` (workspace root)": a heading that is a file name, a number before it, a remark in brackets after it
 _HEADING = re.compile(rf"^(#{{1,6}})[ \t]+(\d+[.)][ \t]+)?{_PATH}[ \t]*(?:\([^()\n]*\))?[ \t]*$", re.M)
+# "### 3. `remediation/<host>/...` — the corrected files": a heading that is a directory, in backticks; what follows the
+# directory inside them is a placeholder, not a name. Named with its closing slash: "remediation/".
+_DIR_HEADING = re.compile(r"^(#{1,6})[ \t]+(\d+[.)][ \t]+)?`((?:\w[\w.-]*/)+)(?:[<{*\[$.…][^`\n]*)?`"
+                          r"(?:[ \t]*\([^()\n]*\)|[ \t]*[—–:-][ \t]+\S[^\n]*)?[ \t]*$", re.M)
 _ANY_HEADING = re.compile(r"^(#{1,6})[ \t]+(.*)$", re.M)
 # a section that lists what is to be handed in; a heading with a file name elsewhere may show a pasted or an input file
 _HAND_IN = re.compile(r"deliver|hand[ -]?in|\boutputs?\b|\bresults?\b|\bproduce|\bsubmit|what (?:to|you|we|i) (?:need|must|should|want)"
@@ -118,7 +123,8 @@ def named(request: str) -> list[str]:
 
 
 def headed(request: str) -> list[str]:
-    """Relative paths that a heading of the request consists of, in order, each once. Code blocks are not read."""
+    """Relative paths that a heading of the request consists of, in order, each once; a directory ends with a slash.
+    Code blocks are not read."""
     end = max((m.end() for m in fenced(request, _FENCED)), default=0)      # see shape.fenced: no quadratic time
     found: dict[str, None] = {}
     text = _FENCED.sub("", request[:end]) + request[end:]
@@ -127,7 +133,7 @@ def headed(request: str) -> list[str]:
         level = len(m.group(1))
         while above and above[-1][0] >= level:
             above.pop()
-        named_file = _HEADING.match(text, m.start(), m.end())
+        named_file = _HEADING.match(text, m.start(), m.end()) or _DIR_HEADING.match(text, m.start(), m.end())
         # one of a numbered list of things to hand in, or right under a section that says so: "## app.py" above a
         # pasted file in a question is not a request to write app.py
         if (named_file and ".." not in named_file.group(3).split("/")
@@ -137,7 +143,8 @@ def headed(request: str) -> list[str]:
     if not found:
         return []
     # "## access.log" and then "the log is in logs/access.log": the heading describes a file that lives elsewhere
-    elsewhere = re.compile(r"(?<![\w~./-])((?:[\w~.-]*/)+)(" + "|".join(map(re.escape, found)) + r")(?![\w/-])")
+    names = [name + ("" if name.endswith("/") else r"(?![\w/-])") for name in map(re.escape, found)]
+    elsewhere = re.compile(r"(?<![\w~./-])((?:[\w~.-]*/)+)(" + "|".join(names) + ")")
     for m in elsewhere.finditer(request):
         if m.group(1) not in ("./", "/"):
             found.pop(m.group(2), None)
@@ -159,6 +166,22 @@ def _real(workspace: Path, path: str) -> Path | None:
         return None
     real = (workspace / path.lstrip("/")).resolve()
     return real if real.is_relative_to(workspace) else None
+
+
+def _lacking(workspace: Path, path: str) -> bool:
+    """Whether a requested path is not there: a file that does not exist, a directory ("x/") that does not exist or
+    holds nothing. A path outside the workspace, or one that cannot be looked at, is not said to be lacking."""
+    real = _real(workspace, path)
+    try:
+        if real is None:
+            return False
+        return not real.is_dir() or not any(real.iterdir()) if path.endswith("/") else not real.exists()
+    except OSError:
+        return False
+
+
+def _gone(path: str) -> str:
+    return "does not exist in the workspace" + (" or is empty" if path.endswith("/") else "")
 
 
 def _clean(text: str) -> str:
@@ -212,8 +235,8 @@ class DeliverableState(AgentState):
 
 
 def _requested(run: list, state) -> list[str]:
-    """What the request asks for: the files its sentences name, and the files its headings name that were not there
-    when it came."""
+    """What the request asks for: the files its sentences name, and the files and directories its headings name that
+    were not there when it came."""
     return list(dict.fromkeys([*named(_request(run)), *(state.get(ABSENT) or [])]))
 
 
@@ -224,10 +247,7 @@ def still_missing(cfg: Config, state) -> list[str]:
     if not run or not isinstance(run[0], HumanMessage) or _rejected(run):
         return []
     workspace = Path(cfg.workspace).resolve()
-    try:
-        return [p for p in _requested(run, state) if (real := _real(workspace, p)) is not None and not real.exists()][:MOST_NAMED]
-    except OSError:
-        return []
+    return [p for p in _requested(run, state) if _lacking(workspace, p)][:MOST_NAMED]
 
 
 class DeliverableCheck(AgentMiddleware):
@@ -241,12 +261,7 @@ class DeliverableCheck(AgentMiddleware):
         """A new request: which of the files its headings name are not there yet (a resume does not pass here)."""
         run = _run_messages(state.get("messages") or [])
         workspace = Path(self.cfg.workspace).resolve()
-        try:
-            absent = [p for p in (headed(_request(run)) if run else [])
-                      if (real := _real(workspace, p)) is not None and not real.exists()]
-        except OSError:
-            absent = []
-        return {ABSENT: absent}
+        return {ABSENT: [p for p in (headed(_request(run)) if run else []) if _lacking(workspace, p)]}
 
     @hook_config(can_jump_to=["model"])
     async def aafter_model(self, state, runtime):
@@ -258,20 +273,19 @@ class DeliverableCheck(AgentMiddleware):
         requested = _requested(run, state)
         # the engineer turned a call down in this run: a file that is missing may be their decision, and the run
         # tool, which asks no one, must not be pointed at it
-        missing = [] if _rejected(run) else [
-            p for p in requested if (real := _real(workspace, p)) is not None and not real.exists()]
+        missing = [] if _rejected(run) else [p for p in requested if _lacking(workspace, p)]
         bad = await broken(self.cfg, [*written(run, str(workspace)), *requested])
         odd = await misshapen(self.cfg, {p: wanted for p, wanted in examples(_request(run), requested).items()
                                          if p not in missing and p not in bad})
         if not missing and not bad and not odd:
             return None
         shapes = [f"`{p}`: {text}" for p, texts in odd.items() for text in texts]
-        unmet = [f"`{p}` does not exist in the workspace" for p in missing] + [f"`{p}` {text}" for p, text in bad.items()] + shapes
+        unmet = [f"`{p}` {_gone(p)}" for p in missing] + [f"`{p}` {text}" for p, text in bad.items()] + shapes
         if _notes(run, KIND) or steps_left(state, self.limit) < 2:
             # it went back once already, or no call is left to act on it: the engineer is told if the answer stands,
             # which a later check may still send back (see LeftOver)
             return {LEFT: {"id": last.id, "unmet": unmet}}
-        lines = [f"- The request asks for `{p}`, which does not exist in the workspace." for p in missing]
+        lines = [f"- The request asks for `{p}`, which {_gone(p)}." for p in missing]
         lines += [f"- `{p}` {text}." for p, text in bad.items()] + [f"- {text}." for text in shapes]
         if any(" has no `" in text or "there is no `" in text for text in shapes):
             lines.append("A key of the example that is only sample data need not be in the file.")

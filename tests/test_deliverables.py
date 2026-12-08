@@ -64,6 +64,20 @@ def test_a_heading_that_is_only_a_file_name_names_a_file_the_request_describes(r
     assert headed(request_text) == paths
 
 
+@pytest.mark.parametrize("request_text, paths", [
+    ("## Что нужно сдать\n\n### 3. `remediation/<host>/...` — исправленные файлы\n", ["remediation/"]),
+    ("### 1. `report.json` (root)\n\n### 2. `out/rules/`\n\n### 3. `patches/*.diff`: one per finding\n",
+     ["report.json", "out/rules/", "patches/"]),
+    ("## Deliverables\n\n### `containment/`\n", ["containment/"]),
+    ("## Layout\n\n### `hosts/<host>/etc/`\n", []),                            # neither numbered nor to hand in
+    ("### 1. remediation/\n### 2. `../out/`\n### 3. `/etc/ssh/`\n### 4. `~/notes/`\n", []),   # no backticks; outside
+    ("### 1. `logs/`\n\nThe collector put them under `evidence/logs/`.\n", []),   # it lives elsewhere: an input
+    ("### 1. `fixes/` and `report.json`\n", []),
+])
+def test_a_heading_that_is_a_directory_names_a_directory_the_request_asks_for(request_text, paths):
+    assert headed(request_text) == paths
+
+
 needs_sandbox = pytest.mark.skipif(not sandbox_available(), reason="bwrap is not installed")
 
 
@@ -225,6 +239,37 @@ async def test_a_missing_key_of_the_example_is_named_with_a_word_on_sample_keys(
     assert "- `report.json`: there is no `audit_date`, which the request's example has." in note
     assert "- `report.json`: `hosts[0]` has no `host`, which the entries of the request's example have." in note
     assert "A key of the example that is only sample data need not be in the file." in note
+
+
+FIXES = "Harden the hosts.\n\n## What to hand in\n\n### 1. `remediation/<host>/...` — the corrected files\n\nOne per finding."
+
+
+@needs_sandbox
+@pytest.mark.parametrize("first", [None, "mkdir remediation"])
+async def test_a_requested_directory_that_is_missing_or_empty_goes_back(mock_server, tmp_path, first):
+    script = ([call("run", command=first)] if first else []) + [
+        {"content": "Done."}, call("write_file", file_path="/remediation/app-01/etc/sysctl.conf", content="a = 1\n"),
+        {"content": "Written."}]
+    events, srv, _, _ = await run(mock_server, tmp_path, script, FIXES)
+    assert notes(srv) == ["Before this answer is accepted:\n"
+                          "- The request asks for `remediation/`, which does not exist in the workspace or is empty.\n"
+                          "Fix this, then give the final answer again."]
+    assert [e["text"] for e in events if e["type"] == "answer"] == ["Written."]
+
+
+@needs_sandbox
+async def test_a_requested_directory_with_a_file_in_it_is_there(mock_server, tmp_path):
+    script = [call("write_file", file_path="/remediation/app-01/etc/sysctl.conf", content="a = 1\n"), {"content": "Done."}]
+    _, srv, _, _ = await run(mock_server, tmp_path, script, FIXES)
+    assert len(srv.requests) == 2 and not notes(srv)
+
+
+@needs_sandbox
+async def test_a_directory_that_held_files_before_the_request_is_not_asked_for(mock_server, tmp_path):
+    (tmp_path / "remediation" / "old").mkdir(parents=True)
+    (tmp_path / "remediation" / "old" / "x.conf").write_text("a\n")
+    _, srv, _, _ = await run(mock_server, tmp_path, [{"content": "They are from last time."}], FIXES)
+    assert len(srv.requests) == 1 and not notes(srv)
 
 
 @needs_sandbox

@@ -110,7 +110,8 @@ steps probing nor assumes tools that are absent. Only fixed sentences and versio
 
 - **Step budget.** A request may use `run_limit` model calls (150). Every 25 calls the model gets a neutral
   checkpoint; from half of the budget on, the checkpoint asks for a first version of whatever the request wants and
-  does not exist yet, and names the requested files that are not in the workspace; 5 calls before the end the model
+  does not exist yet, and names the requested files that are not in the workspace. From then on every call carries
+  one line naming the requested files that are still missing, until they are written; 5 calls before the end the model
   is told to finish; the last call is always spent on the answer, and the model is told which requested files it
   can no longer write, so that it says so. After a step
   limit, `/retry` continues with a fresh budget and keeps what was done.
@@ -142,7 +143,8 @@ steps probing nor assumes tools that are absent. Only fixed sentences and versio
   answer holds exactly one plus other text, vigil keeps the object or block and shows what it removed.
 - **Deliverable check.** Before a final answer is accepted, every file the request asks for must exist (named in a
   sentence, "write the result to `report.json`", or by a heading that is only the file's name, in a numbered list or
-  under a section that says what to hand in), every file written
+  under a section that says what to hand in; such a heading may also name a directory, "`remediation/<host>/...`",
+  which must then hold something), every file written
   in the run must parse, and a requested JSON file must have the shape of the example the request shows for it: a
   list where the example has a list, the example's top-level keys, the keys of the entries of its lists. Values
   are not compared, extra keys and `null` are fine, and an example that may belong to another file is not used. Otherwise the model gets one note naming each problem and answers
