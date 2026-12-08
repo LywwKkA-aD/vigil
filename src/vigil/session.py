@@ -348,6 +348,11 @@ class Session:
         async for event in self._run(Command(resume=decisions)):
             yield event
 
+    def stopped_at_question(self, requests: list[dict]) -> None:
+        """The engineer stopped at an approval question (Esc, Ctrl-C, Ctrl-D): nothing of that step ran. The log
+        says so, as it does for every other stop."""
+        self._write({"type": "done", "reason": "cancelled", "at": "approval", "ids": [r["id"] for r in requests]})
+
     async def retry(self) -> AsyncIterator[dict]:
         """Continue a run that stopped (error, cancel, step limit), or ask the last request again if it had finished."""
         state = await self.agent.aget_state(self._config)

@@ -479,3 +479,22 @@ async def test_ctrl_c_mashed_to_stop_an_answer_does_not_end_vigil(mock_server, t
     await term.wait_for("press Ctrl-C again")
     term.send("\x03")
     assert await term.wait_exit() == 0
+
+
+# ---- the session log keeps a stopped question
+
+async def test_a_stopped_approval_question_is_written_to_the_session_log(mock_server, tmp_path, launch):
+    import json
+    srv = await mock_server([call("run_host", command="echo x > host.txt")])
+    term = launch(srv.url)
+    await input_line(term)
+    term.send("do it on the host\r")
+    await term.wait_for("y = yes")
+    term.send("\x1b")
+    await term.wait_for("/retry asks again", timeout=30)
+    await input_line(term)
+    log = next((tmp_path / "state" / "sessions").glob("*.jsonl"))
+    records = [json.loads(line) for line in log.read_text().splitlines()]
+    asked = [r for r in records if r["type"] == "approval_request"]
+    assert records[-1]["type"] == "done" and records[-1]["reason"] == "cancelled", records[-3:]
+    assert records[-1]["at"] == "approval" and records[-1]["ids"] == [r["id"] for r in asked]
