@@ -1,6 +1,8 @@
 """The journal behind /undo: what each file was before a request changed it, and when it may be put back."""
 import os
 import stat
+import time
+from pathlib import Path
 
 import pytest
 
@@ -354,3 +356,93 @@ async def test_undo_chat_asks_nothing_and_a_file_changed_since_is_named_with_its
     await term.wait_for("the files stay as they are")
     assert "y = the conversation" not in term.text().split("/undo chat")[-1]
     assert (tmp_path / "ws" / "a.txt").read_text() == "v1\n"
+
+
+# ---- copies of sessions long left alone are removed
+
+
+def _aged(folder, days):
+    """Everything in the folder, and the folder, last changed that many days ago."""
+    then = time.time() - days * 86400
+    for root, _, files in os.walk(folder, topdown=False):
+        for name in files:
+            os.utime(os.path.join(root, name), (then, then))
+        os.utime(root, (then, then))
+
+
+def _session_copies(root, name, days):
+    record = root / name / "000001" / "files"
+    record.mkdir(parents=True)
+    (record / "0").write_bytes(b"earlier\n")
+    (root / name / "000001" / "manifest.json").write_text("{}")
+    _aged(root / name, days)
+    return root / name
+
+
+def test_copies_of_sessions_untouched_for_longer_than_the_limit_are_removed(tmp_path):
+    root = tmp_path / "undo"
+    old, fresh, current = (_session_copies(root, name, days) for name, days in (("old", 31), ("fresh", 29), ("current", 400)))
+    assert undo.prune(root, keep="current", days=30) == 1
+    assert not old.exists() and fresh.is_dir() and (current / "000001" / "files" / "0").read_bytes() == b"earlier\n"
+
+
+def test_a_session_that_got_a_record_lately_keeps_all_its_copies(tmp_path):
+    root = tmp_path / "undo"
+    session = _session_copies(root, "s1", 90)
+    later = session / "000002" / "files"
+    later.mkdir(parents=True)                     # the folder of the session itself is as old as before
+    then = time.time() - 90 * 86400
+    os.utime(session, (then, then))
+    assert undo.prune(root, keep="", days=30) == 0 and (session / "000001" / "files" / "0").exists()
+
+
+def test_cleaning_up_follows_no_link_and_zero_days_keeps_everything(tmp_path):
+    root, outside = tmp_path / "undo", tmp_path / "outside"
+    _session_copies(tmp_path, "outside", 90)
+    root.mkdir()
+    (root / "linked").symlink_to(outside)
+    os.utime(root / "linked", (0, 0), follow_symlinks=False)
+    assert undo.prune(root, keep="", days=30) == 0
+    assert (outside / "000001" / "files" / "0").exists() and (root / "linked").is_symlink()
+    old = _session_copies(root, "old", 90)
+    assert undo.prune(root, keep="", days=0) == 0 and old.is_dir()
+    assert undo.prune(tmp_path / "not-there", keep="", days=30) == 0
+
+
+async def test_opening_a_session_removes_old_copies_and_keeps_its_own(mock_server, tmp_path):
+    srv = await mock_server([{"content": "hello"}])
+    cfg = config(tmp_path, srv.url)
+    root = Path(cfg.state_dir) / "undo"
+    old, own = _session_copies(root, "20250101-000000-abcd", 45), _session_copies(root, "20250102-000000-abcd", 45)
+    async with Session.open(cfg, "20250102-000000-abcd") as s:
+        await collect(s.send("hi"))
+        for _ in range(100):
+            if not old.exists():
+                break
+            await asyncio.sleep(0.05)
+    assert not old.exists() and own.is_dir()
+
+
+async def test_undo_keep_days_zero_keeps_old_copies(mock_server, tmp_path):
+    srv = await mock_server([{"content": "hello"}])
+    cfg = config(tmp_path, srv.url, undo_keep_days=0)
+    old = _session_copies(Path(cfg.state_dir) / "undo", "20250101-000000-abcd", 45)
+    async with Session.open(cfg) as s:
+        await collect(s.send("hi"))
+        await asyncio.sleep(0.3)
+    assert old.is_dir()
+    with pytest.raises(ValueError, match="undo_keep_days"):
+        config(tmp_path, srv.url, undo_keep_days=-1)
+
+
+async def test_a_session_whose_copies_were_removed_still_undoes_its_conversation(mock_server, tmp_path):
+    srv = await mock_server([tool("write_file", file_path="/new.txt", content="made\n"), {"content": "done"}])
+    cfg = config(tmp_path, srv.url)
+    async with Session.open(cfg) as s:
+        await collect(s.send("make it"))
+        sid = s.id
+    _aged(Path(cfg.state_dir) / "undo", 45)
+    assert undo.prune(Path(cfg.state_dir) / "undo", keep="", days=30) == 1
+    async with Session.open(cfg, sid) as later:
+        assert await later.undo_plan() == [] and await later.undo() is True
+    assert (cfg.workspace / "new.txt").read_text() == "made\n"

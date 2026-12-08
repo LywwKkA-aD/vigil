@@ -37,7 +37,7 @@ from vigil.skilltool import PINNED, PINS, loaded, pin_note
 from vigil.model import make_model
 from vigil.remote import RemoteError, Tunnel
 from vigil.files import detached
-from vigil.undo import Journal, Step
+from vigil.undo import Journal, Step, prune
 
 KEEP_CHECKPOINTS = 10
 UNFINISHED = ("Tool call {name} with id {id} did not complete - no result was recorded. "      # as the framework says it
@@ -176,6 +176,10 @@ class Session:
                 frame = add_to_frame(skillset.add_to_frame(await probed_frame(cfg, interactive=interactive), skills), found)
                 session = cls(cfg, session_id, saver, log_path, model, frame)
                 session._tunnel, session.instructions, session.skills = tunnel, found, skills
+                # copies kept for /undo by sessions long left alone go, off the event loop; the open session keeps its own
+                tidy = asyncio.get_running_loop().run_in_executor(
+                    None, prune, state / "undo", session.journal.name, cfg.undo_keep_days)
+                tidy.add_done_callback(lambda done: done.cancelled() or done.exception())
                 session._write({"type": "reopened" if known else "session", "id": session_id, "workspace": str(cfg.workspace),
                                 "model": cfg.model, "instructions": [{"path": str(f.path), "sha256": f.digest, "cut": f.cut}
                                                                      for f in found.files if f.loaded],

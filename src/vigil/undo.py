@@ -12,8 +12,10 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import stat
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -107,6 +109,41 @@ def _read_copy(copy: Path, digest: str) -> bytes:
     return data
 
 
+def _newest(folder: Path) -> float:
+    """When the folder or anything in it last changed. Links are not followed."""
+    newest = folder.lstat().st_mtime
+    for root, folders, files in os.walk(folder):
+        for name in (*folders, *files):
+            try:
+                newest = max(newest, os.lstat(os.path.join(root, name)).st_mtime)
+            except OSError:
+                pass
+    return newest
+
+
+def prune(root: Path, keep: str, days: int) -> int:
+    """Removes the copies of every session in which nothing changed for more than `days` days, except the session
+    `keep` (the one that is open). 0 days: nothing is removed. A link is neither followed nor removed. Returns how
+    many sessions lost their copies; a session without copies can still be continued, its /undo then takes back the
+    conversation only."""
+    if days <= 0:
+        return 0
+    limit, removed = time.time() - days * 86400, 0
+    try:
+        entries = list(os.scandir(root))
+    except OSError:
+        return 0
+    for entry in entries:
+        try:
+            if entry.name == keep or not entry.is_dir(follow_symlinks=False) or _newest(Path(entry.path)) >= limit:
+                continue
+            shutil.rmtree(entry.path)
+            removed += 1
+        except OSError:
+            continue
+    return removed
+
+
 class Journal:
     def __init__(self, folder: Path, workspace: Path) -> None:
         self._folder, self._workspace = Path(folder), Path(workspace).resolve()
@@ -123,6 +160,11 @@ class Journal:
             manifest = _read_manifest(path)
             if _manifest_ok(manifest):
                 self._records.append((path, manifest))
+
+    @property
+    def name(self) -> str:
+        """The name of this session's folder among the sessions' copies."""
+        return self._folder.name
 
     # ---- recording, called by the file tools
 
