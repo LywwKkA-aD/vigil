@@ -1513,6 +1513,7 @@ version = "0.2.2"
 source = { editable = "." }
 dependencies = [
     { name = "deepagents" },
+    { name = "httpx" },
     { name = "langchain" },
     { name = "langchain-openai" },
     { name = "langgraph" },
@@ -1532,6 +1533,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "deepagents", specifier = "==0.7.46" },
+    { name = "httpx", specifier = ">=0.28,<1" },
     { name = "langchain", specifier = ">=1.5,<2" },
     { name = "langchain-openai", specifier = ">=1.8,<2" },
     { name = "langgraph", specifier = ">=1.2,<2" },
