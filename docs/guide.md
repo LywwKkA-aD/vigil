@@ -72,7 +72,8 @@ before it was killed. An approved host command shows that it is running until it
 - **`run`**: a bash command in a sandbox (bubblewrap): no network, only the workspace and a private `/tmp` writable,
   limits on time (`run_timeout`, 120 s), memory, processes and file size. Nothing keeps running between commands.
 - **`run_host`**: a command outside the sandbox, only after you approve the exact command (y, n, or "always" for
-  this exact command in this session). Not offered in runs without a terminal.
+  this exact command in this session). A command you refused with a plain "n" is not put before you again in the same
+  request: the model is told so. A refusal with a typed reason is guidance, and the command may come back. Not offered in runs without a terminal.
 - **`lookup`**: search of the local document index. Offered only when the index holds documents.
 - **`skill`**: load the text of a skill from the catalogue (below).
 

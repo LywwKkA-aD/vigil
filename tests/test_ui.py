@@ -198,6 +198,13 @@ def test_a_declined_command_is_one_short_line_not_the_text_meant_for_the_model()
     assert "│ not approved: use the staging host" in out
 
 
+def test_a_repeat_of_a_refused_command_is_shown_as_not_approved_and_not_as_a_failed_command():
+    from vigil.agent import REFUSED_AGAIN
+    out, _ = render([{"type": "tool_call", "id": "1", "name": "run_host", "args": {"command": "ssh host reboot"}},
+                     {"type": "tool_result", "id": "1", "name": "run_host", "ok": False, "text": REFUSED_AGAIN}])
+    assert "│ not approved: refused earlier in this request\n" in out and "Go on without it" not in out
+
+
 def test_an_empty_line_separates_the_steps_from_the_answer_that_follows_them():
     out, _ = render([{"type": "tool_call", "id": "1", "name": "run", "args": {"command": "true"}},
                      {"type": "tool_result", "id": "1", "name": "run", "text": "(no output)\n[exit code 0]", "ok": True},
