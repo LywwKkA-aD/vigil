@@ -20,8 +20,10 @@ def _common(inner: bool) -> argparse.ArgumentParser:
     common.add_argument("--config", metavar="FILE", help="settings file (default: ~/.config/vigil/config.toml)", **absent)
     common.add_argument("--set", dest="more_overrides" if inner else "overrides", action="append", default=[], metavar="KEY=VALUE",
                         help="override one setting, e.g. --set reasoning_effort=xhigh")
+    common.add_argument("--auto", action="store_true", **absent,
+                        help="the auto mode: what no rule of yours names runs without a question (see `vigil rules`)")
     common.add_argument("--web", action="store_true", **absent,
-                        help="this session may search the web through your SearXNG (searxng_url)")
+                        help="this session may search the web and read pages (vigil's own SearXNG, or yours at searxng_url)")
     return common
 
 
@@ -46,6 +48,9 @@ def _parser() -> argparse.ArgumentParser:
     web = sub.add_parser("web", parents=[_common(True)], help="vigil's own search server (SearXNG): status, install, start, stop, remove")
     web.add_argument("action", nargs="?", choices=["status", "install", "start", "stop", "remove"], default="status")
     web.add_argument("--yes", action="store_true", help="install or remove without asking")
+    rules = sub.add_parser("rules", parents=[_common(True)], help="your rules for what runs without a question, and what a call would get")
+    rules.add_argument("action", nargs="?", choices=["list", "check"], default="list")
+    rules.add_argument("call", nargs="*", help="for check: the tool, then the command, path or query")
     sub.add_parser("skills", parents=[_common(True)], help="list the skills a session here would offer, and why others not")
     docs = sub.add_parser("docs", help="the document index the lookup tool searches")
     docs_sub = docs.add_subparsers(dest="docs_command")
@@ -67,6 +72,8 @@ def _config(args) -> Config:
         overrides["workspace"] = Path(args.workspace)
     if getattr(args, "web", False):
         overrides["web"] = True
+    if getattr(args, "auto", False):
+        overrides["auto"] = True
     return Config.load(Path(args.config) if args.config else default_config_path(), **overrides)
 
 
@@ -90,6 +97,8 @@ def main(argv: list[str] | None = None, stdin: str | None = None) -> int:
         return 2
     if args.command == "web":
         return _web(cfg, args.action, args.yes)
+    if args.command == "rules":
+        return _rules(cfg, args.action, args.call)
     if args.command in (None, "run"):
         from vigil.web.managed import ManagedProblem
         try:
@@ -99,6 +108,28 @@ def main(argv: list[str] | None = None, stdin: str | None = None) -> int:
             print(f"vigil: {problem}", file=sys.stderr)
             return 2
     return _other(cfg, args)
+
+
+def _rules(cfg: Config, action: str, call: list[str]) -> int:
+    from vigil.rules import ALLOW, ASK, DENY, TOOLS, Rules
+    rules = Rules.of(cfg)
+    if action == "list":
+        print("\n".join(rules.listing()))
+        return 0
+    if len(call) < 2 or call[0] not in TOOLS:
+        print(f"vigil: rules check needs a tool ({', '.join(TOOLS)}) and then the command, path or query", file=sys.stderr)
+        return 2
+    tool, text = call[0], " ".join(call[1:])
+    verdict = rules.verdict(tool, {TOOLS[tool]: text}, cfg.workspace)
+    asked_anyway = tool == "run_host" or tool == "web_search" and cfg.web_confirm == "ask" or tool in ("write_file", "edit_file") and cfg.ask_writes
+    said = {DENY: "refused", ASK: "asked about", ALLOW: "runs at once"}.get(verdict.decision) or ("asked about" if asked_anyway else "runs at once")
+    why = verdict.why or ("no rule names it: the default" if not verdict.decision else "")
+    print(f"{tool}: {text}\n{said} ({why})")
+    if tool == "web_search" and verdict.decision != DENY:
+        print("whatever the rules say: a query that looks private is shown first")
+    if tool == "run_host" and verdict.decision != DENY:
+        print("whatever the rules say: once web text is in the conversation, every host command is asked about")
+    return 0
 
 
 def _managed(cfg: Config):

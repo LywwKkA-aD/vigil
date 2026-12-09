@@ -46,7 +46,7 @@ Qwen4-35B-A3B) and, for the document index, an embedding server. It is built on 
 |---|---|
 | **Local model** | Requests go to the `base_url` and `embed_url` you set and nowhere else: no proxy from the environment, LangSmith tracing switched off in the process, no telemetry or update checks. The model servers can stay on `127.0.0.1` of another machine; vigil reaches them through one SSH connection. |
 | **Sandbox without network** | `run` executes bash under bubblewrap: no network, only the workspace and a private `/tmp` writable, limits on time, memory, processes and file size. `.git` and `.env*` are refused to the file tools. |
-| **Every host command approved** | `run_host` (a command outside the sandbox) shows the exact command and waits for y, n, or "always" for that exact command in this session. Keys typed while vigil is busy are dropped, so nothing typed ahead can answer the question. |
+| **Every host command approved** | `run_host` (a command outside the sandbox) shows the exact command and waits for y, n, or "always" for that exact command in this session. Keys typed while vigil is busy are dropped, so nothing typed ahead can answer the question. Your own rules (allow, ask, deny by tool and pattern) and the auto mode can let chosen commands run unasked: [guide](docs/guide.md#rules-and-the-auto-mode). |
 | **Trust for workspace files** | `AGENTS.md`, `.vigil/instructions.md` and `.vigil/skills/` of a workspace are used only after `/trust`, which shows what would enter the prompt and records its SHA-256. Any change makes them untrusted again. They are prompt text only: they cannot change tools, approvals or the sandbox. |
 | **Long runs** | A step budget (`run_limit`, 150 model calls per request) with checkpoints every 25 calls, the last call always spent on the answer. Thinking is sent back to the server. At 75 % of the context the older part is replaced by a summary with fixed sections; the replaced text stays readable for the model. |
 | **Document index** | `lookup` searches your own documentation (Markdown, HTML, text; PDF with pypdf) by vectors, keywords and exact identifiers such as `T1003.001`, fused by reciprocal rank. Measured: a correct passage among the first five for 0.91 of 120 questions. |
@@ -114,7 +114,9 @@ uv run vigil --workspace ~/src/infra    # or cd there and: uv run --project /pat
 uv run vigil                                    # terminal, in the current directory
 uv run vigil --workspace DIR -c                 # another directory, continue its last session
 uv run vigil run --task FILE --json out.json    # one request, no terminal
+uv run vigil --auto                             # the auto mode: asks only about what your rules or the built-in list name
 uv run vigil doctor                             # is this machine ready?
+uv run vigil rules [check TOOL TEXT]            # your rules in the order they are tried; what a call would get
 uv run vigil tools [install]                    # command-line tools the sandbox has; install the missing (Homebrew)
 uv run vigil skills                             # the skills a session here would offer, and why others not
 uv run vigil docs add DIR [--name NAME]         # index a directory of documents
@@ -190,6 +192,12 @@ web = false                      # true: every session may search the web and re
 searxng_url = ""                 # empty: vigil's own SearXNG (`vigil web install`); or the address of yours
 web_confirm = "ask"              # ask | session: show every query first, or only those that look private
 
+# rules: "tool" or "tool: pattern" for run_host, run, write_file, edit_file, web_search; deny beats ask beats allow
+auto = false                     # true (or --auto): what no rule names runs at once, except a built-in list of host commands
+allow = []                       # e.g. ["run_host: kubectl get *", "run_host: git status *"]
+ask = []                         # e.g. ["write_file: *.tf", "run: *terraform apply*"]
+deny = []                        # e.g. ["run_host: git push*"]
+
 # the interface and the machines
 theme = "ember"                  # ember | ember-light | terminal
 remote = "none"                  # or a host alias from ~/.ssh/config: the machine that serves the models
@@ -212,7 +220,7 @@ it). The document index is one SQLite file, `~/.local/share/vigil/index.db` (`VI
 |---|---|
 | file tools | read, list, search, write and edit files in the workspace; `.git` and `.env*` refused; edits keep line endings |
 | `run` | a bash command in the sandbox: no network, writes only to the workspace and a private `/tmp` |
-| `run_host` | a command outside the sandbox, only after you approve the exact command; not offered without a terminal |
+| `run_host` | a command outside the sandbox, only after you approve the exact command, unless a rule of yours or the auto mode lets it run; not offered without a terminal unless they can |
 | `skill` | load a short procedure for a kind of work: built-in `verify-code`, `rule-evaluation`, `report-to-schema`, `config-audit`, or your own in `~/.config/vigil/skills/` |
 | `lookup` | search the document index; offered only when the index holds documents |
 

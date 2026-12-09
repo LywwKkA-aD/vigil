@@ -5,7 +5,7 @@ import time
 
 from vigil.config import Config
 from vigil.events import UNREACHABLE
-from vigil.refusal import NO_TERMINAL
+from vigil.refusal import NO_TERMINAL, NO_TERMINAL_CALL
 from vigil.remote import RemoteError
 from vigil.session import Session
 from vigil.ui.sanitize import sanitize
@@ -54,7 +54,8 @@ async def run_task(cfg: Config, text: str, skills=()) -> dict:
                 waiting = [e for e in round_events if e["type"] == "approval_request"]
                 if not waiting or round_events[-1].get("reason") != "approval":
                     break
-                stream = session.resume({e["id"]: {"type": "reject", "message": NO_TERMINAL} for e in waiting})
+                stream = session.resume({e["id"]: {"type": "reject", "message": NO_TERMINAL if e.get("name") == "run_host" else NO_TERMINAL_CALL}
+                                         for e in waiting})
             session_id = session.id
     except RemoteError as problem:
         return _not_started(str(problem), started, unreachable=True)

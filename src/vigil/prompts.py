@@ -20,7 +20,7 @@ def _v2(workspace, frame: Frame) -> str:
         _INTRO,
         _TOOLS.replace("in a sandbox.", "in a sandbox (what it has is listed under Environment below).")
         if probed else _TOOLS,
-        _RUN_HOST if frame.run_host else "",
+        (_RUN_HOST_RULES if frame.rules else _RUN_HOST) if frame.run_host else "",
         _LOOKUP if frame.lookup else "",
         _WEB_TOOL if frame.web else "",
         _PATHS.replace("{workspace}", str(workspace)).replace("{commands}", commands),
@@ -46,6 +46,11 @@ Tools
 _RUN_HOST = """\
 - run_host: run a command outside the sandbox, with network and the engineer's credentials. Every call is shown to
   the engineer for approval first. Use it only when the task needs the real system (kubectl, ssh, git push, curl).
+"""
+_RUN_HOST_RULES = """\
+- run_host: run a command outside the sandbox, with network and the engineer's credentials. The engineer's rules decide
+  which calls run at once, which need approval first (refused when nobody is there to approve) and which are refused. Use it only when the task needs
+  the real system (kubectl, ssh, git push, curl).
 """
 _LOOKUP = """\
 - lookup: search the local document index (ATT&CK, CWE, OWASP, Kubernetes, man pages, AWS and Azure security docs,

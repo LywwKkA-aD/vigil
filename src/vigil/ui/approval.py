@@ -15,18 +15,29 @@ from vigil.ui.render import REJECTED  # noqa: F401 - the answer the model gets f
 from vigil.ui.sanitize import reveal, sanitize, shorten_blanks
 from vigil.ui.theme import Look
 from vigil.ui.theme import look as _look
-from vigil.web import SEARCH, WEB_ALLOW
+from vigil.web import SEARCH, WEB_ALLOW, WEB_IN_CONTEXT
 
 QUESTION = "  y = yes, n = no, a = always allow this exact command in this session, or type a note for the model: "
 QUESTION_QUERY = "  y = yes, n = no, a = send this session's queries without asking, or type a note for the model: "
+QUESTION_ONCE = "  y = yes, n = no, or type a note for the model: "
 TITLE = " needs your approval "
 BOX_WIDTH = 40          # narrower than this, a bar in front of the lines instead of a box
+
+
+def _asked(request: dict | None) -> str:
+    """The question whose "a" keeps its word: where the next call like this one would be asked about again (a rule of
+    the engineer asks, web text is in the conversation, a file is written), there is no "a"."""
+    name = (request or {}).get("name", "run_host")
+    reason = str((request or {}).get("reason") or "")
+    if reason.startswith("your rule ") or reason == WEB_IN_CONTEXT or name not in ("run_host", SEARCH):
+        return QUESTION_ONCE
+    return QUESTION_QUERY if name == SEARCH else QUESTION
 
 
 def question(request: dict | None = None) -> list[tuple[str, str]]:
     """The question for this request, with the keys picked out in the core tone."""
     pieces: list[tuple[str, str]] = []
-    for part in (QUESTION_QUERY if request and request.get("name") == SEARCH else QUESTION).split(", "):
+    for part in _asked(request).split(", "):
         key, sep, rest = part.partition(" = ")
         pieces += [("class:key", key), ("class:dim", sep + rest + ", ")] if sep else [("class:dim", part)]
     return pieces
@@ -54,19 +65,25 @@ def _rows(request: dict, workspace, look: Look) -> list[tuple[str, Style, bool]]
     of a command or a change is printed whole)."""
     name, args = request["name"], request["args"] if isinstance(request["args"], dict) else {}
     reason = sanitize(str(request.get("reason") or ""))
+    ruled = reason.startswith(("your rule ", "it "))          # a rule of the engineer, or the auto mode's own list
+    because = [(f"  ! {reason}", look.err + look.strong, False)] if ruled else []
     if name == "run_host":
         return [("⚠ run_host asks to run this OUTSIDE the sandbox (network, your credentials):", look.warn, False),
                 *_exact(str(args.get("command", "")), look),
                 (f"  in {sanitize(str(workspace))}", look.dim, False),
+                *because,
                 *([(f"  ! {reason}: check that this sends out nothing you did not mean to send", look.err + look.strong, False)]
-                  if reason else [])]
+                  if reason and not ruled else [])]
+    if name == "run":
+        return [("⚠ run asks to run this in the sandbox:", look.warn, False), *_exact(str(args.get("command", "")), look), *because]
     if name == SEARCH:
         return [("⚠ web_search asks to send this query to your search server (it leaves this machine):", look.warn, False),
                 *_exact(str(args.get("query", "")), look),
-                *([(f"  ! it seems to hold {reason}", look.err + look.strong, False)] if reason else [])]
+                *because,
+                *([(f"  ! it seems to hold {reason}", look.err + look.strong, False)] if reason and not ruled else [])]
     if name in ("write_file", "edit_file"):
         rows = [(f"⚠ {name} asks to change a file in {sanitize(str(workspace))}:", look.warn, False),
-                *_exact(str(args.get("file_path", "")), look)]
+                *_exact(str(args.get("file_path", "")), look), *because]
         texts = [str(args.get(key, "")) for key in (("old_string", "new_string") if name == "edit_file" else ("content",))]
         shown = [reveal(text) for text in texts]          # what will be written, hidden characters included
         if shown != [text.replace("\r\n", "\n") for text in texts]:
@@ -136,6 +153,8 @@ def decide(answer: str, request: dict) -> tuple[dict, str | None] | None:
     if low in ("y", "yes"):
         return {"type": "approve"}, None
     if low in ("a", "always"):
+        if _asked(request) == QUESTION_ONCE:
+            return {"type": "approve"}, None              # "always" is not on offer here: a yes for this call, nothing kept
         args = request["args"] if isinstance(request["args"], dict) else {}
         if request["name"] == SEARCH:
             return {"type": "approve"}, WEB_ALLOW

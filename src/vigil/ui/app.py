@@ -593,6 +593,9 @@ class App:
         if not any((folder / ".git").exists() for folder in (ws, *ws.parents)):
             self._say("this workspace is not under git: /undo puts back what the model's file tools changed, "
                       "but nothing brings back what its commands change", "warn")
+        if self.cfg.auto:
+            self._say("auto mode: host commands and web queries run without a question, except what your rules or the "
+                      "built-in list ask about (`vigil rules` shows them)", "warn")
         if home_inside(ws):
             self._say("the workspace holds your home folder: the model can change files anywhere in it except your "
                       "dot-files; start vigil in a project folder instead", "warn")

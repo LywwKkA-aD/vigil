@@ -1,4 +1,5 @@
 """Settings: defaults from the design, then a TOML file, then explicit overrides."""
+import json
 import os
 import shlex
 import tomllib
@@ -50,6 +51,12 @@ class Config:
                                            # Homebrew prefix when there is one), off, or absolute directories joined by ":"
     sandbox_processes: int = 512           # process limit per sandboxed command (0: none)
     ask_writes: bool = False
+    # The engineer's rules (vigil.rules): "tool" or "tool: pattern" for run_host, run, write_file, edit_file, web_search.
+    auto: bool = False                     # the auto mode (`vigil --auto`): a call that no rule names runs at once, except
+    #                                        host commands on the built-in list, which are asked about
+    allow: tuple = ()                      # calls that run at once
+    ask: tuple = ()                        # calls that are shown first, also where nothing is asked by default
+    deny: tuple = ()                       # calls that are refused; deny beats ask beats allow
     check_ran_code: bool = True
     check_requirements: bool = False
     answer_checks: bool = True             # mechanical checks of the final answer, no model call: a JSON-only (or one
@@ -117,6 +124,13 @@ class Config:
             problem = _url_problem(url) if url or key == "base_url" else None     # an empty embed_url: no server
             if problem:
                 raise ValueError(f"{key}: {url!r} is not a valid URL: {problem}")
+        from vigil.rules import parse
+        for key in ("allow", "ask", "deny"):
+            for rule in getattr(cfg, key):
+                try:
+                    parse(rule)
+                except ValueError as problem:
+                    raise ValueError(f"{key}: {problem}") from None
         if cfg.engine not in ("strata", "llamacpp"):
             raise ValueError(f"engine must be 'strata' or 'llamacpp', got {cfg.engine!r}")
         if not 0 < cfg.max_tokens < cfg.context_tokens:
@@ -196,14 +210,17 @@ def tool_dir_problem(folder: str, state_dir: Path | None = None) -> str | None:
 
 
 _KINDS = {bool: "true or false", int: "a whole number", float: "a number", str: "text in quotes",
-          Path: "a path in quotes, not empty"}
+          Path: "a path in quotes, not empty", tuple: 'a list of rules in quotes, like ["run_host: git status *"]'}
 
 
 def _typed(key: str, value):
     """`value` as the type of setting `key`, or a ValueError naming the setting: a TOML file can hold any type."""
     kind = next(f.type for f in fields(Config) if f.name == key)
-    kind = {"bool": bool, "int": int, "float": float, "str": str, "Path": Path}.get(kind, kind)
-    if kind is bool:
+    kind = {"bool": bool, "int": int, "float": float, "str": str, "Path": Path, "tuple": tuple}.get(kind, kind)
+    if kind is tuple:
+        ok = isinstance(value, (list, tuple)) and all(isinstance(item, str) for item in value)
+        value = tuple(value) if ok else value
+    elif kind is bool:
         ok = isinstance(value, bool)
     elif kind is int:
         ok = isinstance(value, int) and not isinstance(value, bool)
@@ -262,6 +279,11 @@ def parse_overrides(pairs: list[str]) -> dict:
                 out[key] = int(raw)
             elif kind in (float, "float"):
                 out[key] = float(raw)
+            elif kind in (tuple, "tuple"):                    # one rule as it is, or several as a JSON list
+                listed = json.loads(raw) if raw.lstrip().startswith("[") else [raw] if raw.strip() else []
+                if not isinstance(listed, list) or not all(isinstance(item, str) for item in listed):
+                    raise ValueError
+                out[key] = tuple(listed)
             elif kind in (Path, "Path"):
                 if not raw.strip():
                     raise ValueError
