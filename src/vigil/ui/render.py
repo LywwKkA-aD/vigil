@@ -17,6 +17,7 @@ from rich.style import Style
 from rich.syntax import Syntax
 from rich.text import Text
 
+from vigil.refusal import REFUSED_AGAIN, REJECTED
 from vigil.ui import blocks
 from vigil.ui.sanitize import reveal, sanitize
 from vigil.ui.theme import Look
@@ -30,7 +31,6 @@ FLAME = ("....d....", "...dd....", "...ded.d.", "..deeedd.", ".ddeeeed.",
 HEADER_FIRE_WIDTH = 60      # narrower than this, the header is its lines of text without the fire
 _METER = 12
 _DECLINED = re.compile(r"User rejected the tool call for `[^`]*` with reason: (.*)", re.S)
-REJECTED = "The engineer did not approve this. Do not try it again unless asked; say what you would need instead."
 _EXIT = re.compile(r"\n?\[exit code (\d+)\]\s*$")
 # A long tool result is set aside by deepagents and replaced by a note for the model with a numbered preview.
 _SET_ASIDE = re.compile(r"Tool result too large, the result of this tool call \S+ was saved in the filesystem at this path: "
@@ -511,6 +511,8 @@ class Renderer:
             self._diff(str(args.get("old_string", "")), str(args.get("new_string", "")))
         elif ok and name == "write_file":
             self._print(self._under(f"{len(str(args.get('content', '')).splitlines())} lines", self.look.dim))
+        elif text == REFUSED_AGAIN:
+            self._print(self._under("not approved: refused earlier in this request", self.look.warn))
         elif _DECLINED.match(text):
             reason = _DECLINED.match(text)[1].strip()
             for line in ("not approved" if reason == REJECTED else "not approved: " + reason).splitlines():

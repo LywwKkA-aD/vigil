@@ -28,6 +28,7 @@ from vigil.hosttool import make_run, make_run_host, scratch
 from vigil.index.lookup import make_lookup
 from vigil.model import LocalChat, make_model, silent
 from vigil.prompts import system_prompt
+from vigil.refusal import NO_TERMINAL, REFUSED_AGAIN, REJECTED
 from vigil.sandbox import home_inside, kept_read_only, tool_dirs
 from vigil.repair import EmptyReply, ToolCallRepair
 from vigil.skilltool import make_skill_tool
@@ -78,16 +79,17 @@ class WorkspaceGone(AgentMiddleware):
         return await handler(request)
 
 
-REFUSED_AGAIN = ("This exact call was refused earlier in this request, so it was not asked again and did not run. "
-                 "Go on without it, and say in the answer what was left undone.")
+_REFUSAL = {"lc_source": "hitl_interrupt_decision", "lc_data": {"decision": "reject"}}     # the mark of a refusal
 
 
 def _refused_before(messages: list, call: dict) -> bool:
-    """Whether a call with the same tool and arguments was refused at its approval since the latest request."""
+    """Whether a call with the same tool and arguments was refused without a reason since the latest request. A
+    refusal with a typed reason is guidance ("not yet: first create the directory"): the call may come again."""
     run = _run_messages(messages)
     refused = {m.tool_call_id for m in run if isinstance(m, ToolMessage)
-               and m.additional_kwargs.get("lc_source") == "hitl_interrupt_decision"
-               and (m.additional_kwargs.get("lc_data") or {}).get("decision") == "reject"}
+               and m.additional_kwargs.get("lc_source") == _REFUSAL["lc_source"]
+               and (m.additional_kwargs.get("lc_data") or {}).get("decision") == "reject"
+               and str(m.content).endswith((REJECTED, NO_TERMINAL, REFUSED_AGAIN))}
     return any(c["id"] in refused and c["id"] != call["id"] and c["name"] == call["name"] and c["args"] == call["args"]
                for m in run if isinstance(m, AIMessage) for c in m.tool_calls)
 
@@ -106,7 +108,9 @@ class RefusedOnce(AgentMiddleware):
         # only a call that would be asked about: a command allowed for the session since the refusal runs
         if (rule is not None and _refused_before(request.state["messages"], call)
                 and (rule.get("when") is None or rule["when"](request))):
-            return ToolMessage(REFUSED_AGAIN, tool_call_id=call["id"], name=call["name"], status="error")
+            # marked like the refusal it repeats: the checks of the final answer look for a refusal in the run
+            return ToolMessage(REFUSED_AGAIN, tool_call_id=call["id"], name=call["name"], status="error",
+                               additional_kwargs=dict(_REFUSAL))
         return await handler(request)
 
 

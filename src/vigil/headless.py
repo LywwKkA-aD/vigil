@@ -5,12 +5,12 @@ import time
 
 from vigil.config import Config
 from vigil.events import UNREACHABLE
+from vigil.refusal import NO_TERMINAL
 from vigil.remote import RemoteError
 from vigil.session import Session
 from vigil.ui.sanitize import sanitize
 
 _LOADED = re.compile(r"Skill (\S+) loaded\.")       # the first words of a skill tool result that carries a body
-NO_TERMINAL = "Not approved: this run has no terminal, so nobody can approve commands outside the sandbox."
 
 
 def coalesce(events: list[dict]) -> list[dict]:

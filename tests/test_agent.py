@@ -6,6 +6,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
 from vigil.agent import REFUSED_AGAIN, build_agent
+from vigil.refusal import NO_TERMINAL, REJECTED
 from vigil.config import Config
 from vigil.sandbox import sandbox_available
 
@@ -179,7 +180,7 @@ async def test_the_run_tool_tells_the_model_to_wrap_slow_experiments_in_a_short_
     assert "`timeout 20`" in run["description"] and "90 s" in run["description"]
 
 
-async def refuse(agent, thread, out, message="no"):
+async def refuse(agent, thread, out, message=REJECTED):
     pending = out["__interrupt__"]
     return await agent.ainvoke(Command(resume={p.id: {"type": "reject", "message": message} for p in pending}), thread)
 
@@ -219,3 +220,46 @@ async def test_a_refused_file_write_is_not_asked_twice_either_when_writes_are_as
     out = await refuse(agent, thread, out)
     assert "__interrupt__" not in out and not (tmp_path / "a.txt").exists()
     assert srv.requests[2]["messages"][-1]["content"] == REFUSED_AGAIN
+
+
+async def test_a_refusal_with_a_typed_reason_is_guidance_and_the_same_call_is_asked_again(mock_server, tmp_path):
+    # "not yet: first create the directory" must not turn the command off for the rest of the request
+    script = [call("run_host", command="echo x > d/host.txt"), call("run", command="mkdir -p d"),
+              call("run_host", command="echo x > d/host.txt"), {"content": "done"}]
+    agent, thread, out, _ = await start(mock_server, tmp_path, script)
+    out = await refuse(agent, thread, out, "not yet: first create the directory d, then run it")
+    pending = out["__interrupt__"]
+    out = await agent.ainvoke(Command(resume={pending[0].id: {"type": "approve"}}), thread)
+    assert (tmp_path / "d" / "host.txt").read_text() == "x\n" and out["messages"][-1].content == "done"
+
+
+async def test_a_repeat_after_the_refusal_of_a_run_without_a_terminal_is_not_asked_either(mock_server, tmp_path):
+    script = [call("run_host", command="echo x > host.txt"), call("run_host", command="echo x > host.txt"), {"content": "understood"}]
+    agent, thread, out, srv = await start(mock_server, tmp_path, script)
+    out = await refuse(agent, thread, out, NO_TERMINAL)
+    assert "__interrupt__" not in out and srv.requests[2]["messages"][-1]["content"] == REFUSED_AGAIN
+
+
+async def test_the_answer_to_a_repeat_counts_as_a_refusal_like_the_first_one(mock_server, tmp_path):
+    # the checks of the final answer look for a refusal in the run; a compaction may have removed the first one
+    from vigil.deliverables import _rejected
+    script = [call("run_host", command="echo x > host.txt"), call("run_host", command="echo x > host.txt"),
+              call("run_host", command="echo x > host.txt"), {"content": "understood"}]
+    agent, thread, out, _ = await start(mock_server, tmp_path, script)
+    out = await refuse(agent, thread, out)
+    again = [m for m in out["messages"] if m.type == "tool" and m.content == REFUSED_AGAIN]
+    assert len(again) == 2 and all(_rejected([m]) for m in again)            # the third try is answered the same way
+
+
+async def test_a_command_allowed_for_the_session_after_its_refusal_runs_without_a_question(mock_server, tmp_path):
+    # two identical calls in one reply: "n" to the first, "a" (always) to the second; the later repeat is allowed
+    command = "echo ran >> count.txt"
+    two = {"tool_calls": [{"id": f"c{n}", "name": "run_host", "arguments": json.dumps({"command": command})} for n in (1, 2)]}
+    allow: set = set()
+    agent, thread, out, _ = await start(mock_server, tmp_path, [two, call("run_host", command=command), {"content": "done"}],
+                                        session_allow=allow)
+    first, second = out["__interrupt__"]
+    allow.add((command, str(tmp_path)))
+    out = await agent.ainvoke(Command(resume={first.id: {"type": "reject", "message": REJECTED}, second.id: {"type": "approve"}}), thread)
+    assert "__interrupt__" not in out and out["messages"][-1].content == "done"
+    assert (tmp_path / "count.txt").read_text() == "ran\nran\n"
