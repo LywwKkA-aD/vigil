@@ -121,25 +121,32 @@ By default every host command and every web query is put before you. Three lists
 
 - **A rule** is a tool name (every call of it) or `tool: pattern`. The tools are `run_host` and `run` (the pattern is
   matched against the command), `write_file` and `edit_file` (the path in the workspace: `*.tf` anywhere,
-  `/infra/*` from the top) and `web_search` (the query, letter case ignored). `*` stands for any text; `git status *`
+  `/infra/*` from the top; a `write_file` rule covers `edit_file` too, and a path through a link is also matched as
+  the place it leads to) and `web_search` (the query, letter case ignored). `*` stands for any text; `git status *`
   also matches a bare `git status`. Deny beats ask beats allow. From the command line: `--set 'allow=run_host: ls *'`,
   or a JSON list for several.
 - **A command line is taken apart first.** `a && b | c` is three commands: each must be allowed for the line to run
   unasked, and one denied or asked-about command is enough to refuse or ask. Deny and ask rules also see what stands
   behind `sudo`, `env`, `timeout`, `nohup`, `xargs`, `sh -c "…"`, `find -exec` and the like, and the program without
-  its folder (`/usr/bin/rm` is `rm`). An allow pattern must match a command as you would type it, and only with its
+  its folder (`/usr/bin/rm` is `rm`). Behind a program vigil does not know, a word that names a program your rules
+  or the built-in list speak of is read as the start of a command (`flock lock rm x` is also `rm x`). An allow pattern must match a command as you would type it, and only with its
   output thrown away or joined (`2>/dev/null`, `2>&1`): `git status > file` is not `git status`. A line that is more
   than plain commands (`$(…)`, a loop, several lines, a variable or `*` where the program's name should be) is never
-  allowed by a pattern.
+  allowed by a pattern; and where you allow every host command (`allow = ["run_host"]`) next to deny or ask rules,
+  such a line is asked about, because those rules cannot look inside it.
 - **The auto mode** (`vigil --auto`): a host command or web query that no rule names runs at once, except host
   commands on a built-in list, which are asked about with the reason: running as another user; removing, moving or
   overwriting files; writing a file with `>`; sending data to another machine (`curl`, `ssh`, `scp`, …); rewriting or
   pushing a repository; changing a cluster, containers, infrastructure, cloud resources, the system or installed
-  software; code given on the command line or on standard input; a line that cannot be read as plain commands. A
-  rule of yours comes first: allow `ssh bastion01 *` and it runs, deny `git commit*` and it is refused.
+  software; code given on the command line or on standard input; a setting in front of a command that changes what
+  programs run (`PATH=`, `LD_PRELOAD=`, `GIT_…=`); a line that cannot be read as plain commands. For the programs it
+  knows (git, kubectl, docker, systemctl, cloud CLIs, package managers and others) it lets through what only looks,
+  and asks where it is not sure: an option it does not know in front of the subcommand, or a variable among the
+  words. A rule of yours comes first: allow `ssh bastion01 *` and it runs, deny `git commit*` and it is refused.
 - **What stays whatever the rules say.** A private-looking web query is shown. Once web text is in the conversation,
-  every host command is asked about. A command you allowed with "a" at a question runs for the session. `.git` and
-  `.env*` stay closed to the file tools.
+  every host command is asked about. A command you allowed with "a" at a question runs for the session; "a" is
+  offered only where it holds (not where a rule of yours asks, and not for file writes). `.git` and `.env*` stay
+  closed to the file tools.
 - **Without a terminal** (`vigil run`) there is nobody to ask: `run_host` is offered only when a rule or the auto mode
   can let a command run, what is allowed runs, and what would be asked about is refused, with a line to the model.
 - **To see and to try:** `vigil rules` lists the rules in the order they are tried; `vigil rules check run_host "git
@@ -147,8 +154,9 @@ By default every host command and every web query is put before you. Three lists
 
 This is a convenience with brakes, not a wall. A pattern cannot know what a program does with its words; a script
 the model wrote runs as written, so in the auto mode `./deploy.sh` or `make` runs unasked, whatever is in it; file
-rules cover the file tools, not what a command writes. The built-in list catches the careless command, not a
-determined one. The wall is the sandbox: what must not touch the system belongs in `run`, and where web text was
+rules cover the file tools, not what a command writes; a deny rule names a program, and a program that vigil does
+not know can still start it in a way no rule sees. The built-in list catches the careless command, not a
+determined one: an independent review found a dozen ways around its first version, and there will be more. The wall is the sandbox: what must not touch the system belongs in `run`, and where web text was
 read vigil asks about every host command for that reason.
 
 ## Web access

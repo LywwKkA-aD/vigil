@@ -177,3 +177,45 @@ async def test_a_rule_can_ask_about_a_web_query_or_refuse_it(mock_server, tmp_pa
     assert asked(out)[0]["description"] == "your rule asks about it (web_search: *acme*)" and searx.queries == []
     out = await agent.ainvoke(Command(resume={out["__interrupt__"][0].id: {"type": "approve"}}), THREAD)
     assert searx.queries == ["Acme internal roadmap"] and "your rule denies it" in results(out, "web_search")[1]
+
+
+def test_always_is_offered_only_where_it_holds():
+    from vigil.ui.approval import decide, question
+    from vigil.web.tool import WEB_IN_CONTEXT
+
+    def said(request) -> str:
+        return "".join(text for _, text in question(request))
+
+    assert "a = always allow this exact command" in said({"name": "run_host", "args": {"command": "ls"}})
+    assert "a = send this session's queries" in said({"name": "web_search", "args": {"query": "x"}})
+    once = [{"name": "run", "args": {"command": "ls"}, "reason": "your rule asks about it (run: ls*)"},
+            {"name": "write_file", "args": {"file_path": "/a.tf"}, "reason": "your rule asks about it (write_file: *.tf)"},
+            {"name": "edit_file", "args": {"file_path": "/a"}},
+            {"name": "web_search", "args": {"query": "acme"}, "reason": "your rule asks about it (web_search: *acme*)"},
+            {"name": "run_host", "args": {"command": "ls"}, "reason": WEB_IN_CONTEXT}]
+    for request in once:                                  # the next call like it is asked about again: no promise of "always"
+        assert "a = " not in said(request) and "y = yes, n = no" in said(request), request
+        assert decide("a", request) == ({"type": "approve"}, None) == decide("y", request)        # nothing is kept for the session
+
+
+async def test_without_a_terminal_the_refusal_names_no_tool_it_is_not_about(mock_server, tmp_path):
+    from vigil.headless import run_task
+    srv = await mock_server([call("run", command="echo terraform apply"), {"content": "done"}])
+    config = Config.load(None, workspace=tmp_path, base_url=srv.url, check_ran_code=False, ask=["run: *terraform apply*"],
+                         allow=["run_host: ls *"], state_dir=tmp_path / "state")
+    await run_task(config, "go")
+    told = [m["content"] for m in srv.requests[-1]["messages"] if m["role"] == "tool"][0]
+    assert "this run has no terminal, so nobody can approve it" in told and "outside the sandbox" not in told
+    system = srv.requests[0]["messages"][0]["content"]
+    assert "run_host" in system and "nobody is there to approve" in system
+
+
+def test_checking_a_call_says_what_holds_whatever_the_rules_say(tmp_path, capsys):
+    from vigil.cli import main
+    (tmp_path / "v.toml").write_text("")
+    where = ["--config", str(tmp_path / "v.toml"), "--workspace", str(tmp_path), "--auto"]
+    assert main(["rules", "check", "web_search", "who owns 203.0.113.7", *where]) == 0
+    assert "a query that looks private is shown" in capsys.readouterr().out
+    assert main(["rules", "check", "run_host", "ls", *where]) == 0
+    assert "once web text is in the conversation" in capsys.readouterr().out
+    assert main(["rules", "check", "edit_file", "/a.md", *where]) == 0 and "web" not in capsys.readouterr().out

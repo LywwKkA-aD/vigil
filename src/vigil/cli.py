@@ -125,6 +125,10 @@ def _rules(cfg: Config, action: str, call: list[str]) -> int:
     said = {DENY: "refused", ASK: "asked about", ALLOW: "runs at once"}.get(verdict.decision) or ("asked about" if asked_anyway else "runs at once")
     why = verdict.why or ("no rule names it: the default" if not verdict.decision else "")
     print(f"{tool}: {text}\n{said} ({why})")
+    if tool == "web_search" and verdict.decision != DENY:
+        print("whatever the rules say: a query that looks private is shown first")
+    if tool == "run_host" and verdict.decision != DENY:
+        print("whatever the rules say: once web text is in the conversation, every host command is asked about")
     return 0
 
 

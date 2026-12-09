@@ -29,7 +29,7 @@ from vigil.hosttool import make_run, make_run_host, scratch
 from vigil.index.lookup import make_lookup
 from vigil.model import LocalChat, make_model, silent
 from vigil.prompts import system_prompt
-from vigil.refusal import NO_TERMINAL, REFUSED_AGAIN, REJECTED
+from vigil.refusal import NO_TERMINAL, NO_TERMINAL_CALL, REFUSED_AGAIN, REJECTED
 from vigil.sandbox import home_inside, kept_read_only, tool_dirs
 from vigil.repair import EmptyReply, ToolCallRepair
 from vigil.skilltool import make_skill_tool
@@ -92,7 +92,7 @@ def _refused_before(messages: list, call: dict) -> bool:
     refused = {m.tool_call_id for m in run if isinstance(m, ToolMessage)
                and m.additional_kwargs.get("lc_source") == _REFUSAL["lc_source"]
                and (m.additional_kwargs.get("lc_data") or {}).get("decision") == "reject"
-               and str(m.content).endswith((REJECTED, NO_TERMINAL, REFUSED_AGAIN))}
+               and str(m.content).endswith((REJECTED, NO_TERMINAL, NO_TERMINAL_CALL, REFUSED_AGAIN))}
     return any(c["id"] in refused and c["id"] != call["id"] and c["name"] == call["name"] and c["args"] == call["args"]
                for m in run if isinstance(m, AIMessage) for c in m.tool_calls)
 

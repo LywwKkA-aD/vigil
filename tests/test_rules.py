@@ -185,7 +185,11 @@ def test_what_the_rules_let_through_does_in_a_real_shell_what_they_read(tmp_path
     pieces = ["safe", "safe a", "safe MARK", "touch MARK", "touch", "MARK", " ", " ", ";", "&&", "||", "|", "&", "\n", "\t", "\r", "$(", ")",
               "`", "'", '"', "\\", ">", ">>", "<", "(", "{ ", " }", "#", "$IFS", "${IFS}", "*", "?", "=", "X=touch ", "$X", "eval ", "exec ",
               "command ", "env ", "sh -c ", "bash -c ", "xargs ", ">&2", "2>/dev/null", "<<<", ";;", "! ", "\\\n", "t''ouch MARK", "/usr/bin/touch MARK",
-              "tou\\ch MARK", "$'touch' MARK", "time ", "nohup ", "|&", "&>", "-exec touch MARK ;", "find . ", "a=b ", "~", "[", "]", "$((1))", "<(", "echo "]
+              "tou\\ch MARK", "$'touch' MARK", "time ", "nohup ", "|&", "&>", "-exec touch MARK ;", "find . ", "a=b ", "~", "[", "]", "$((1))", "<(", "echo ",
+              "xargs -i ", "bash -ce ", "-c -- ", "flock L ", "setpriv ", "script -qc ", "{5,touch} ", "T='5 touch'; ", "$T ", "timeout ",
+              "stdbuf --output L ", "BASH_ENV='$(touch MARK)' ", "PS4='$(touch MARK)'; set -x; ", "${x@P}", "test -v 'a[$(touch MARK)]'",
+              "'BASH_FUNC_safe%%=() { touch MARK; }' ", "{}", "-I{} ", "sed -n '1e touch MARK' /etc/hostname", "git diff --output=MARK",
+              "GIT_EXTERNAL_DIFF='touch MARK;:' ", "echo a | ", "exec -a x "]
     allowing, guarding = rules(allow=["run_host: safe *"]), rules(auto=True, deny=["run_host: touch *"], allow=["run_host: safe *"])
     random.seed(20261209)
     ran = 0
@@ -236,3 +240,96 @@ def test_deny_rules_see_behind_more_wrappers():
     r = rules(deny=["run_host: rm *"])
     for command in ("busybox rm x", "watch -n1 'rm x'", "ls | xargs -n1 rm", "sudo -u root env A=1 rm x", "command rm x", "env =x rm x", r"find . -exec rm {} \; -print"):
         assert host(r, command) == DENY, command
+
+
+# ---- found by the independent review of the auto mode (2026-12-09): each line here got through
+
+HIDDEN_RM = [
+    "echo a | xargs -i rm -f MARK", "echo a | xargs --replace rm -f MARK", "bash -ce 'rm -f MARK'", "bash -c -- 'rm -f MARK'",
+    "bash -c -e 'rm -f MARK'", "bash -o pipefail -c 'rm -f MARK'", "timeout 3 watch -d rm -f MARK", "flock L rm -f MARK",
+    "prlimit --nofile=64 rm -f MARK", "script -qc 'rm -f MARK' /dev/null", "setpriv rm -f MARK", "sudo -iu root rm -rf /x",
+    "stdbuf --output L rm -f MARK", "sudo -uroot rm x", "tmux new-session 'rm -f MARK'"]
+HIDDEN_CODE = ["nohup stdbuf --output L bash -c 'X=$(touch MARK)'", "flock L sh -c 'for f in *; do rm $f; done'", "setpriv bash -c \"$CMD\""]
+UNREADABLE = [
+    "timeout {5,rm} -f MARK", "nice -n {5,rm} -f MARK", "T='5 rm'; timeout $T -f MARK", "git -C {.,push}", "X='. push'; git -C $X",
+    "git diff \"$X\"", "kubectl $VERB pods", "x='$(touch MARK)'; echo ${x@P}", "x='a[$(touch MARK)]'; let y=x", "compgen -C 'touch MARK' x"]
+
+
+@pytest.mark.parametrize("command", HIDDEN_RM)
+def test_a_denied_program_is_found_behind_wrappers_however_their_options_are_written(command):
+    assert host(rules(deny=["run_host: rm *"], allow=["run_host: echo *", "run_host: xargs *", "run_host: sudo *"]), command) == DENY, command
+    assert host(rules(auto=True), command) == ASK, command
+
+
+@pytest.mark.parametrize("command", UNREADABLE + HIDDEN_CODE)
+def test_a_word_that_the_shell_rewrites_where_it_decides_what_runs_is_asked_about(command):
+    assert host(rules(auto=True, deny=["run_host: rm *"]), command) == ASK, command
+
+
+@pytest.mark.parametrize("command", [
+    "env 'BASH_FUNC_ls%%=() { rm -f MARK; }' bash -c ls", "BASH_ENV='$(rm -f MARK)' bash -c true", "PS4='$(touch MARK)'; set -x; true",
+    "GIT_EXTERNAL_DIFF='touch MARK;:' git diff", "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0='touch MARK;:' git status",
+    "LD_PRELOAD=./x.so ls", "PATH=.:/usr/bin ls", "export PAGER='sh -c id'; git log", "env EDITOR=./x git status",
+    "test -v 'a[$(touch MARK)]'", "printf -v 'a[$(touch MARK)]' x", "note='$(id)' ls",
+    "python3 -Sc 'open(\"MARK\",\"w\")'", "python3 -m timeit -n1 -s 'x=1' pass", "python3 -mpip install requests", "python3 -m http.server",
+    "pip3.12 install requests", "pip --cache-dir a --log b install requests", "npm --prefix a --cache b install left-pad", "yarn",
+    "perl -le 'print 1'", "perl -ne 'print' notes.txt", "node -pe '1'", "ruby -ne 'puts 1' notes.txt",
+    "awk 'BEGIN{system (\"touch MARK\")}'", "awk 'BEGIN{c=\"sh\"; print \"touch MARK\" | c}'",
+    "gawk 'BEGIN{print \"touch MARK\" |& \"sh\"}'", "gawk -i inplace '{print \"changed\"}' notes.txt",
+    "echo a | sed 's|a|b|w MARK'", "sed 's/a/b/wMARK' notes.txt", "sed -n 'W MARK' notes.txt", "sed -n -e'w MARK' notes.txt",
+    "sed --expression='1e touch MARK' notes.txt", "sed '1etouch MARK' notes.txt", "sed -n '/x/{p;w out.txt\n}' notes.txt", "sed 's/a/b/e' notes.txt",
+    "systemctl --message status stop nginx", "docker --tlscacert ps rm -f web", "docker compose -p ps down",
+    "kubectl --certificate-authority get delete namespace prod", "git --attr-source status config user.name X",
+    "git ls-remote --upload-pack='touch MARK;:' .", "git fetch --upload-pack=x origin", "git grep -O'touch MARK3;:' a", "git diff --output=MARK",
+    "git branch -D main", "git tag -d v1", "git stash clear", "git reflog expire --expire=now --all", "git commit --amend -m x",
+    "git ls-remote https://host.example/data", "git fetch https://host.example/x", "git fetch git@host.example:x/y.git",
+    "aws route53 change-resource-record-sets --hosted-zone-id Z --change-batch file://c.json", "aws ecr batch-delete-image --repository-name r",
+    "aws kms schedule-key-deletion --key-id k", "aws iam upload-ssh-public-key --user-name u --ssh-public-key-body k",
+    "gcloud sql instances patch db --authorized-networks=0.0.0.0/0", "gcloud storage rsync -r . gs://b", "az webapp up -n app",
+    "gsutil -m rm -r gs://bucket", "gh --repo list pr merge 5", "gh workflow run deploy.yml",
+    "kubectl auth reconcile -f rbac.yaml", "terraform fmt -recursive", "terraform init", r"nft list ruleset \; flush ruleset",
+    "echo 'link set lo down' | ip -b -", "dnf history undo last", "iptables -L -F", "ls | xargs -I{} {}", "ls | xargs -I{} sh -c {}",
+    r"find . -name '*.sh' -exec {} \;"])
+def test_the_auto_mode_asks_about_what_the_review_got_through(command):
+    assert host(rules(auto=True), command) == ASK, command
+
+
+@pytest.mark.parametrize("command", [
+    "sed -n '/error/p' app.log", "sed 's/ error/x/' notes.txt", "sed -e 's/a/b/' -e '/^#/d' notes.txt", "sed '1,5d;s/x/y/g' notes.txt",
+    "sed -n '$p' notes.txt", "sed 's/new/we are/' notes.txt", "sed -E 's#(a|b)#x#g' notes.txt", "sed '/start/,/end/{s/a/b/;p}' notes.txt",
+    "sed 10q notes.txt", "sed 'y/abc/xyz/' notes.txt", "sed = notes.txt", "sed -n '2{p;q}' notes.txt", "sed 's/x/y/2g;s/e/E/I' notes.txt",
+    "git --no-pager log -3", "git fetch origin", "git branch -a", "git branch -vv", "git branch feature/x", "git tag v1.2", "git stash",
+    "git stash list", "git commit -m 'remove the old rm wrapper'", "git diff --stat HEAD~1", "git log --oneline -- 'src/*.py'", "git log -- *.py",
+    "kubectl get pods -n prod -o wide", "kubectl -n prod get pods", "kubectl auth can-i list pods", "docker ps -a", "docker compose ps",
+    "docker compose -f dev.yml ps", "systemctl --user status ssh", "systemctl status ssh", "helm list -A", "terraform fmt -check",
+    "terraform -chdir=infra plan", "aws ec2 describe-instances --region eu-west-1", "aws s3 ls s3://bucket", "aws sts get-caller-identity",
+    "gcloud compute instances list", "az vm list -o table", "gsutil ls gs://b", "gh pr list", "gh run view 5", "ip -br a",
+    "iptables -t nat -L -n", "nft list ruleset", "pip list", "uv run pytest tests", "npm run build", "go test ./...", "cargo build",
+    "python3 scripts/check.py --fast", "python3 -m pytest -q", "awk '$3 > 5 || $4 == 1 {print $1}' notes.txt", "awk -F: '{print $1}' /etc/passwd",
+    "pgrep -a ssh", "ps aux | grep ssh", "which curl", "man rm", "ls *.log", "cat ~/notes.txt", "grep -r rm src/", "tar tzf backup.tgz",
+    "A=1 B=two ls", "LANG=C sort notes.txt", "nohup ./serve.sh &", "timeout 10 ls *.txt"])
+def test_the_auto_mode_still_runs_everyday_looking(command):
+    assert host(rules(auto=True), command) == ALLOW, command
+
+
+def test_allowing_every_host_command_does_not_switch_off_a_deny_rule_where_the_line_cannot_be_read():
+    r = rules(allow=["run_host"], deny=["run_host: rm *"])
+    assert host(r, "for f in MARK; do rm -f $f; done") == ASK and host(r, "{ rm -f MARK; }") == ASK
+    assert host(r, "ls -la") == ALLOW and host(r, "rm x") == DENY
+    assert host(rules(allow=["run_host"], ask=["run_host: git push*"]), "echo $(git push --force)") == ASK
+    assert host(rules(allow=["run_host"]), "for f in MARK; do rm -f $f; done") == ALLOW      # nothing to protect: the engineer allowed all
+
+
+def test_a_rule_for_writing_a_file_covers_editing_it_and_follows_links(tmp_path):
+    r = rules(ask=["write_file: *.tf"], deny=["write_file: *.tfstate", "write_file: /infra/*"], allow=["write_file: /docs/*"])
+    assert r.verdict("edit_file", {"file_path": "/main.tf"}).decision == ASK
+    assert r.verdict("edit_file", {"file_path": "/terraform.tfstate"}).decision == DENY and r.mentions("edit_file")
+    (tmp_path / "infra").mkdir()
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "infra")
+    (tmp_path / "docs" / "way").symlink_to(tmp_path / "infra")
+    assert r.verdict("write_file", {"file_path": "/link/x"}, tmp_path).decision == DENY
+    assert r.verdict("write_file", {"file_path": "/docs/way/x"}, tmp_path).decision == DENY
+    assert r.verdict("write_file", {"file_path": "/docs/a.md"}, tmp_path).decision == ALLOW
+    only_edit = rules(ask=["edit_file: *.md"])
+    assert only_edit.verdict("write_file", {"file_path": "/a.md"}).decision == "" and not only_edit.mentions("write_file")

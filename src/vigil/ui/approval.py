@@ -15,18 +15,29 @@ from vigil.ui.render import REJECTED  # noqa: F401 - the answer the model gets f
 from vigil.ui.sanitize import reveal, sanitize, shorten_blanks
 from vigil.ui.theme import Look
 from vigil.ui.theme import look as _look
-from vigil.web import SEARCH, WEB_ALLOW
+from vigil.web import SEARCH, WEB_ALLOW, WEB_IN_CONTEXT
 
 QUESTION = "  y = yes, n = no, a = always allow this exact command in this session, or type a note for the model: "
 QUESTION_QUERY = "  y = yes, n = no, a = send this session's queries without asking, or type a note for the model: "
+QUESTION_ONCE = "  y = yes, n = no, or type a note for the model: "
 TITLE = " needs your approval "
 BOX_WIDTH = 40          # narrower than this, a bar in front of the lines instead of a box
+
+
+def _asked(request: dict | None) -> str:
+    """The question whose "a" keeps its word: where the next call like this one would be asked about again (a rule of
+    the engineer asks, web text is in the conversation, a file is written), there is no "a"."""
+    name = (request or {}).get("name", "run_host")
+    reason = str((request or {}).get("reason") or "")
+    if reason.startswith("your rule ") or reason == WEB_IN_CONTEXT or name not in ("run_host", SEARCH):
+        return QUESTION_ONCE
+    return QUESTION_QUERY if name == SEARCH else QUESTION
 
 
 def question(request: dict | None = None) -> list[tuple[str, str]]:
     """The question for this request, with the keys picked out in the core tone."""
     pieces: list[tuple[str, str]] = []
-    for part in (QUESTION_QUERY if request and request.get("name") == SEARCH else QUESTION).split(", "):
+    for part in _asked(request).split(", "):
         key, sep, rest = part.partition(" = ")
         pieces += [("class:key", key), ("class:dim", sep + rest + ", ")] if sep else [("class:dim", part)]
     return pieces
@@ -142,6 +153,8 @@ def decide(answer: str, request: dict) -> tuple[dict, str | None] | None:
     if low in ("y", "yes"):
         return {"type": "approve"}, None
     if low in ("a", "always"):
+        if _asked(request) == QUESTION_ONCE:
+            return {"type": "approve"}, None              # "always" is not on offer here: a yes for this call, nothing kept
         args = request["args"] if isinstance(request["args"], dict) else {}
         if request["name"] == SEARCH:
             return {"type": "approve"}, WEB_ALLOW

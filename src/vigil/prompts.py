@@ -49,7 +49,7 @@ _RUN_HOST = """\
 """
 _RUN_HOST_RULES = """\
 - run_host: run a command outside the sandbox, with network and the engineer's credentials. The engineer's rules decide
-  which calls run at once, which are shown for approval first and which are refused. Use it only when the task needs
+  which calls run at once, which need approval first (refused when nobody is there to approve) and which are refused. Use it only when the task needs
   the real system (kubectl, ssh, git push, curl).
 """
 _LOOKUP = """\
