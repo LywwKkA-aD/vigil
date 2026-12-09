@@ -32,6 +32,7 @@ KEEP = 0.2                             # share of the context that the recent me
 RESULT_CHARS = 2000                    # how much of one tool result the summariser sees
 REQUEST_CHARS = 8000                   # a request is attached again after a summary up to this length at least,
 REQUEST_SHARE = 0.05                   # and up to this share of the context (3 characters to a token)
+REQUEST_MOST = 0.25                    # but never more than this share: a small context must hold summary and request
 CUT_REQUEST = "\n[… the request goes on; it was cut here to save context]"
 WORTH = 1000                           # tokens: a smaller part is not replaced, its summary would not be shorter
 TRIM_TO = 0.5                          # share of the context that dropping old thinking must reach, or summarise
@@ -72,12 +73,24 @@ CLOSING = ("\n\n[The record ends here.]\nWrite the summary of the record above n
 NOT_A_SUMMARY = ("That was not the summary: it went on with the work, or it has no sections. Nothing can be run here. "
                  "Write the summary of the record now, as plain text with the six sections REQUEST, DONE, FILES, FACTS, "
                  "FAILED, OPEN.")
-_SECTION = re.compile(r"^[\s#*>_-]*(REQUEST|DONE|FILES|FACTS|FAILED|OPEN)\b", re.M)
+LEFT_OUT = "[a tool call written here was left out of the summary]"
+ECHO_CHARS = 500                       # how much of a reply that was no summary goes back with the second ask
+FALLBACK_WORDS = 100                   # a second reply without the sections is still used from this many words of text
+# A label starts a line, in whatever dress the model gives it (1. REQUEST:, **Request:**, [REQUEST], | REQUEST |), or
+# stands in capitals with its colon inside a paragraph.
+_AT_LINE = re.compile(r"^[^\w\n]*(?:\d+[.)][^\w\n]*)?(request|done|files|facts|failed|open)\b", re.M | re.I)
+_INLINE = re.compile(r"\b(REQUEST|DONE|FILES|FACTS|FAILED|OPEN):")
 
 
 def is_summary(text: str) -> bool:
     """Whether a reply to the summary request is a summary: it has at least three of the six sections."""
-    return len(set(_SECTION.findall(text))) >= 3
+    return len({label.upper() for label in _AT_LINE.findall(text)} | set(_INLINE.findall(text))) >= 3
+
+
+def _plain(text: str) -> bool:
+    """A long text with no step of work in it. A second reply like that is used even without the sections: a model
+    that never writes the labels in a form read here must not leave a session that cannot be compacted."""
+    return len(text.split()) >= FALLBACK_WORDS and "<tool_call>" not in text and "<function=" not in text
 
 
 def _text(content) -> str:
@@ -225,20 +238,27 @@ async def compact(messages: list[AnyMessage], model, cfg: Config, session_id: st
         return None
     replaced, kept = messages[:start], messages[start:]
     record = _record(replaced, RESULT_CHARS)
-    limit = int(cfg.context_tokens * 0.6) * 3                     # characters; the summary request must fit as well
+    # characters; the summary request must fit as well, and so must a second ask
+    limit = int(cfg.context_tokens * 0.6) * 3 - len(CLOSING) - ECHO_CHARS - len(NOT_A_SUMMARY)
     if len(record) > limit:
         record = record[:limit // 3] + "\n\n[… the middle of the record is left out here …]\n\n" + record[-2 * limit // 3:]
     asked = [SystemMessage(INSTRUCTIONS), HumanMessage(record + CLOSING)]
+    second = False
     try:
         reply = await model.ainvoke(asked, SIDE)
-        if not is_summary(_text(reply.content)) and not reply.additional_kwargs.get("vigil_cut_off"):
-            said = _text(reply.content).strip()[:RESULT_CHARS] or "(nothing)"
+        # what counts is the text without a step of work at its end: sections inside a tool call are not a summary
+        if not is_summary(without_trailing_calls(_text(reply.content))):
+            said = _text(reply.content).strip()[:ECHO_CHARS] or "(nothing)"
             reply = await model.ainvoke([*asked, AIMessage(said), HumanMessage(NOT_A_SUMMARY)], SIDE)
+            second = True
     except Exception as problem:       # noqa: BLE001 - whatever went wrong, the conversation stays as it is
         raise RuntimeError(f"the summary request failed: {type(problem).__name__}: {problem}") from problem
-    summary = without_trailing_calls(_text(reply.content))     # a step of work written after the summary is not part of it
-    if not is_summary(summary) or reply.additional_kwargs.get("vigil_cut_off"):
+    whole = _text(reply.content).strip()
+    summary = without_trailing_calls(whole)
+    if not (is_summary(summary) or second and _plain(summary)) or reply.additional_kwargs.get("vigil_cut_off"):
         raise RuntimeError("the model gave no usable summary")
+    if summary != whole:
+        summary += "\n" + LEFT_OUT
     try:
         path = _save(cfg, session_id, _record(replaced, None))
     except OSError as problem:         # a full disk, a folder that cannot be written: nothing has been changed
@@ -252,7 +272,7 @@ async def compact(messages: list[AnyMessage], model, cfg: Config, session_id: st
     # (after the first one it lives only in the head of the earlier summary), and is kept for /retry.
     replaced_request = None if any(is_request(m) for m in kept) else latest_request(replaced)
     if replaced_request:
-        most = max(REQUEST_CHARS, int(cfg.context_tokens * REQUEST_SHARE) * 3)
+        most = min(max(REQUEST_CHARS, int(cfg.context_tokens * REQUEST_SHARE) * 3), int(cfg.context_tokens * REQUEST_MOST) * 3)
         cut = replaced_request if len(replaced_request) <= most else replaced_request[:most] + CUT_REQUEST
         text += "\n\nThe engineer's latest request, word for word:\n" + cut
     head = HumanMessage(text, additional_kwargs={SUMMARY: True, **({FILES: files} if files else {}),

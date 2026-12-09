@@ -5,7 +5,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from tests.test_session import call, collect, config
 from vigil.checks import NOTE, RUN_IT
-from vigil.compact import CLOSING, NOT_A_SUMMARY, REQUEST, compact, is_summary, split
+from vigil.compact import CLOSING, LEFT_OUT, NOT_A_SUMMARY, REQUEST, compact, is_summary, split
 from vigil.model import make_model
 from vigil.sandbox import sandbox_available
 from vigil.session import Session
@@ -178,8 +178,8 @@ async def compact_directly(srv, tmp_path, messages, **kw):
 
 async def test_vigil_notes_are_labelled_as_notes_and_not_as_the_engineers_words(mock_server, tmp_path):
     srv = await mock_server([{"content": SUMMARY}])
-    history = [HumanMessage("write a parser"), AIMessage("a" * 4000), HumanMessage(RUN_IT, additional_kwargs={NOTE: "ran_code"}),
-               AIMessage("b" * 4000), HumanMessage("next request"), AIMessage("ok")]
+    history = [HumanMessage("write a parser"), AIMessage("a" * 3000), HumanMessage(RUN_IT, additional_kwargs={NOTE: "ran_code"}),
+               AIMessage("b" * 3000), HumanMessage("next request"), AIMessage("ok")]      # short enough to be sent whole
     await compact_directly(srv, tmp_path, history)
     system, record = (m["content"] for m in srv.requests[0]["messages"])
     assert "ENGINEER:\nwrite a parser" in record and "VIGIL NOTE:\n" + RUN_IT in record
@@ -454,4 +454,74 @@ async def test_a_step_of_work_written_after_a_summary_is_cut_off_and_the_summary
     srv = await mock_server([{"content": LABELLED + "\n\n" + WORK_NOT_SUMMARY}])
     _, (update, _) = await compact_directly(srv, tmp_path, [HumanMessage("count the failed logins"), AIMessage("a" * 6000),
                                                            AIMessage("b" * 6000)])
-    assert LABELLED in update[1].content and "<tool_call>" not in update[1].content and len(srv.requests) == 1
+    assert LABELLED + "\n" + LEFT_OUT in update[1].content and "<tool_call>" not in update[1].content and len(srv.requests) == 1
+
+
+@pytest.mark.parametrize("form", ["1. REQUEST:\nx\n2. DONE:\ny\n3. OPEN:\nz", "**1. REQUEST:**\nx\n**2. DONE:**\ny\n**3. FILES:**\nz",
+                                  "**Request:**\nx\n**Done:**\ny\n**Open:**\nz", "[REQUEST]\nx\n[DONE]\ny\n[OPEN]\nz",
+                                  "`REQUEST`\nx\n`FACTS`\ny\n`OPEN`\nz", "| REQUEST | x |\n| DONE | y |\n| OPEN | z |",
+                                  "• REQUEST: x\n• DONE: y\n— OPEN: z", "REQUEST: audit the fleet. DONE: none. OPEN: sshd on web-03."])
+def test_other_ways_a_model_writes_the_section_labels_count_too(form):
+    assert is_summary(form)
+
+
+def test_a_few_words_of_work_that_happen_to_start_like_labels_are_not_a_summary():
+    assert not is_summary("Done. Next I open the file and check the request log.")
+    assert not is_summary("Open questions remain.\nFiles are listed below:\n/etc/ssh/sshd_config")
+
+
+LONG_PLAIN = ("Инженер просил проверить парк серверов. " + "Установлено: на web-03 включён X11Forwarding, остальное в норме. " * 20
+              + "Осталось написать report.json.")
+
+
+async def test_a_second_reply_without_the_sections_is_used_when_it_is_long_text_so_a_session_cannot_get_stuck(mock_server, tmp_path):
+    # a model that never writes the labels the way vigil reads them must not leave a session that cannot be compacted
+    srv = await mock_server([{"content": LONG_PLAIN}, {"content": LONG_PLAIN}])
+    _, (update, _) = await compact_directly(srv, tmp_path, [HumanMessage("проверь парк"), AIMessage("a" * 6000), AIMessage("b" * 6000)])
+    assert LONG_PLAIN in update[1].content and len(srv.requests) == 2
+
+
+@pytest.mark.parametrize("second", ["Next I will read baseline.md.", WORK_NOT_SUMMARY, LONG_PLAIN + "\n" + WORK_NOT_SUMMARY + "\nand then more"])
+async def test_a_second_reply_that_is_short_or_carries_a_step_of_work_is_never_used(mock_server, tmp_path, second):
+    srv = await mock_server([{"content": WORK_NOT_SUMMARY}, {"content": second}])
+    with pytest.raises(RuntimeError, match="no usable summary"):
+        await compact_directly(srv, tmp_path, [HumanMessage("count the failed logins"), AIMessage("a" * 6000), AIMessage("b" * 6000)])
+
+
+async def test_sections_that_stand_only_inside_a_tool_call_do_not_count_and_the_summary_is_asked_again(mock_server, tmp_path):
+    inside = ("I will save the summary.\n<tool_call>\n<function=write_file>\n<parameter=file_path>\n/notes.md\n</parameter>\n"
+              "<parameter=content>\n" + LABELLED + "\n</parameter>\n</function>\n</tool_call>")
+    srv = await mock_server([{"content": inside}, {"content": LABELLED}])
+    _, (update, _) = await compact_directly(srv, tmp_path, [HumanMessage("count the failed logins"), AIMessage("a" * 6000),
+                                                           AIMessage("b" * 6000)])
+    assert LABELLED in update[1].content and "write_file" not in update[1].content and len(srv.requests) == 2
+
+
+async def test_a_step_of_work_that_was_cut_off_at_the_token_limit_is_asked_again_too(mock_server, tmp_path):
+    srv = await mock_server([{"content": WORK_NOT_SUMMARY[:60], "finish_reason": "length"}, {"content": LABELLED}])
+    _, (update, _) = await compact_directly(srv, tmp_path, [HumanMessage("count the failed logins"), AIMessage("a" * 6000),
+                                                           AIMessage("b" * 6000)])
+    assert LABELLED in update[1].content and len(srv.requests) == 2
+
+
+async def test_a_summary_cut_off_at_the_token_limit_is_not_used(mock_server, tmp_path):
+    srv = await mock_server([{"content": LABELLED, "finish_reason": "length"}])
+    with pytest.raises(RuntimeError, match="no usable summary"):
+        await compact_directly(srv, tmp_path, [HumanMessage("count the failed logins"), AIMessage("a" * 6000), AIMessage("b" * 6000)])
+
+
+async def test_the_second_ask_still_fits_a_small_context(mock_server, tmp_path):
+    srv = await mock_server([{"content": "x " * 3000}, {"content": LABELLED}])
+    await compact_directly(srv, tmp_path, [HumanMessage("count the failed logins"), *[AIMessage(c * 3000) for c in "abcdefgh"]])
+    sent = sum(len(m["content"]) for m in srv.requests[1]["messages"])
+    assert sent / 3 + 400 <= 4000, sent                                  # context_tokens=4000, max_tokens=400
+
+
+async def test_a_request_is_attached_again_up_to_a_quarter_of_a_small_context_at_most(mock_server, tmp_path):
+    # 8000 characters are two thirds of a context of 4000 tokens: summary plus request would not fit again
+    srv = await mock_server([{"content": LABELLED}])
+    request = "Audit the fleet. " + "x" * 5000 + " THE END"
+    _, (update, _) = await compact_directly(srv, tmp_path, [HumanMessage(request), AIMessage("a" * 6000), AIMessage("b" * 6000)])
+    head = update[1]
+    assert "THE END" not in head.content and "the request goes on" in head.content and head.content.count("x") <= 3000
+    assert head.additional_kwargs[REQUEST] == request
