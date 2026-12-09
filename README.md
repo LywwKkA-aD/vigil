@@ -8,12 +8,12 @@
 **A terminal agent for DevSecOps work on a local model.**<br>
 Commands run in a sandbox without network; a command outside it runs only after you approve its exact text.
 
-[![version 0.2.2](https://img.shields.io/badge/version-0.2.2-FF8204)](pyproject.toml)
+[![version 0.3.0](https://img.shields.io/badge/version-0.3.0-FF8204)](pyproject.toml)
 [![licence MIT](https://img.shields.io/badge/licence-MIT-5C5C6B)](LICENSE)
 [![Python 3.13+](https://img.shields.io/badge/python-3.13%2B-5C5C6B)](pyproject.toml)
 [![platform Linux](https://img.shields.io/badge/platform-Linux-5C5C6B)](#requirements)
 [![model local](https://img.shields.io/badge/model-local-FF8204)](#requirements)
-[![tests 1221 passing, local run](https://img.shields.io/badge/tests-1221%20passing%20%28local%20run%29-44BA82)](#tests)
+[![tests 1888 passing, local run](https://img.shields.io/badge/tests-1888%20passing%20%28local%20run%29-44BA82)](#tests)
 
 [User guide](docs/guide.md) · [Design](docs/design.md) · [Retrieval measurement](docs/retrieval-measurement.md)
 
@@ -286,13 +286,14 @@ makes the kernel kill a process for its memory limit (the desktop may show a war
 `src/vigil/sandbox.py`. `uv run pytest -m live` runs against the real embedding server.
 
 > [!NOTE]
-> No CI runs for this repository. The "1221 passing" badge is the count of a local run of `uv run pytest -q` at
-> version 0.2.2; run the tests yourself before relying on a commit.
+> No CI runs for this repository. The "1888 passing" badge is the count of a local run of `uv run pytest -q` at
+> version 0.3.0; run the tests yourself before relying on a commit.
 
 ## Status, licence, credits
 
-Version 0.2.2. Built and tested: the core, the terminal, context compaction, long runs, instruction files, skills,
-hints and answer checks, the connection to a remote model machine and the document index. `tools/live_check.py` and
+Version 0.3.0. Built and tested: the core, the terminal, context compaction, long runs, instruction files, skills,
+hints and answer checks, the connection to a remote model machine and the document index. New in 0.3.0 and less
+worn in: web access (`--web`) and the rules with the auto mode (`--auto`); both are off unless you ask for them. `tools/live_check.py` and
 `tools/live_soak.py` walk through the terminal program on a real model. The project is young: expect changes.
 
 MIT, see [LICENSE](LICENSE). Contributors: see [CONTRIBUTORS.md](CONTRIBUTORS.md).
