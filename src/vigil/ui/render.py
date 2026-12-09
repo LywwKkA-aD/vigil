@@ -37,7 +37,8 @@ _SET_ASIDE = re.compile(r"Tool result too large, the result of this tool call \S
                         r"(\S+)\n.*?\nHere is a preview[^\n]*:\n\n(.*)", re.S)
 _NUMBERED = re.compile(r"^\d+(?:\.\d+)?  |^\.\.\. \[(\d+) lines truncated\] \.\.\.$", re.M)
 _SUMMARY_KEY = {"run": "command", "run_host": "command", "read_file": "file_path", "write_file": "file_path",
-                "edit_file": "file_path", "ls": "path", "glob": "pattern", "grep": "pattern", "lookup": "query"}
+                "edit_file": "file_path", "ls": "path", "glob": "pattern", "grep": "pattern", "lookup": "query",
+                "web_search": "query", "web_fetch": "source"}
 
 
 @dataclass

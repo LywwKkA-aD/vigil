@@ -81,7 +81,7 @@ Each of these is described with its settings in the [user guide](docs/guide.md);
 | A systemd user session | for the sandbox's memory limit (`sandbox_memory_mb`) |
 
 > [!NOTE]
-> vigil is not on PyPI; you run it from a clone with uv. There is no web access for the model yet.
+> vigil is not on PyPI; you run it from a clone with uv. Web access for the model is off unless you start a session with `--web`; `vigil web install` sets up the search server it needs ([guide](docs/guide.md#web-access)).
 
 ## Install and first run
 
@@ -185,6 +185,11 @@ check_requirements = false       # a second look at the answer, two short side r
 instructions = "all"             # all | user | off: instruction files
 skills = "all"                   # all | builtin | off
 
+# web access (off unless a session is started with --web)
+web = false                      # true: every session may search the web and read pages
+searxng_url = ""                 # empty: vigil's own SearXNG (`vigil web install`); or the address of yours
+web_confirm = "ask"              # ask | session: show every query first, or only those that look private
+
 # the interface and the machines
 theme = "ember"                  # ember | ember-light | terminal
 remote = "none"                  # or a host alias from ~/.ssh/config: the machine that serves the models
@@ -220,7 +225,8 @@ versions are there. Details: [user guide, What the model can do](docs/guide.md#w
 
 `vigil doctor` checks, one line each: Python, the sandbox (starts, has no network, cannot write outside the
 workspace, limits), ripgrep, the sandbox tools, the state directory, the workspace, tracing being off, the remote
-machine, the model and embedding servers, the document index, instruction files and skills. A message at a failure
+machine, the model and embedding servers, the search server (when set), the document index, instruction files and
+skills. A message at a failure
 says what happened and what to do; a Python traceback on screen is a bug, please report it.
 
 ## Document index

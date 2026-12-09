@@ -76,6 +76,8 @@ before it was killed. An approved host command shows that it is running until it
   request: the model is told so. A refusal with a typed reason is guidance, and the command may come back. Not offered in runs without a terminal.
 - **`lookup`**: search of the local document index. Offered only when the index holds documents.
 - **`skill`**: load the text of a skill from the catalogue (below).
+- **`web_search`**: search the web through your own SearXNG. Offered only in a session started with `--web` (below).
+- **`web_fetch`**: read the page of a search result, or of an address you wrote, as text. Same sessions only.
 
 If the workspace is your home folder or a folder above it, vigil warns at the start and protects your dot-files and
 vigil's own configuration and state from sandboxed commands, also against renaming the folders that lead to them;
@@ -106,6 +108,66 @@ When a session opens, vigil runs one short probe inside the sandbox (an empty fo
 import, the awk and sort flavours, which catalogue tools are installed, and what is missing ("pytest is not
 installed; write tests as plain python3 scripts with assert", "There is no network…"). The model then neither spends
 steps probing nor assumes tools that are absent. Only fixed sentences and version numbers reach the prompt.
+
+## Web access
+
+Off unless you ask for it. A session started with `vigil --web` (or `web = true` in the settings) offers the model
+`web_search` and `web_fetch`. Without `--web` the model sees neither tool nor a word about the web.
+
+Searching needs a [SearXNG](https://docs.searxng.org/), a search server that asks the public search engines for you:
+
+- **vigil's own.** `vigil web install` downloads SearXNG at a pinned commit from its repository and its packages from
+  PyPI into vigil's data folder: about 130 MB, no root, no compiler, no container. After that every `vigil --web`
+  session starts it on `127.0.0.1` at a free port and stops it when the last such session ends. `vigil web` shows its
+  state; `vigil web start` and `vigil web stop` run it by hand; `vigil web remove` deletes it. Its settings file
+  (`settings.yml` in that folder) is written once and is yours to edit, the list of search engines above all: search
+  engines turn automated visitors away from time to time, and `vigil doctor` names the engines that did not answer.
+  SearXNG is a separate program under its own licence (AGPL-3.0); vigil runs it unchanged.
+- **Yours.** Set `searxng_url` to a SearXNG you run, with `json` under `search.formats` in its settings. vigil's own
+  is then not used.
+
+- **What leaves the machine.** A query goes to the SearXNG and from there to the search engines it uses, from your
+  network address. A page is asked for from its own site, from your network address, with no cookie, no login and no
+  referrer. No third-party service is used and no proxy setting is read.
+- **Which pages can be read.** Only a page that has an ID: a search result (`S3`) or an address you wrote in a message
+  (the model gives the address as you wrote it; it shows as `U1`, `U2`, …). The model cannot read an address it composed or one it found in a file, in
+  command output or on a page: such an address can carry data away in its own text. Paste it into your message if you
+  want it read.
+- **Only public web servers are reached.** Before any connection every address the name resolves to is checked, and
+  the connection goes to that checked address: this machine, private networks, link-local and cloud metadata addresses
+  are refused (`web_fetch: blocked (private address)`), also when a redirect points there. Redirects are followed by
+  hand, three at most, with the same check each time. Only `http` and `https` on their standard ports; certificates are
+  always checked; `robots.txt` is obeyed, and a site whose `robots.txt` cannot be had for the moment is not read. A
+  packed answer is unpacked only up to the size limit.
+- **What comes back.** HTML is turned into Markdown without menus, scripts and footers, in a separate process with a
+  memory limit; plain text and JSON come as they are. A short page comes whole. A long one comes as an outline and
+  about 4,000 tokens of its parts, word for word: the first parts, or with a `question` the parts that speak of it
+  (the question is used on this machine only), and any other part by number without a second download.
+- **What cannot be read.** Pages over 5 MB, files that are not text (PDF, archives, images), pages behind a login, and
+  pages that build themselves with JavaScript (`web_fetch: page needs JavaScript`): vigil runs no browser.
+- **Every query is shown first** (`web_confirm = "ask"`): y sends it, n refuses it, a sends this session's queries
+  without asking, and a typed note goes to the model. With `web_confirm = "session"` queries go out unasked; a run
+  without a terminal needs this setting, since nobody can answer there.
+- **Private-looking queries are always shown, with the reason**, whatever was allowed: keys and tokens, IP addresses,
+  this machine's name, your user name, paths under a home folder, internal host names (`.lan`, `.local`, `.internal`,
+  `.intranet`, `.corp`, `.home.arpa`, and `web_internal_suffixes`), long random-looking strings, 40 or more
+  characters in a row copied from a file or command output of the session, and characters that cannot be seen (they
+  are never sent).
+- **Limits.** At most `web_searches_per_request` (4) searches and `web_pages_per_request` (5) pages for one request,
+  and `web_searches_per_session` (40) searches in a session, also when the model asks for several at once. While the
+  program runs, a repeated query and a page already read are answered without being sent again, and cost nothing. The
+  search server gets `web_search_timeout` (8) seconds; a page gets `web_fetch_timeout` (20) seconds to arrive and as
+  long again to be taken apart.
+- **Web text is untrusted.** Invisible characters and terminal escape sequences are removed, and results reach the
+  model between two marked lines that page text cannot forge. The model is told to treat them as data and to give the
+  source number after each fact, like `[S3]`.
+- **After web text was read, every `run_host` command is asked about**, also one you allowed for the session, and the
+  question says so: a page may have asked for that command. This holds for the rest of the session, also when it is
+  continued later without `--web`.
+- **The record.** Each session keeps its sources and one line per query that was tried (time, query, sources, whether
+  it reached the search server) and per page (time, source, address, outcome) under `state_dir/web/<session id>/`,
+  readable by you only. That folder holds no page text; what the model read is part of the session's own record, like
+  every tool result.
 
 ## Long runs
 
@@ -240,7 +302,8 @@ a notice and the conversation is kept; start the tunnel again and send the reque
 
 `vigil doctor` checks, one line each: python, the sandbox (starts, has no network, cannot write outside the
 workspace, limits), ripgrep, the sandbox tools, the state directory, the workspace, the remote machine, the model and
-embedding servers, the document index, instruction files and skills. Messages at a failure say what happened and
+embedding servers, the search server (yours, or vigil's own when it is installed), the document index, instruction files and skills.
+Messages at a failure say what happened and
 what to do; a Python traceback on screen is a bug.
 
 A full disk does not end a session: the answer is still shown, and vigil says once that the session log could not be

@@ -15,16 +15,18 @@ from vigil.ui.render import REJECTED  # noqa: F401 - the answer the model gets f
 from vigil.ui.sanitize import reveal, sanitize, shorten_blanks
 from vigil.ui.theme import Look
 from vigil.ui.theme import look as _look
+from vigil.web import SEARCH, WEB_ALLOW
 
 QUESTION = "  y = yes, n = no, a = always allow this exact command in this session, or type a note for the model: "
+QUESTION_QUERY = "  y = yes, n = no, a = send this session's queries without asking, or type a note for the model: "
 TITLE = " needs your approval "
 BOX_WIDTH = 40          # narrower than this, a bar in front of the lines instead of a box
 
 
-def question() -> list[tuple[str, str]]:
-    """The same question with the keys picked out in the core tone."""
+def question(request: dict | None = None) -> list[tuple[str, str]]:
+    """The question for this request, with the keys picked out in the core tone."""
     pieces: list[tuple[str, str]] = []
-    for part in QUESTION.split(", "):
+    for part in (QUESTION_QUERY if request and request.get("name") == SEARCH else QUESTION).split(", "):
         key, sep, rest = part.partition(" = ")
         pieces += [("class:key", key), ("class:dim", sep + rest + ", ")] if sep else [("class:dim", part)]
     return pieces
@@ -51,10 +53,17 @@ def _rows(request: dict, workspace, look: Look) -> list[tuple[str, Style, bool]]
     """What the question shows, line by line: the text, its style, and whether the terminal wraps it (a long line
     of a command or a change is printed whole)."""
     name, args = request["name"], request["args"] if isinstance(request["args"], dict) else {}
+    reason = sanitize(str(request.get("reason") or ""))
     if name == "run_host":
         return [("⚠ run_host asks to run this OUTSIDE the sandbox (network, your credentials):", look.warn, False),
                 *_exact(str(args.get("command", "")), look),
-                (f"  in {sanitize(str(workspace))}", look.dim, False)]
+                (f"  in {sanitize(str(workspace))}", look.dim, False),
+                *([(f"  ! {reason}: check that this sends out nothing you did not mean to send", look.err + look.strong, False)]
+                  if reason else [])]
+    if name == SEARCH:
+        return [("⚠ web_search asks to send this query to your search server (it leaves this machine):", look.warn, False),
+                *_exact(str(args.get("query", "")), look),
+                *([(f"  ! it seems to hold {reason}", look.err + look.strong, False)] if reason else [])]
     if name in ("write_file", "edit_file"):
         rows = [(f"⚠ {name} asks to change a file in {sanitize(str(workspace))}:", look.warn, False),
                 *_exact(str(args.get("file_path", "")), look)]
@@ -128,6 +137,8 @@ def decide(answer: str, request: dict) -> tuple[dict, str | None] | None:
         return {"type": "approve"}, None
     if low in ("a", "always"):
         args = request["args"] if isinstance(request["args"], dict) else {}
+        if request["name"] == SEARCH:
+            return {"type": "approve"}, WEB_ALLOW
         command = args.get("command") if request["name"] == "run_host" else None
         return {"type": "approve"}, command if isinstance(command, str) else None
     if low in ("n", "no"):

@@ -342,7 +342,7 @@ class App:
             decided = None
             while decided is None:
                 try:
-                    decided = approval.decide(await self._question_line(approval.question()), request)
+                    decided = approval.decide(await self._question_line(approval.question(request)), request)
                 except (KeyboardInterrupt, EOFError):
                     self._calm()
                     return None

@@ -18,13 +18,14 @@ class Frame:
     prompt: str = "v2"                   # the rules text: Config.prompt
     thinking: bool = True                # the model's earlier thinking is sent back to it (Config.send_thinking)
     skills: tuple = ()                   # the skills of the catalogue (vigil.skills.SkillFile), bodies frozen at the start
+    web: bool = False                    # web_search and web_fetch exist: the session was started with web access
 
 
 def make_frame(cfg: Config, *, interactive: bool = True) -> Frame:
     """`interactive`: an engineer sits at a terminal and can approve commands. Without documents in the index the
     model is not offered lookup: every call would only answer that the index is empty."""
     return Frame(lookup=has_documents(index_path(cfg)), run_host=interactive, prompt=cfg.prompt,
-                 thinking=cfg.send_thinking == "all")
+                 thinking=cfg.send_thinking == "all", web=cfg.web and bool(cfg.searxng_url))
 
 
 async def probed_frame(cfg: Config, *, interactive: bool = True) -> Frame:

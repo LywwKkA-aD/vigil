@@ -54,3 +54,43 @@ def test_a_command_with_invisible_characters_is_shown_escaped_too():
 def test_a_workspace_name_cannot_carry_terminal_sequences():
     out = shown(REQUEST, workspace="/work/\x1b]0;owned\x07proj")
     assert "\x1b" not in out and "/work/proj" in out
+
+
+QUERY = {"type": "approval_request", "id": "i3", "name": "web_search", "args": {"query": "who owns 203.0.113.77"},
+         "reason": "an IP address"}
+
+
+def test_a_search_query_is_shown_with_where_it_goes_and_what_looks_private():
+    out = shown(QUERY)
+    assert "who owns 203.0.113.77" in out and "leaves this machine" in out and "it seems to hold an IP address" in out
+    assert "seems to hold" not in shown({**QUERY, "reason": ""}) and "OUTSIDE the sandbox" not in out
+
+
+def test_a_host_command_after_web_text_carries_a_warning():
+    out = shown({**REQUEST, "reason": "web text is in this conversation"})
+    assert "web text is in this conversation" in out and "kubectl get pods -A" in out
+    assert "web text" not in shown(REQUEST)
+
+
+def test_always_for_a_query_allows_the_sessions_queries_and_the_question_says_so():
+    from vigil.ui.approval import QUESTION, question
+    from vigil.web.tool import WEB_ALLOW
+    assert decide("a", QUERY) == ({"type": "approve"}, WEB_ALLOW)
+    asked = "".join(text for _, text in question(QUERY))
+    assert "a = send this session's queries without asking" in asked and "exact command" not in asked
+    assert "".join(text for _, text in question(REQUEST)) == QUESTION == "".join(text for _, text in question())
+
+
+def test_the_reason_of_an_approval_reaches_the_screen_event():
+    from types import SimpleNamespace
+
+    from vigil.events import approval_event
+    asked = SimpleNamespace(id="i9", value={"name": "web_search", "args": {"query": "q"}, "description": "an IP address"})
+    assert approval_event(asked)["reason"] == "an IP address"
+    plain = SimpleNamespace(id="i8", value={"name": "write_file", "args": {}, "description": "Tool execution requires approval\n\nTool: write_file\nArgs: {}"})
+    assert approval_event(plain)["reason"] == "" and approval_event(SimpleNamespace(id="i7", value={"name": "x", "args": {}}))["reason"] == ""
+
+
+def test_a_search_is_one_line_on_the_screen():
+    from vigil.ui.render import summary
+    assert summary("web_search", {"query": "openssh 10.2 release notes"}) == "openssh 10.2 release notes"

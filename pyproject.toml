@@ -8,6 +8,7 @@ license-files = ["LICENSE"]
 requires-python = ">=3.13"
 dependencies = [
     "deepagents==0.7.46",
+    "httpx>=0.28,<1",
     "langchain>=1.5,<2",
     "langchain-openai>=1.8,<2",
     "langgraph>=1.2,<2",
@@ -15,6 +16,7 @@ dependencies = [
     "prompt-toolkit>=3",
     "rich>=15.0.0",
     "sqlite-vec==0.1.9",
+    "trafilatura>=2.4,<3",
 ]
 
 [project.scripts]
