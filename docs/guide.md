@@ -120,8 +120,8 @@ steps probing nor assumes tools that are absent. Only fixed sentences and versio
   replies is dropped first, in one batch, without a model call.
 - **Compaction.** At `compact_at` (0.75) of `context_tokens` the older part of the conversation is replaced by a
   summary with fixed sections (REQUEST, DONE, FILES, FACTS, FAILED, OPEN). vigil itself appends the list of files
-  written so far, your latest request word for word when it is no longer in the kept part, and the text of skills in
-  use. The full replaced text stays readable for the model under `/.vigil/history/`.
+  written so far, your latest request word for word when it is no longer in the kept part (at every compaction, up
+  to 5 % of the context), and the text of skills in use. The full replaced text stays readable for the model under `/.vigil/history/`.
 - **Set-aside output.** Very long tool output and very large pasted text are stored per session
   (`state_dir/artifacts/<session id>/`, `/.vigil/` for the model) and the model gets a preview with the path.
 

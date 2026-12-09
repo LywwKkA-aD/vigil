@@ -28,7 +28,9 @@ SENT ="vigil_thinking_sent"           # on a reply: tokens of earlier thinking i
 SIDE = {"tags": ["nostream"]}          # the summary request is not part of the answer stream
 KEEP = 0.2                             # share of the context that the recent messages may keep
 RESULT_CHARS = 2000                    # how much of one tool result the summariser sees
-REQUEST_CHARS = 8000
+REQUEST_CHARS = 8000                   # a request is attached again after a summary up to this length at least,
+REQUEST_SHARE = 0.05                   # and up to this share of the context (3 characters to a token)
+CUT_REQUEST = "\n[… the request goes on; it was cut here to save context]"
 WORTH = 1000                           # tokens: a smaller part is not replaced, its summary would not be shorter
 TRIM_TO = 0.5                          # share of the context that dropping old thinking must reach, or summarise
 KEEP_THINKING = 2                      # the latest replies always keep their thinking
@@ -227,12 +229,13 @@ async def compact(messages: list[AnyMessage], model, cfg: Config, session_id: st
     files = written(replaced, cfg.workspace)
     if files:
         text += "\n\n" + listing(files)
-    if not any(isinstance(m, HumanMessage) and not m.additional_kwargs for m in kept):
-        asked = [m for m in replaced if isinstance(m, HumanMessage) and not m.additional_kwargs]
-        if asked:
-            text += "\n\nThe engineer's latest request, word for word:\n" + _text(asked[-1].content)[:REQUEST_CHARS]
-    # The summary replaces the latest request: keep its text, so that /retry can ask it again.
+    # The summary replaces the latest request: its text goes after the summary word for word, at every compaction
+    # (after the first one it lives only in the head of the earlier summary), and is kept for /retry.
     replaced_request = None if any(is_request(m) for m in kept) else latest_request(replaced)
+    if replaced_request:
+        most = max(REQUEST_CHARS, int(cfg.context_tokens * REQUEST_SHARE) * 3)
+        cut = replaced_request if len(replaced_request) <= most else replaced_request[:most] + CUT_REQUEST
+        text += "\n\nThe engineer's latest request, word for word:\n" + cut
     head = HumanMessage(text, additional_kwargs={SUMMARY: True, **({FILES: files} if files else {}),
                                                  **({REQUEST: replaced_request} if replaced_request else {})})
     attached = reattachment(reattach, replaced, kept)

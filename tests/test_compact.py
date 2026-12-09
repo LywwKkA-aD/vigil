@@ -5,7 +5,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from tests.test_session import call, collect, config
 from vigil.checks import NOTE, RUN_IT
-from vigil.compact import compact, split
+from vigil.compact import REQUEST, compact, split
 from vigil.model import make_model
 from vigil.sandbox import sandbox_available
 from vigil.session import Session
@@ -366,3 +366,34 @@ def test_a_provider_that_fails_is_skipped_and_the_others_still_attach():
         raise ValueError("bug")
     attached = reattachment((broken, FakeSkills(("scan", "SCAN"))), [HumanMessage("q")], [])
     assert attached.additional_kwargs["vigil_reattached"] == ["scan"]
+
+
+async def test_the_request_is_attached_word_for_word_again_at_every_compaction_not_only_the_first(mock_server, tmp_path):
+    # after the first compaction the request lives only in the summary's head; the second one must not lose its wording
+    srv = await mock_server([{"content": SUMMARY}, {"content": "a second summary that words the request differently"}])
+    request = "Harden the bastion. Nobody may log in with a password. Do not turn off UsePAM."
+    first = [HumanMessage(request), AIMessage("a" * 6000), AIMessage("b" * 6000)]
+    cfg, (update, _) = await compact_directly(srv, tmp_path, first)
+    assert update[1].content.endswith("word for word:\n" + request)
+    later = [*update[1:], AIMessage("c" * 6000), AIMessage("d" * 6000)]
+    update2, _ = await compact(later, make_model(cfg), cfg, "t")
+    head = update2[1]
+    assert head.content.endswith("word for word:\n" + request) and head.content.count(request) == 1
+    assert "a second summary" in head.content and head.additional_kwargs[REQUEST] == request
+
+
+async def test_a_request_longer_than_the_old_limit_of_8000_characters_is_attached_whole(mock_server, tmp_path):
+    srv = await mock_server([{"content": SUMMARY}])
+    request = "Audit the fleet. " + "x" * 8100 + " Leave the files of the other hosts alone."
+    cfg = config(tmp_path, srv.url, context_tokens=131072, max_tokens=400)
+    update, _ = await compact([HumanMessage(request), AIMessage("a" * 400000), AIMessage("b" * 400000)], make_model(cfg), cfg, "t")
+    assert update[1].content.endswith("Leave the files of the other hosts alone.")
+
+
+async def test_a_request_too_long_for_its_share_of_the_context_is_cut_and_says_so(mock_server, tmp_path):
+    srv = await mock_server([{"content": SUMMARY}])
+    request = "Audit the fleet. " + "x" * 30000 + " THE END"
+    _, (update, _) = await compact_directly(srv, tmp_path, [HumanMessage(request), AIMessage("a" * 6000), AIMessage("b" * 6000)])
+    head = update[1]
+    assert "THE END" not in head.content and "the request goes on" in head.content
+    assert head.additional_kwargs[REQUEST] == request                     # /retry still asks the whole request

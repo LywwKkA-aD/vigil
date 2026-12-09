@@ -54,6 +54,7 @@ async def test_events_of_a_run_arrive_in_order_and_are_in_the_log(mock_server, t
     usage = [e for e in events if e["type"] == "usage"]
     assert (usage[0]["prompt_tokens"], usage[0]["completion_tokens"]) == (50, 9) and usage[1]["prompt_tokens"] == 80
     assert usage[0]["first_token_s"] >= 0 and usage[0]["tok_per_s"] > 0
+    assert [u["finish"] for u in usage] == ["tool_calls", "stop"]          # how the server ended each reply, for a later look
     assert events[-1] == {"type": "done", "reason": "answer"}
     log = log_records(cfg, sid)
     assert [r["type"] for r in log] == ["session", "user", "thinking", "usage", "tool_call", "tool_result", "thinking", "text", "usage", "answer", "done"]
