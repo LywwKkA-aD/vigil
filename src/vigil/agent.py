@@ -33,7 +33,7 @@ from vigil.refusal import NO_TERMINAL, REFUSED_AGAIN, REJECTED
 from vigil.sandbox import home_inside, kept_read_only, tool_dirs
 from vigil.repair import EmptyReply, ToolCallRepair
 from vigil.skilltool import make_skill_tool
-from vigil.web.tool import SEARCH, WEB_ALLOW, WEB_IN_CONTEXT, Web, WebLimits, make_web_fetch, make_web_search, unusable
+from vigil.web.tool import SEARCH, WEB_ALLOW, WEB_IN_CONTEXT, Web, WebLimits, make_web_fetch, make_web_search, unusable, used_in
 
 FILE_TOOLS = ["ls", "read_file", "write_file", "edit_file", "glob", "grep"]
 
@@ -170,7 +170,7 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
         command = request.tool_call["args"].get("command")
         if not isinstance(command, str):                  # arguments of the wrong type are never run unasked
             return True
-        if web is not None and web.used():                # a page may have asked for this command: nothing that can
+        if web_read():                                    # a page may have asked for this command: nothing that can
             return True                                   # reach the network runs unasked once web text was read
         return not allowed((command, str(workspace)), request)
 
@@ -196,8 +196,14 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
         web = Web(cfg, web_folder(cfg, session_id))
     if not frame.web:
         web = None
+    # a session that read web text and goes on without web access still has that text in its conversation
+    read_before = web is None and used_in(web_folder(cfg, session_id))
+
+    def web_read() -> bool:
+        return read_before or web is not None and web.used()
+
     gated: dict = {"run_host": {"allowed_decisions": ["approve", "reject"], "when": needs_approval,
-                                "description": lambda call, state, runtime: WEB_IN_CONTEXT if web is not None and web.used() else ""}
+                                "description": lambda call, state, runtime: WEB_IN_CONTEXT if web_read() else ""}
                    } if frame.run_host else {}
     if web is not None:
         gated[SEARCH] = {"allowed_decisions": ["approve", "reject"], "when": query_needs_approval,

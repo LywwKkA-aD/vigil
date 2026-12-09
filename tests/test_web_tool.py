@@ -8,6 +8,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
 from tests.test_agent import call
+from tests.test_web_net import Wire
 from vigil.agent import build_agent
 from vigil.config import Config
 from vigil.frame import make_frame
@@ -58,7 +59,7 @@ class Sites:
                 return httpx.Response(404, text="not found")
             return httpx.Response(200, headers={"content-type": "text/html; charset=utf-8"}, text=body)
 
-        self.client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+        self.client = httpx.AsyncClient(transport=Wire(answer))
 
     @staticmethod
     async def resolver(host: str) -> list[str]:
@@ -342,3 +343,116 @@ async def test_a_question_picks_the_parts_and_never_leaves_the_machine(mock_serv
     assert "best matches" in page.splitlines()[0] and "word9x7 " in page and "Section 9" in page
     assert web.sites.asked == ["docs.example.org/robots.txt", "docs.example.org/long"] and searx.queries == []
     assert "word9x7" not in (tmp_path / "web-session" / "requests.jsonl").read_text()
+
+
+# ---- found by the independent review of 2026-12-09
+
+def calls(*each) -> dict:
+    """Several tool calls in one reply of the model: they run side by side."""
+    return {"tool_calls": [{"id": f"c{n}", "name": name, "arguments": json.dumps(args)} for n, (name, args) in enumerate(each)]}
+
+
+async def test_calls_made_side_by_side_share_the_limits(mock_server, tmp_path):
+    script = [calls(*(("web_search", {"query": f"question number {n}"}) for n in range(7))), {"content": "done"}]
+    agent, out, srv, searx, web = await start(mock_server, tmp_path, script, web_confirm="session")
+    assert len(searx.queries) == 4 and sum(r.startswith("limit reached: 4 searches") for r in results(out)) == 3
+
+
+async def test_the_session_limit_holds_for_calls_made_side_by_side(mock_server, tmp_path):
+    script = [calls(*(("web_search", {"query": f"question number {n}"}) for n in range(3))), {"content": "done"}]
+    agent, out, srv, searx, web = await start(mock_server, tmp_path, script, web_confirm="session", web_searches_per_session=1)
+    assert len(searx.queries) == 1 and web.sent() == 1
+
+
+async def test_pages_asked_for_side_by_side_are_counted_one_by_one_and_read_once(mock_server, tmp_path):
+    urls = " ".join(f"https://docs.example.org/p{n}" for n in range(6))
+    script = [calls(*(("web_fetch", {"source": f"U{n}"}) for n in (1, 2, 3, 4, 5, 6, 1, 1))), {"content": "done"}]
+    agent, out, srv, searx, web = await start(mock_server, tmp_path, script, request=f"Read these: {urls}")
+    pages = results(out, "web_fetch")
+    assert len(web.sites.fetched()) == len(set(web.sites.fetched())) == 5                       # five pages, each of them once
+    assert sum(p.startswith("limit reached: 5 pages") for p in pages) == 1 and sum(p.startswith("<web ") for p in pages) == 7
+
+
+async def test_a_repeated_query_costs_none_of_the_four(mock_server, tmp_path):
+    script = [call("web_search", query="first"), call("web_search", query="first"), call("web_search", query="First "),
+              call("web_search", query="second"), call("web_search", query="third"), call("web_search", query="fourth"), {"content": "done"}]
+    agent, out, srv, searx, web = await start(mock_server, tmp_path, script, web_confirm="session")
+    assert searx.queries == ["first", "second", "third", "fourth"]
+
+
+def test_the_count_of_a_request_outlives_the_summary_that_replaces_its_messages(tmp_path):
+    config = Config.load(None, workspace=tmp_path, web=True, searxng_url=SEARX)
+    web = Web(config, tmp_path / "web-session", guard=GUARD)
+    web.begin([HumanMessage("find it", id="r1")])
+    for _ in range(4):
+        assert web.search_limit() is None
+        web.searching()
+    assert "4 searches for this request" in web.search_limit()
+    web.begin([HumanMessage("summary of the work so far", additional_kwargs={"vigil_summary": True})])     # the request itself is gone
+    assert "4 searches for this request" in web.search_limit()
+    web.begin([HumanMessage("find it", id="r1"), HumanMessage("and this", id="r2")])
+    assert web.search_limit() is None
+
+
+async def test_a_query_with_invisible_characters_is_shown_and_sent_without_them(mock_server, tmp_path):
+    hidden = "".join(chr(0xE0000 + ord(c)) for c in "AKIAIOSFODNN7EXAMPLE")
+    script = [call("web_search", query="openssl 3.4 changelog" + hidden), {"content": "done"}]
+    agent, out, srv, searx, web = await start(mock_server, tmp_path, script, web_confirm="session")
+    assert out["__interrupt__"][0].value["description"] == "invisible characters" and searx.queries == []
+    await agent.ainvoke(Command(resume={out["__interrupt__"][0].id: {"type": "approve"}}), THREAD)
+    assert searx.queries == ["openssl 3.4 changelog"]
+
+
+async def test_a_session_that_read_web_text_asks_about_host_commands_also_when_it_goes_on_without_web(mock_server, tmp_path):
+    from vigil.agent import web_folder
+    srv = await mock_server([call("run_host", command="echo hi"), {"content": "done"}])
+    config = Config.load(None, workspace=tmp_path, base_url=srv.url, check_ran_code=False, state_dir=tmp_path / "state")
+    earlier = Web(Config.load(None, workspace=tmp_path, web=True, searxng_url=SEARX), web_folder(config, "s1"), guard=GUARD)
+    earlier.sources.add("https://example.org/a", "A")                                           # that session searched
+    agent = build_agent(config, InMemorySaver(), session_id="s1", session_allow={("echo hi", str(tmp_path))})
+    out = await agent.ainvoke({"messages": [HumanMessage("go")]}, THREAD)
+    assert out["__interrupt__"][0].value["description"] == "web text is in this conversation"
+    other = await mock_server([call("run_host", command="echo hi"), {"content": "done"}])
+    fresh = build_agent(Config.load(None, workspace=tmp_path, base_url=other.url, check_ran_code=False, state_dir=tmp_path / "state"),
+                        InMemorySaver(), session_id="s2", session_allow={("echo hi", str(tmp_path))})
+    assert "__interrupt__" not in await fresh.ainvoke({"messages": [HumanMessage("go")]}, {"configurable": {"thread_id": "u"}})
+
+
+async def test_an_address_with_brackets_in_it_is_taken_whole_and_each_address_is_read_by_itself(mock_server, tmp_path):
+    request = "Read https://en.wikipedia.org/wiki/Bash_(Unix_shell) and http://intranet:8080/x (then https://docs.example.org/b)."
+    script = [call("web_fetch", source="https://en.wikipedia.org/wiki/Bash_(Unix_shell)"), call("web_fetch", source="https://docs.example.org/b"),
+              {"content": "done"}]
+    agent, out, srv, searx, web = await start(mock_server, tmp_path, script, request=request)
+    assert web.sites.fetched() == ["en.wikipedia.org/wiki/Bash_(Unix_shell)", "docs.example.org/b"]
+    assert all(page.startswith("<web ") for page in results(out, "web_fetch"))
+
+
+async def test_a_site_that_failed_is_asked_again_in_the_next_request_but_not_twice_in_one(mock_server, tmp_path):
+    sites = Sites()
+    state = {"status": 503}
+    real = sites.client
+
+    def answer(request):
+        sites.asked.append(f"{request.headers['host']}{request.url.path}")
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
+        return httpx.Response(state["status"], headers={"content-type": "text/html"}, text=ARTICLE)
+
+    sites.client = httpx.AsyncClient(transport=Wire(answer))
+    await real.aclose()
+    script = [call("web_fetch", source="U1"), call("web_fetch", source="U1"), {"content": "it is down"},
+              call("web_fetch", source="U1"), {"content": "done"}]
+    agent, out, srv, searx, web = await start(mock_server, tmp_path, script, request="Read https://docs.example.org/guide", sites=sites)
+    assert results(out, "web_fetch") == ["web_fetch: the site answered with status 503"] * 2 and len(sites.fetched()) == 1
+    state["status"] = 200
+    out = await agent.ainvoke({"messages": [HumanMessage("try again")]}, THREAD)
+    assert results(out, "web_fetch")[-1].startswith("<web ") and len(sites.fetched()) == 2
+
+
+async def test_a_query_the_search_server_turned_down_was_sent_all_the_same(mock_server, tmp_path):
+    script = [call("web_search", query="first"), call("web_search", query="second"), {"content": "done"}]
+    searx = Searx(lambda request: httpx.Response(429))
+    agent, out, srv, searx, web = await start(mock_server, tmp_path, script, searx=searx, web_confirm="session", web_searches_per_session=1)
+    assert searx.queries == ["first"] and web.sent() == 1
+    record = json.loads((tmp_path / "web-session" / "requests.jsonl").read_text().splitlines()[0])
+    assert record["sent"] is True and "limits requests" in record["status"]

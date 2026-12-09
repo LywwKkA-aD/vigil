@@ -12,6 +12,8 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
+from vigil.web.clean import sanitise
+
 SUFFIXES = (".lan", ".local", ".internal", ".intranet", ".corp", ".home.arpa")
 MIN_NAME = 4               # shorter host or user names ("pc", "al") are ordinary words too often
 COPIED = 40                # characters in a row shared with a file or command output
@@ -19,7 +21,7 @@ RANDOM = 20                # letters and digits in a row that may be a secret
 _KEYS = re.compile(r"AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
                    r"|glpat-[A-Za-z0-9_-]{16,}|xox[abprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{30,}"
                    r"|eyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.|-----BEGIN [A-Z ]*-----")
-_V4 = re.compile(r"(?<![\d.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![\d.]|\.\d)")
+_V4 = re.compile(r"(?<![\d.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?!\d|\.\d)")
 _HOME = re.compile(r"(?:/home|/Users)/[\w.-]+")
 _RUN = re.compile(rf"[A-Za-z0-9]{{{RANDOM},}}")
 _BREAKS = re.compile(r"[\s,;()<>\"']+")
@@ -51,6 +53,8 @@ class Guard:
     def problem(self, query: str, seen=()) -> str | None:
         """What kind of private-looking content the query holds, or None. `seen`: texts of this session's files and
         command output."""
+        if sanitise(query) != query:                       # what nobody sees in the question could be anything
+            return "invisible characters"
         if _KEYS.search(query):
             return "a key or token"
         if any(all(int(part) <= 255 for part in found) for found in _V4.findall(query)) or self._v6(query):

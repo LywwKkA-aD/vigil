@@ -14,7 +14,17 @@ MEMORY_MB = 1024
 TIMEOUT = 20
 MIN_TEXT = 40                 # characters: less than this is no page text
 NOTICE = 600                  # a text shorter than this that speaks of JavaScript is the notice to switch it on
-_TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+_NOTICE = re.compile(r"javascript.{0,60}?(?:enabled?|required|disabled|turned on|switched on|to continue|to (?:run|view|use))"
+                     r"|(?:enable|requires?|without|needs?|turn on|activate).{0,60}?javascript", re.IGNORECASE | re.DOTALL)
+
+
+def _title(page: str) -> str:
+    """The text of the first <title> element that is closed, found by plain search."""
+    low = page[:200_000].lower()
+    start = low.find("<title")
+    opened = low.find(">", start) if start >= 0 else -1
+    end = low.find("</title", opened) if opened >= 0 else -1
+    return " ".join(sanitise(html.unescape(page[opened + 1:end])).split())[:160] if end >= 0 else ""
 
 
 async def readable(page: Page, *, memory_mb: int = MEMORY_MB, timeout: float = TIMEOUT) -> tuple[str, str]:
@@ -27,9 +37,11 @@ async def readable(page: Page, *, memory_mb: int = MEMORY_MB, timeout: float = T
     try:
         out, _ = await asyncio.wait_for(worker.communicate(page.text.encode("utf-8", "replace")), timeout)
     except TimeoutError:
-        worker.kill()
-        await worker.wait()
         raise FetchProblem("the page could not be read (taking it apart took too long)") from None
+    finally:
+        if worker.returncode is None:                 # too slow, or the engineer stopped the request: it does not go on
+            worker.kill()
+            await worker.wait()
     try:
         text = json.loads(out)["text"] if worker.returncode == 0 else None
     except (ValueError, KeyError, TypeError):
@@ -37,11 +49,9 @@ async def readable(page: Page, *, memory_mb: int = MEMORY_MB, timeout: float = T
     if not isinstance(text, str):
         raise FetchProblem("the page could not be read (it is too large or broken)")
     text = sanitise(text).strip()
-    if len(text) < MIN_TEXT or len(text) < NOTICE and "javascript" in text.casefold():
+    if len(text) < MIN_TEXT or len(text) < NOTICE and _NOTICE.search(text):
         raise FetchProblem("page needs JavaScript (no text could be extracted)")
-    found = _TITLE.search(page.text[:200_000])
-    title = " ".join(sanitise(html.unescape(found.group(1))).split())[:160] if found else ""
-    return title, text
+    return _title(page.text), text
 
 
 def _work() -> None:

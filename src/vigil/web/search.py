@@ -1,3 +1,4 @@
+import asyncio
 """One search: a single JSON request to the configured SearXNG and nothing else. The client follows no redirect, reads
 no proxy setting and sends no cookie, so a query can reach only that one server. Results come back as a few short
 lines, cleaned (vigil.web.clean), numbered with the session's source IDs and fenced as untrusted text. Every failure
@@ -20,7 +21,12 @@ _GO_ON = "continue without web and say so"
 
 
 class SearchProblem(Exception):
-    """The search could not be done; the text is the line the model gets."""
+    """The search could not be done; the text is the line the model gets. `reached`: the search server did get the
+    query, whatever it then answered."""
+
+    def __init__(self, text: str, *, reached: bool = False) -> None:
+        super().__init__(text)
+        self.reached = reached
 
 
 @dataclass(frozen=True)
@@ -44,26 +50,27 @@ async def searx(base_url: str, query: str, *, timeout: float, client: httpx.Asyn
     own = client is None
     client = client or httpx.AsyncClient(trust_env=False)
     try:
-        response = await client.get(base_url.rstrip("/") + "/search", params={"q": query, "format": "json"},
-                                    headers={"Accept": "application/json"}, timeout=timeout, follow_redirects=False)
-    except httpx.HTTPError:
+        async with asyncio.timeout(timeout):          # for the whole answer; the client's own limit is for each step of it
+            response = await client.get(base_url.rstrip("/") + "/search", params={"q": query, "format": "json"},
+                                        headers={"Accept": "application/json"}, timeout=timeout, follow_redirects=False)
+    except (httpx.HTTPError, TimeoutError):
         raise SearchProblem(f"web_search unavailable: search server not reachable ({timeout:g} s); {_GO_ON}") from None
     finally:
         if own:
             await client.aclose()
     if response.status_code == 403:
         raise SearchProblem("web_search unavailable: the search server refuses JSON (its settings need json under "
-                            f"search.formats); {_GO_ON}")
+                            f"search.formats); {_GO_ON}", reached=True)
     if response.status_code == 429:
-        raise SearchProblem(f"web_search unavailable: the search server limits requests (its limiter is on); {_GO_ON}")
+        raise SearchProblem(f"web_search unavailable: the search server limits requests (its limiter is on); {_GO_ON}", reached=True)
     if response.status_code != 200:
-        raise SearchProblem(f"web_search unavailable: the search server answered with status {response.status_code}; {_GO_ON}")
+        raise SearchProblem(f"web_search unavailable: the search server answered with status {response.status_code}; {_GO_ON}", reached=True)
     try:
         data = response.json()
     except ValueError:
         data = None
     if not isinstance(data, dict):
-        raise SearchProblem(f"web_search unavailable: the search server gave no usable answer; {_GO_ON}")
+        raise SearchProblem(f"web_search unavailable: the search server gave no usable answer; {_GO_ON}", reached=True)
     results, pages = [], set()
     found = data.get("results")
     for item in found if isinstance(found, list) else []:
