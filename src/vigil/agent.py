@@ -16,7 +16,7 @@ from vigil.again import AskedAgain
 from vigil.annotate import Annotations
 from vigil.artifacts import session_dir
 from vigil.budget import StepBudget
-from vigil.checks import RanCodeCheck, RequirementCheck
+from vigil.checks import RanCodeCheck, RequirementCheck, _run_messages
 from vigil.compact import Compaction, ThinkingSent
 from vigil.config import Config
 from vigil.deliverables import DeliverableCheck, LeftOver, still_missing
@@ -75,6 +75,38 @@ class WorkspaceGone(AgentMiddleware):
             return ToolMessage(f"Error: the workspace {self._workspace} no longer exists (moved or deleted during this "
                                "session); nothing was done. Tell the engineer.", tool_call_id=call["id"],
                                name=call["name"], status="error")
+        return await handler(request)
+
+
+REFUSED_AGAIN = ("This exact call was refused earlier in this request, so it was not asked again and did not run. "
+                 "Go on without it, and say in the answer what was left undone.")
+
+
+def _refused_before(messages: list, call: dict) -> bool:
+    """Whether a call with the same tool and arguments was refused at its approval since the latest request."""
+    run = _run_messages(messages)
+    refused = {m.tool_call_id for m in run if isinstance(m, ToolMessage)
+               and m.additional_kwargs.get("lc_source") == "hitl_interrupt_decision"
+               and (m.additional_kwargs.get("lc_data") or {}).get("decision") == "reject"}
+    return any(c["id"] in refused and c["id"] != call["id"] and c["name"] == call["name"] and c["args"] == call["args"]
+               for m in run if isinstance(m, AIMessage) for c in m.tool_calls)
+
+
+class RefusedOnce(AgentMiddleware):
+    """A call the engineer refused is not put before them a second time in the same request: a model told "not
+    approved" has sent the very same command again at once. The next request may lead to it again and is asked."""
+
+    def __init__(self, gated: dict) -> None:
+        super().__init__()
+        self._gated = gated
+
+    async def awrap_tool_call(self, request, handler):
+        call = request.tool_call
+        rule = self._gated.get(call.get("name"))
+        # only a call that would be asked about: a command allowed for the session since the refusal runs
+        if (rule is not None and _refused_before(request.state["messages"], call)
+                and (rule.get("when") is None or rule["when"](request))):
+            return ToolMessage(REFUSED_AGAIN, tool_call_id=call["id"], name=call["name"], status="error")
         return await handler(request)
 
 
@@ -158,6 +190,7 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
             permissions=[FilesystemPermission(operations=["read", "write"], paths=PROTECTED, mode="deny"),
                          *([FilesystemPermission(operations=["write"], paths=own, mode="deny")] if own else [])],
             tool_token_limit_before_evict=4000),
+        RefusedOnce(gated),              # outside the approval: a call refused once in this request is not asked again
         HumanInTheLoopMiddleware(gated, interrupt_mode="per_call"),
         ModelCallLimitMiddleware(run_limit=cfg.run_limit, exit_behavior="end"),
         Compaction(cfg, model, session_id, frame.reattach),
