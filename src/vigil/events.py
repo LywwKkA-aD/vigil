@@ -196,6 +196,7 @@ async def stream_events(agent, input: Any, config: dict, *, base_url: str = "", 
                                 yield {"type": "usage", "prompt_tokens": used.get("input_tokens"), "completion_tokens": out,
                                        "cached_tokens": (used.get("input_token_details") or {}).get("cache_read"),
                                        "thinking_sent": msg.response_metadata.get(SENT),
+                                       "finish": msg.response_metadata.get("finish_reason"),
                                        "tok_per_s": round(out / seconds, 1) if out and seconds > 0 else None,
                                        "first_token_s": round(first_token - call_started, 2) if first_token is not None else None}
                             waiting.update(c["id"] for c in [*msg.tool_calls, *msg.invalid_tool_calls])

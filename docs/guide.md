@@ -119,9 +119,10 @@ steps probing nor assumes tools that are absent. Only fixed sentences and versio
   comparison), so a later step does not re-derive an earlier one. Near the context limit the thinking of the oldest
   replies is dropped first, in one batch, without a model call.
 - **Compaction.** At `compact_at` (0.75) of `context_tokens` the older part of the conversation is replaced by a
-  summary with fixed sections (REQUEST, DONE, FILES, FACTS, FAILED, OPEN). vigil itself appends the list of files
-  written so far, your latest request word for word when it is no longer in the kept part, and the text of skills in
-  use. The full replaced text stays readable for the model under `/.vigil/history/`.
+  summary with fixed sections (REQUEST, DONE, FILES, FACTS, FAILED, OPEN). A reply that is not such a summary (the
+  model went on with the work instead) is asked for once more and never used as one. vigil itself appends the list of files
+  written so far, your latest request word for word when it is no longer in the kept part (at every compaction, up
+  to 5 % of the context), and the text of skills in use. The full replaced text stays readable for the model under `/.vigil/history/`.
 - **Set-aside output.** Very long tool output and very large pasted text are stored per session
   (`state_dir/artifacts/<session id>/`, `/.vigil/` for the model) and the model gets a preview with the path.
 
@@ -218,6 +219,21 @@ A comparable run switches off what depends on the person and the machine:
     vigil run … --set instructions=off --set skills=builtin [--set hints=off] [--set answer_checks=off] [--set prompt=v1]
 
 `prompt = "v2"` is the current rules text of the system prompt; `"v1"` is the earlier one, kept byte for byte.
+
+## The model on another machine
+
+vigil runs where the files are: its tools read and change the workspace on the machine it was started on, and its
+sandbox is that machine's. The model server can run somewhere else, for example on a desktop with the graphics card
+while you work on a laptop. Keep the server listening on `127.0.0.1` there and bring its ports over with SSH, so
+nothing is open on the network:
+
+```sh
+ssh -N -L 8091:127.0.0.1:8091 -L 8092:127.0.0.1:8092 desktop      # 8091: the model, 8092: the embedder for lookup
+```
+
+With the tunnel up, the settings stay the same as on the desktop itself (`base_url = "http://127.0.0.1:8091/v1"`).
+`vigil doctor` says whether the model answers. When the tunnel drops in the middle of an answer, the request ends with
+a notice and the conversation is kept; start the tunnel again and send the request once more (`/retry`).
 
 ## When something is wrong
 

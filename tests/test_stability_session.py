@@ -19,7 +19,7 @@ pytestmark = pytest.mark.skipif(not sandbox_available(), reason="bwrap is not in
 LONG = "Please audit the following configuration carefully. " * 120        # about 2,000 tokens
 LOUD = "python3 -c \"print('x' * 4000)\""
 OVER = {"prompt_tokens": 3100, "completion_tokens": 50}                    # above 75 % of a 4000-token context
-SUMMARY = "REQUEST: the earlier question was answered; then two steps. DONE: both steps ran."
+SUMMARY = "REQUEST:\nthe earlier question was answered; then two steps.\nDONE:\nboth steps ran.\nOPEN:\nnone"
 
 
 def small(tmp_path, url, **kw):
@@ -266,7 +266,7 @@ async def test_a_session_resumed_with_thinking_sent_back_is_not_sent_over_the_co
     thought = "Let me weigh the options for this setting. " * 700                  # about 10,000 tokens
     small_usage = {"prompt_tokens": 500, "completion_tokens": 20}
     srv = await mock_server([{"content": f"answer {i}", "reasoning": thought, "usage": dict(small_usage)} for i in range(4)]
-                            + [{"content": "REQUEST:\nquestions\nDONE:\nnone"}, {"content": "next answer"}])
+                            + [{"content": "REQUEST:\nquestions\nDONE:\nnone\nOPEN:\nnone"}, {"content": "next answer"}])
     old = config(tmp_path, srv.url, context_tokens=30000, max_tokens=2000, send_thinking="off")
     async with Session.open(old) as s:                  # made before thinking was sent back, or with send_thinking = off
         for i in range(4):
@@ -380,7 +380,7 @@ async def wait_until(condition, timeout=20.0):
 
 
 async def test_compact_reconnects_to_the_model_machine_like_a_request_does(remote, launch):
-    url, args, env, pids = await remote([{"content": "All checked."}, {"content": "REQUEST:\naudit\nDONE:\nnone"}])
+    url, args, env, pids = await remote([{"content": "All checked."}, {"content": "REQUEST:\naudit\nDONE:\nnone\nOPEN:\nnone"}])
     term = launch(url, *args, "--set", "context_tokens=8000", "--set", "max_tokens=1000", env_extra=env)
     await term.wait_for("0K/8K")
     term.send(LONG.strip() + "\r")

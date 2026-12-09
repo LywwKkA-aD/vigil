@@ -5,13 +5,13 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from tests.test_session import call, collect, config
 from vigil.checks import NOTE, RUN_IT
-from vigil.compact import compact, split
+from vigil.compact import CLOSING, LEFT_OUT, NOT_A_SUMMARY, REQUEST, compact, is_summary, split
 from vigil.model import make_model
 from vigil.sandbox import sandbox_available
 from vigil.session import Session
 
 pytestmark = pytest.mark.skipif(not sandbox_available(), reason="bwrap is not installed")
-SUMMARY = "The engineer asked for X. Done so far: created a.txt. Open: nothing."
+SUMMARY = "REQUEST:\nThe engineer asked for X.\nDONE:\ncreated a.txt\nFILES:\na.txt\nOPEN:\nnothing"
 
 
 def roles(request):
@@ -178,8 +178,8 @@ async def compact_directly(srv, tmp_path, messages, **kw):
 
 async def test_vigil_notes_are_labelled_as_notes_and_not_as_the_engineers_words(mock_server, tmp_path):
     srv = await mock_server([{"content": SUMMARY}])
-    history = [HumanMessage("write a parser"), AIMessage("a" * 4000), HumanMessage(RUN_IT, additional_kwargs={NOTE: "ran_code"}),
-               AIMessage("b" * 4000), HumanMessage("next request"), AIMessage("ok")]
+    history = [HumanMessage("write a parser"), AIMessage("a" * 3000), HumanMessage(RUN_IT, additional_kwargs={NOTE: "ran_code"}),
+               AIMessage("b" * 3000), HumanMessage("next request"), AIMessage("ok")]      # short enough to be sent whole
     await compact_directly(srv, tmp_path, history)
     system, record = (m["content"] for m in srv.requests[0]["messages"])
     assert "ENGINEER:\nwrite a parser" in record and "VIGIL NOTE:\n" + RUN_IT in record
@@ -233,7 +233,7 @@ def test_the_list_of_written_files_names_only_the_30_most_recent():
 
 
 async def test_a_second_compaction_still_lists_the_files_of_the_first(mock_server, tmp_path):
-    srv = await mock_server([{"content": SUMMARY}, {"content": "second summary"}])
+    srv = await mock_server([{"content": SUMMARY}, {"content": SUMMARY.replace("asked for X", "second summary")}])
     first = [HumanMessage("make files"), *writes(("write_file", "/a.txt", True), ("write_file", "/b.txt", True)),
              AIMessage("z" * 6000), HumanMessage("next"), AIMessage("ok")]
     _, (update, _) = await compact_directly(srv, tmp_path, first)
@@ -366,3 +366,162 @@ def test_a_provider_that_fails_is_skipped_and_the_others_still_attach():
         raise ValueError("bug")
     attached = reattachment((broken, FakeSkills(("scan", "SCAN"))), [HumanMessage("q")], [])
     assert attached.additional_kwargs["vigil_reattached"] == ["scan"]
+
+
+async def test_the_request_is_attached_word_for_word_again_at_every_compaction_not_only_the_first(mock_server, tmp_path):
+    # after the first compaction the request lives only in the summary's head; the second one must not lose its wording
+    srv = await mock_server([{"content": SUMMARY}, {"content": SUMMARY.replace("asked for X", "a second summary that words the request differently")}])
+    request = "Harden the bastion. Nobody may log in with a password. Do not turn off UsePAM."
+    first = [HumanMessage(request), AIMessage("a" * 6000), AIMessage("b" * 6000)]
+    cfg, (update, _) = await compact_directly(srv, tmp_path, first)
+    assert update[1].content.endswith("word for word:\n" + request)
+    later = [*update[1:], AIMessage("c" * 6000), AIMessage("d" * 6000)]
+    update2, _ = await compact(later, make_model(cfg), cfg, "t")
+    head = update2[1]
+    assert head.content.endswith("word for word:\n" + request) and head.content.count(request) == 1
+    assert "a second summary" in head.content and head.additional_kwargs[REQUEST] == request
+
+
+async def test_a_request_longer_than_the_old_limit_of_8000_characters_is_attached_whole(mock_server, tmp_path):
+    srv = await mock_server([{"content": SUMMARY}])
+    request = "Audit the fleet. " + "x" * 8100 + " Leave the files of the other hosts alone."
+    cfg = config(tmp_path, srv.url, context_tokens=131072, max_tokens=400)
+    update, _ = await compact([HumanMessage(request), AIMessage("a" * 400000), AIMessage("b" * 400000)], make_model(cfg), cfg, "t")
+    assert update[1].content.endswith("Leave the files of the other hosts alone.")
+
+
+async def test_a_request_too_long_for_its_share_of_the_context_is_cut_and_says_so(mock_server, tmp_path):
+    srv = await mock_server([{"content": SUMMARY}])
+    request = "Audit the fleet. " + "x" * 30000 + " THE END"
+    _, (update, _) = await compact_directly(srv, tmp_path, [HumanMessage(request), AIMessage("a" * 6000), AIMessage("b" * 6000)])
+    head = update[1]
+    assert "THE END" not in head.content and "the request goes on" in head.content
+    assert head.additional_kwargs[REQUEST] == request                     # /retry still asks the whole request
+
+
+WORK_NOT_SUMMARY = "<tool_call>\n<function=run>\n<parameter=command>\ngrep -c Failed auth.log\n</parameter>\n</function>\n</tool_call>"
+LABELLED = "REQUEST:\nharden the bastion\nDONE:\nnone\nFILES:\nnone\nFACTS:\nport 22 is open (ss -tln)\nFAILED:\nnone\nOPEN:\nsshd_config"
+
+
+def test_a_summary_has_the_sections_it_was_asked_for_and_a_continued_step_is_not_one():
+    assert is_summary(LABELLED) and is_summary(SUMMARY_TEXT_IN_MARKDOWN)
+    assert is_summary("REQUEST:\nx\nDONE:\ny\nOPEN:\nz")                 # a short one that left sections out still counts
+    assert not is_summary(WORK_NOT_SUMMARY)
+    assert not is_summary("Let me systematically analyze the auth logs.\n\n" + WORK_NOT_SUMMARY)
+    assert not is_summary("Next I will read baseline.md and check the open ports.")
+    # a session about tool calls may quote their markup in its summary: that alone does not make it unusable
+    assert is_summary(LABELLED.replace("port 22 is open", "the model wrote <tool_call> as text"))
+
+
+SUMMARY_TEXT_IN_MARKDOWN = "## REQUEST:\nx\n**DONE:**\ny\n**FILES:** none\n- FACTS: none\nFAILED: none\nOPEN: none"
+
+
+async def test_the_summary_request_says_after_the_record_that_a_summary_is_wanted_and_no_more_work(mock_server, tmp_path):
+    # the instructions stand 75 000 tokens before the end of a long record; the model went on with the work instead
+    srv = await mock_server([{"content": LABELLED}])
+    await compact_directly(srv, tmp_path, [HumanMessage("count the failed logins"), AIMessage("a" * 6000), AIMessage("b" * 6000)])
+    record = srv.requests[0]["messages"][-1]["content"]
+    assert record.endswith(CLOSING) and record.rindex("a" * 100) < record.index(CLOSING)
+    assert "Do not continue the work" in CLOSING and "REQUEST, DONE, FILES, FACTS, FAILED, OPEN" in CLOSING
+
+
+async def test_a_reply_that_goes_on_with_the_work_instead_of_summarising_is_asked_again(mock_server, tmp_path):
+    srv = await mock_server([{"content": WORK_NOT_SUMMARY}, {"content": LABELLED}])
+    _, (update, _) = await compact_directly(srv, tmp_path, [HumanMessage("count the failed logins"), AIMessage("a" * 6000),
+                                                           AIMessage("b" * 6000)])
+    head = update[1]
+    assert LABELLED in head.content and "<tool_call>" not in head.content
+    again = srv.requests[1]["messages"]
+    assert [m["role"] for m in again] == ["system", "user", "assistant", "user"]
+    assert again[1] == srv.requests[0]["messages"][1] and again[-1]["content"] == NOT_A_SUMMARY
+
+
+async def test_two_replies_that_are_not_summaries_leave_the_conversation_as_it_was(mock_server, tmp_path):
+    srv = await mock_server([{"content": "x" * 6000}, {"content": "y"}, {"content": WORK_NOT_SUMMARY},
+                             {"content": "Next I will read baseline.md."}])
+    cfg = config(tmp_path, srv.url, context_tokens=4000, max_tokens=400)
+    async with Session.open(cfg) as s:
+        await collect(s.send("one"))
+        await collect(s.send("two"))
+        with pytest.raises(RuntimeError, match="no usable summary"):
+            await s.compact()
+        assert [m.content[:3] for m in await s.messages()] == ["one", "xxx", "two", "y"]
+        assert not (cfg.state_dir / "artifacts" / s.id / "history").exists()
+    assert len(srv.requests) == 4
+
+
+async def test_a_step_of_work_written_after_a_summary_is_cut_off_and_the_summary_is_used(mock_server, tmp_path):
+    srv = await mock_server([{"content": LABELLED + "\n\n" + WORK_NOT_SUMMARY}])
+    _, (update, _) = await compact_directly(srv, tmp_path, [HumanMessage("count the failed logins"), AIMessage("a" * 6000),
+                                                           AIMessage("b" * 6000)])
+    assert LABELLED + "\n" + LEFT_OUT in update[1].content and "<tool_call>" not in update[1].content and len(srv.requests) == 1
+
+
+@pytest.mark.parametrize("form", ["1. REQUEST:\nx\n2. DONE:\ny\n3. OPEN:\nz", "**1. REQUEST:**\nx\n**2. DONE:**\ny\n**3. FILES:**\nz",
+                                  "**Request:**\nx\n**Done:**\ny\n**Open:**\nz", "[REQUEST]\nx\n[DONE]\ny\n[OPEN]\nz",
+                                  "`REQUEST`\nx\n`FACTS`\ny\n`OPEN`\nz", "| REQUEST | x |\n| DONE | y |\n| OPEN | z |",
+                                  "• REQUEST: x\n• DONE: y\n— OPEN: z", "REQUEST: audit the fleet. DONE: none. OPEN: sshd on web-03."])
+def test_other_ways_a_model_writes_the_section_labels_count_too(form):
+    assert is_summary(form)
+
+
+def test_a_few_words_of_work_that_happen_to_start_like_labels_are_not_a_summary():
+    assert not is_summary("Done. Next I open the file and check the request log.")
+    assert not is_summary("Open questions remain.\nFiles are listed below:\n/etc/ssh/sshd_config")
+
+
+LONG_PLAIN = ("Инженер просил проверить парк серверов. " + "Установлено: на web-03 включён X11Forwarding, остальное в норме. " * 20
+              + "Осталось написать report.json.")
+
+
+async def test_a_second_reply_without_the_sections_is_used_when_it_is_long_text_so_a_session_cannot_get_stuck(mock_server, tmp_path):
+    # a model that never writes the labels the way vigil reads them must not leave a session that cannot be compacted
+    srv = await mock_server([{"content": LONG_PLAIN}, {"content": LONG_PLAIN}])
+    _, (update, _) = await compact_directly(srv, tmp_path, [HumanMessage("проверь парк"), AIMessage("a" * 6000), AIMessage("b" * 6000)])
+    assert LONG_PLAIN in update[1].content and len(srv.requests) == 2
+
+
+@pytest.mark.parametrize("second", ["Next I will read baseline.md.", WORK_NOT_SUMMARY, LONG_PLAIN + "\n" + WORK_NOT_SUMMARY + "\nand then more"])
+async def test_a_second_reply_that_is_short_or_carries_a_step_of_work_is_never_used(mock_server, tmp_path, second):
+    srv = await mock_server([{"content": WORK_NOT_SUMMARY}, {"content": second}])
+    with pytest.raises(RuntimeError, match="no usable summary"):
+        await compact_directly(srv, tmp_path, [HumanMessage("count the failed logins"), AIMessage("a" * 6000), AIMessage("b" * 6000)])
+
+
+async def test_sections_that_stand_only_inside_a_tool_call_do_not_count_and_the_summary_is_asked_again(mock_server, tmp_path):
+    inside = ("I will save the summary.\n<tool_call>\n<function=write_file>\n<parameter=file_path>\n/notes.md\n</parameter>\n"
+              "<parameter=content>\n" + LABELLED + "\n</parameter>\n</function>\n</tool_call>")
+    srv = await mock_server([{"content": inside}, {"content": LABELLED}])
+    _, (update, _) = await compact_directly(srv, tmp_path, [HumanMessage("count the failed logins"), AIMessage("a" * 6000),
+                                                           AIMessage("b" * 6000)])
+    assert LABELLED in update[1].content and "write_file" not in update[1].content and len(srv.requests) == 2
+
+
+async def test_a_step_of_work_that_was_cut_off_at_the_token_limit_is_asked_again_too(mock_server, tmp_path):
+    srv = await mock_server([{"content": WORK_NOT_SUMMARY[:60], "finish_reason": "length"}, {"content": LABELLED}])
+    _, (update, _) = await compact_directly(srv, tmp_path, [HumanMessage("count the failed logins"), AIMessage("a" * 6000),
+                                                           AIMessage("b" * 6000)])
+    assert LABELLED in update[1].content and len(srv.requests) == 2
+
+
+async def test_a_summary_cut_off_at_the_token_limit_is_not_used(mock_server, tmp_path):
+    srv = await mock_server([{"content": LABELLED, "finish_reason": "length"}])
+    with pytest.raises(RuntimeError, match="no usable summary"):
+        await compact_directly(srv, tmp_path, [HumanMessage("count the failed logins"), AIMessage("a" * 6000), AIMessage("b" * 6000)])
+
+
+async def test_the_second_ask_still_fits_a_small_context(mock_server, tmp_path):
+    srv = await mock_server([{"content": "x " * 3000}, {"content": LABELLED}])
+    await compact_directly(srv, tmp_path, [HumanMessage("count the failed logins"), *[AIMessage(c * 3000) for c in "abcdefgh"]])
+    sent = sum(len(m["content"]) for m in srv.requests[1]["messages"])
+    assert sent / 3 + 400 <= 4000, sent                                  # context_tokens=4000, max_tokens=400
+
+
+async def test_a_request_is_attached_again_up_to_a_quarter_of_a_small_context_at_most(mock_server, tmp_path):
+    # 8000 characters are two thirds of a context of 4000 tokens: summary plus request would not fit again
+    srv = await mock_server([{"content": LABELLED}])
+    request = "Audit the fleet. " + "x" * 5000 + " THE END"
+    _, (update, _) = await compact_directly(srv, tmp_path, [HumanMessage(request), AIMessage("a" * 6000), AIMessage("b" * 6000)])
+    head = update[1]
+    assert "THE END" not in head.content and "the request goes on" in head.content and head.content.count("x") <= 3000
+    assert head.additional_kwargs[REQUEST] == request

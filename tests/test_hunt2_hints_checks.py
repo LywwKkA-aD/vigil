@@ -208,7 +208,7 @@ async def test_a_compaction_whose_full_text_cannot_be_saved_leaves_the_run_going
     big = {"prompt_tokens": 3100, "completion_tokens": 50}
     loud = "python3 -c \"print('x' * 4000)\""
     srv = await mock_server([call("run", command=loud), {**call("run", command=loud), "usage": big},
-                             {"content": "SUMMARY"}, {"content": "all done"}])
+                             {"content": "REQUEST:\nSUMMARY\nDONE:\nnone\nOPEN:\nnone"}, {"content": "all done"}])
     async with Session.open(session_config(tmp_path, srv.url, context_tokens=4000, max_tokens=400,
                                            check_ran_code=False)) as s:
         folder = tmp_path / "state" / "artifacts" / s.id
