@@ -164,20 +164,32 @@ async def _tools_check(cfg: Config) -> Check:
                  f"to install: vigil tools install (runs: {toolbox.install_line(missing)})", required=False)
 
 
-async def _web_check(cfg: Config, client=None) -> Check:
-    """Whether the search server answers a neutral query. Web search is an extra: never a failure of the whole check."""
+async def _web_check(cfg: Config, client=None, managed=None) -> Check:
+    """Whether the search server answers a neutral query: the engineer's own (searxng_url), else vigil's, which is
+    started for the question and left as it was. Web search is an extra: never a failure of the whole check."""
+    from vigil.web.managed import Managed, ManagedProblem
     from vigil.web.search import SearchProblem, searx
-    name = "web search"
-    if not cfg.searxng_url:
-        return Check(name, True, "not set up: searxng_url is empty (the guide, Web access)", required=False)
+    name, url, me, own = "web search", cfg.searxng_url, f"doctor-{os.getpid()}", ""
+    if not url:
+        managed = managed or Managed(Path(cfg.data_dir) / "searxng")
+        if not managed.installed() and managed.command is None:
+            return Check(name, True, "not set up: `vigil web install` installs vigil's own SearXNG (about 130 MB, no root), "
+                                     "or set searxng_url to yours (the guide, Web access)", required=False)
+        try:
+            url, own = await managed.start(user=me), "vigil's own SearXNG at "
+        except ManagedProblem as problem:
+            return Check(name, False, str(problem), required=False)
     try:
-        results, down = await searx(cfg.searxng_url, "wikipedia", timeout=cfg.web_search_timeout, client=client)
+        results, down = await searx(url, "wikipedia", timeout=cfg.web_search_timeout, client=client)
     except SearchProblem as problem:
         why = str(problem).removeprefix("web_search unavailable: ").partition("; continue without")[0]
-        return Check(name, False, f"{cfg.searxng_url}: {why}", required=False)
+        return Check(name, False, f"{own}{url}: {why}", required=False)
+    finally:
+        if own:
+            managed.leave(me)
     silent = f"; engines down: {', '.join(down)}" if down else ""
     count = f"{len(results)} result{'s' if len(results) != 1 else ''}"
-    return Check(name, bool(results), f"{cfg.searxng_url} answers ({count} for a test query{silent})", required=False)
+    return Check(name, bool(results), f"{own}{url} answers ({count} for a test query{silent})", required=False)
 
 
 def _tracing_check() -> Check:

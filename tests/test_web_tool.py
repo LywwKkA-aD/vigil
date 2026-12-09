@@ -99,8 +99,7 @@ async def test_without_a_web_session_the_model_is_not_offered_the_tool_or_its_ru
 
 
 def test_a_web_session_needs_a_search_server_address(tmp_path):
-    with pytest.raises(ValueError, match="searxng_url"):
-        Config.load(None, workspace=tmp_path, web=True)
+    assert Config.load(None, workspace=tmp_path, web=True).searxng_url == ""            # vigil's own server is used then
     with pytest.raises(ValueError, match="searxng_url"):
         Config.load(None, workspace=tmp_path, searxng_url="not a url")
     with pytest.raises(ValueError, match="web_confirm"):
@@ -234,15 +233,14 @@ def test_the_web_flag_turns_web_on_for_this_start_only(tmp_path):
     assert _config(_parser().parse_args(where)).web is False
     assert _config(_parser().parse_args([*where, "--web"])).web is True
     assert _config(_parser().parse_args([*where, "run", "--task", "-", "--web"])).web is True
-    with pytest.raises(ValueError, match="searxng_url"):
-        _config(_parser().parse_args(["--workspace", str(tmp_path), "--web"]))
+    assert _config(_parser().parse_args(["--workspace", str(tmp_path), "--web"])).web is True     # with vigil's own server
 
 
 async def test_doctor_says_whether_the_search_server_answers(tmp_path):
     from vigil.doctor import _web_check
-    off = await _web_check(Config.load(None, workspace=tmp_path))
-    assert off.ok and not off.required and "searxng_url" in off.detail
-    config = Config.load(None, workspace=tmp_path, searxng_url=SEARX)
+    off = await _web_check(Config.load(None, workspace=tmp_path, data_dir=tmp_path / "data"))
+    assert off.ok and not off.required and "searxng_url" in off.detail and "vigil web install" in off.detail
+    config = Config.load(None, workspace=tmp_path, searxng_url=SEARX, data_dir=tmp_path / "data")
     fine = await _web_check(config, client=Searx().client)
     assert fine.ok and "1 result" in fine.detail and SEARX in fine.detail
     refused = await _web_check(config, client=Searx(lambda request: httpx.Response(403)).client)

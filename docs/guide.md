@@ -112,11 +112,21 @@ steps probing nor assumes tools that are absent. Only fixed sentences and versio
 ## Web access
 
 Off unless you ask for it. A session started with `vigil --web` (or `web = true` in the settings) offers the model
-`web_search` and `web_fetch`; it needs `searxng_url`, the address of your own [SearXNG](https://docs.searxng.org/)
-with `json` under `search.formats` in its settings. Without `--web` the model sees neither tool nor a word about the
-web.
+`web_search` and `web_fetch`. Without `--web` the model sees neither tool nor a word about the web.
 
-- **What leaves the machine.** A query goes to your SearXNG and from there to the search engines it uses, from your
+Searching needs a [SearXNG](https://docs.searxng.org/), a search server that asks the public search engines for you:
+
+- **vigil's own.** `vigil web install` downloads SearXNG at a pinned commit from its repository and its packages from
+  PyPI into vigil's data folder: about 130 MB, no root, no compiler, no container. After that every `vigil --web`
+  session starts it on `127.0.0.1` at a free port and stops it when the last such session ends. `vigil web` shows its
+  state; `vigil web start` and `vigil web stop` run it by hand; `vigil web remove` deletes it. Its settings file
+  (`settings.yml` in that folder) is written once and is yours to edit, the list of search engines above all: search
+  engines turn automated visitors away from time to time, and `vigil doctor` names the engines that did not answer.
+  SearXNG is a separate program under its own licence (AGPL-3.0); vigil runs it unchanged.
+- **Yours.** Set `searxng_url` to a SearXNG you run, with `json` under `search.formats` in its settings. vigil's own
+  is then not used.
+
+- **What leaves the machine.** A query goes to the SearXNG and from there to the search engines it uses, from your
   network address. A page is asked for from its own site, from your network address, with no cookie, no login and no
   referrer. No third-party service is used and no proxy setting is read.
 - **Which pages can be read.** Only a page that has an ID: a search result (`S3`) or an address you wrote in a message
@@ -287,7 +297,7 @@ a notice and the conversation is kept; start the tunnel again and send the reque
 
 `vigil doctor` checks, one line each: python, the sandbox (starts, has no network, cannot write outside the
 workspace, limits), ripgrep, the sandbox tools, the state directory, the workspace, the remote machine, the model and
-embedding servers, the search server (when `searxng_url` is set), the document index, instruction files and skills.
+embedding servers, the search server (yours, or vigil's own when it is installed), the document index, instruction files and skills.
 Messages at a failure say what happened and
 what to do; a Python traceback on screen is a bug.
 
