@@ -12,7 +12,6 @@ This is a convenience with sensible brakes, not a wall: a pattern cannot know wh
 and a script the model wrote runs as written. The wall is the sandbox (the `run` tool)."""
 import posixpath
 import re
-import shlex
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -61,45 +60,127 @@ def _matches(pattern: str, text: str) -> bool:
 
 
 # --- taking a command line apart ------------------------------------------------------------------------------------
-_OPERATOR = frozenset("();<>|&")
+class _Op(str):
+    """An operator of the shell, as against a quoted word that looks like one."""
+
+
+class _Dyn(str):
+    """A word the shell rewrites before it is used ($x, *, ~, {a,b}): what it will be is not known here."""
+
+
+_OPERATORS = sorted(("&&", "||", "|&", ";;&", ";;", ";&", "<<<", "<<-", "<<", ">>", "<&", ">&", "<>", ">|", "&>>", "&>", ";", "&", "|",
+                     "<", ">", "(", ")"), key=len, reverse=True)
+_REDIRECTION = re.compile(r"\d*(>|>>|<|>&|<&|&>|&>>|<>|>\|)")
 _SEPARATORS = frozenset({";", "&&", "||", "|", "&", "|&"})
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
-# words that start a shell statement or run text as code: a line with one of them is not a plain list of commands
+# words that start a shell statement, run text as code or change what a name runs: a line with one of them in the place
+# of a command is not a plain list of commands
 _STATEMENTS = frozenset("if then else elif fi for while until do done case esac select function ! [[ { } eval source . coproc "
-                        "alias unalias trap".split())
+                        "alias unalias trap hash enable mapfile readarray bind complete compopt".split())
 _QUIET = frozenset({(">", "/dev/null"), (">>", "/dev/null"), ("&>", "/dev/null"), ("&>>", "/dev/null")})
 
 
+def _tokens(line: str) -> list[str] | None:
+    """The words and operators of a line as bash reads them, or None where this reading would be a guess: a command
+    substitution, a comment, a quote that is not closed."""
+    out: list[str] = []
+    word: list[str] | None = None
+    dynamic = False
+
+    def end() -> None:
+        nonlocal word, dynamic
+        if word is not None:
+            text = "".join(word)
+            out.append(_Dyn(text) if dynamic and text not in ("[", "]") else text)
+        word, dynamic = None, False
+
+    i, n = 0, len(line)
+    while i < n:
+        c = line[i]
+        if c in " \t":
+            end()
+            i += 1
+        elif c == "\\":
+            if i + 1 >= n:
+                return None
+            word = [*(word or []), line[i + 1]]
+            i += 2
+        elif c == "'":
+            close = line.find("'", i + 1)
+            if close < 0:
+                return None
+            word = [*(word or []), line[i + 1:close]]
+            i = close + 1
+        elif c == '"':
+            word = word or []
+            i += 1
+            while i < n and line[i] != '"':
+                if line[i] == "\\" and i + 1 < n and line[i + 1] in '$`"\\':
+                    i += 1
+                elif line[i] == "`" or line[i] == "$" and line[i + 1:i + 2] == "(":
+                    return None
+                elif line[i] == "$":
+                    dynamic = True
+                word.append(line[i])
+                i += 1
+            if i >= n:
+                return None
+            i += 1
+        elif c == "`" or c == "$" and line[i + 1:i + 2] in ("(", "'", '"'):
+            return None                                       # a command substitution, or $'…' with its own escapes
+        elif c == "#" and word is None:
+            return None                                       # a comment: bash stops reading here
+        elif c in ";&|<>()":
+            operator = next(op for op in _OPERATORS if line.startswith(op, i))
+            fd = ""
+            if word is not None and not dynamic and operator[0] in "<>" and "".join(word).isdigit() and line[i - len("".join(word)):i].isdigit():
+                fd, word = "".join(word), None                # the 2 of 2>file
+            end()
+            out.append(_Op(fd + operator))
+            i += len(operator)
+        else:
+            if c in "$*?[{}" or c == "~" and word is None:
+                dynamic = True
+            word = [*(word or []), c]
+            i += 1
+    end()
+    return out
+
+
+def _unreadable(word: str) -> bool:
+    """A word in the place of a command that does not name the program that will run."""
+    return isinstance(word, (_Op, _Dyn)) or word in _STATEMENTS or not word or any(c.isspace() for c in word)
+
+
 def _command_word(argv: list[str]) -> str | None:
-    return next((word for word in argv if not _ASSIGNMENT.match(word)), None)
+    words, _ = _split(argv)
+    return next((word for word in words if isinstance(word, _Dyn) or not _ASSIGNMENT.match(word)), None)
 
 
 def segments(command) -> list[list[str]] | None:
-    """The simple commands of a line, each as its words (quotes removed; redirections stay as words), or None when
-    the line is more than a plain list of commands joined by ; && || | &, and so cannot be judged part by part."""
+    """The simple commands of a line, each as its words (quotes removed; redirections stay in place as operators), or
+    None when the line is more than a plain list of commands joined by ; && || | &, and so cannot be judged part by
+    part."""
     if not isinstance(command, str) or not command.strip():
         return None
-    if any(ord(c) < 32 and c != "\t" or ord(c) == 127 for c in command) or "`" in command or "$(" in command:
+    if any(ord(c) < 32 and c != "\t" or ord(c) == 127 for c in command):
         return None
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-    lexer.whitespace_split, lexer.commenters = True, ""       # a # inside a word is no comment for the shell either
-    try:
-        words = list(lexer)
-    except ValueError:                                        # a quote that is not closed
+    tokens = _tokens(command)
+    if tokens is None:
         return None
     found: list[list[str]] = [[]]
-    for word in words:
-        if set(word) <= _OPERATOR:
-            if word in _SEPARATORS:
+    for n, token in enumerate(tokens):
+        if isinstance(token, _Op):
+            if token in _SEPARATORS:
                 found.append([])
                 continue
-            if set(word) & set("();") or word.startswith("<<") or not set(word) & set("<>"):
-                return None                                   # a subshell, a here-document, or no operator of a plain line
-        found[-1].append(word)
+            if not _REDIRECTION.fullmatch(token) or isinstance((tokens + [_Op("")])[n + 1], _Op):
+                return None                                   # a subshell, a here-document, or a redirection to nowhere
+        found[-1].append(token)
     found = [argv for argv in found if argv]
     for argv in found:
         first = _command_word(argv)
-        if first is not None and (first in _STATEMENTS or set(first) & set("$*?[{}") or set(first) <= _OPERATOR):
+        if first is not None and _unreadable(first):
             return None
     return found or None
 
@@ -110,10 +191,8 @@ def _split(argv: list[str]) -> tuple[list[str], list[tuple[str, str]]]:
     moved: list[tuple[str, str]] = []
     i = 0
     while i < len(argv):
-        if set(argv[i]) <= _OPERATOR and set(argv[i]) & set("<>"):
-            if words and words[-1].isdigit() and len(words) > 1:      # the 2 of 2>file
-                words.pop()
-            moved.append((argv[i], argv[i + 1] if i + 1 < len(argv) else ""))
+        if isinstance(argv[i], _Op):
+            moved.append((argv[i].lstrip("0123456789"), argv[i + 1] if i + 1 < len(argv) else ""))
             i += 2
             continue
         words.append(argv[i])
@@ -124,6 +203,10 @@ def _split(argv: list[str]) -> tuple[list[str], list[tuple[str, str]]]:
 def _harmless(moved: list[tuple[str, str]]) -> bool:
     """Output thrown away or joined to another stream: nothing is written and nothing is read."""
     return all(m in _QUIET or m[0] in (">&", "<&") and m[1].isdigit() for m in moved)
+
+
+def _writes(moved: list[tuple[str, str]]) -> bool:
+    return any(">" in op and (op, target) not in _QUIET and not (op == ">&" and target.isdigit()) for op, target in moved)
 
 
 class _Opaque(Exception):
@@ -138,9 +221,11 @@ _WITH_VALUE = {
     "ltrace": {"-o", "-e", "-p", "-s", "-u"}, "setsid": set(), "nohup": set(), "time": {"-o", "-f", "--output", "--format"},
     "command": set(), "exec": {"-a"}, "builtin": set(), "chrt": {"-p"}, "taskset": {"-p"}, "runuser": {"-u", "-g", "-G"},
     "xargs": {"-I", "-n", "-P", "-L", "-d", "-a", "-s", "-E", "-i", "--max-args", "--max-procs", "--delimiter", "--arg-file", "--replace"},
+    "busybox": set(), "toybox": set(),
 }
 _POSITIONAL = {"timeout": 1, "chrt": 1, "taskset": 1}         # words of their own before the command they run
-_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "fish", "ash", "busybox"})
+_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "fish", "ash"})
+_STDIN = frozenset({"-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"})
 
 
 def _after_options(args: list[str], with_value: set[str], positional: int = 0) -> list[str]:
@@ -152,31 +237,44 @@ def _after_options(args: list[str], with_value: set[str], positional: int = 0) -
     return args[i + positional:]
 
 
+def _script(text: str, depth: int):
+    """The commands of a text that a shell is given to run."""
+    inner = None if isinstance(text, _Dyn) else segments(text)
+    if inner is None:
+        raise _Opaque                                         # rewritten before the shell sees it, or more than plain commands
+    for part in inner:
+        yield from _views(part, depth + 1)
+
+
 def _views(argv: list[str], depth: int = 0):
-    """A command and the commands it runs in turn: behind sudo, env, timeout, sh -c, xargs, find -exec, …"""
+    """A command and the commands it runs in turn, behind sudo, env, timeout, sh -c, xargs, find -exec, …: each as
+    (its words, its redirections)."""
     if depth > 6:
         raise _Opaque
-    words, _ = _split(argv)
-    while words and _ASSIGNMENT.match(words[0]):
+    words, moved = _split(argv)
+    while words and not isinstance(words[0], _Dyn) and _ASSIGNMENT.match(words[0]):
         words = words[1:]
     if not words:
         return
-    yield words
+    if _unreadable(words[0]):
+        raise _Opaque
+    yield words, moved
     name, args = posixpath.basename(words[0]), words[1:]
     if name in _WITH_VALUE:
         rest = _after_options(args, _WITH_VALUE[name], _POSITIONAL.get(name, 0))
         if name == "env":
-            while rest and _ASSIGNMENT.match(rest[0]):
+            if any(re.match(r"-[A-Za-z]*S|--split-string", a) for a in args[:len(args) - len(rest)]):
+                raise _Opaque                                 # env -S takes a whole command line in one word
+            while rest and "=" in rest[0]:                    # env takes every word with = in it as a setting
                 rest = rest[1:]
-        yield from _views(rest, depth + 1)
+        if name == "watch" and rest:
+            yield from _script(" ".join(rest) if len(rest) > 1 else rest[0], depth)      # watch hands its words to a shell
+        else:
+            yield from _views(rest, depth + 1)
     elif name in _SHELLS:
         for i, arg in enumerate(args):
             if re.fullmatch(r"-[A-Za-z]*c", arg) and i + 1 < len(args):
-                inner = segments(args[i + 1])
-                if inner is None:
-                    raise _Opaque
-                for part in inner:
-                    yield from _views(part, depth + 1)
+                yield from _script(args[i + 1], depth)
                 break
     elif name == "find":
         for i, arg in enumerate(args):
@@ -205,8 +303,9 @@ R_CLOUD = "it changes cloud resources"
 R_SYSTEM = "it changes the system"
 R_SOFTWARE = "it installs, removes or publishes software"
 R_CODE = "it runs code given on the command line or on standard input"
+R_UNSEEN = "what it runs comes from standard input, so it cannot be checked"
 R_FORGE = "it changes things on GitHub or GitLab"
-BUILT_IN = (R_USER, R_FILES, R_NET, R_REPO, R_CLUSTER, R_CONTAINER, R_INFRA, R_CLOUD, R_SYSTEM, R_SOFTWARE, R_CODE, R_FORGE, R_PLAIN)
+BUILT_IN = (R_USER, R_FILES, R_NET, R_REPO, R_CLUSTER, R_CONTAINER, R_INFRA, R_CLOUD, R_SYSTEM, R_SOFTWARE, R_CODE, R_UNSEEN, R_FORGE, R_PLAIN)
 
 _ALWAYS = {
     **dict.fromkeys("sudo su doas pkexec runuser".split(), R_USER),
@@ -268,6 +367,19 @@ _LISTS = frozenset("-L -S --list --list-rules list status --list-all --list-all-
 _CONTROLS = frozenset("hostnamectl timedatectl localectl loginctl networkctl resolvectl".split())
 
 
+_AWKS = frozenset({"awk", "gawk", "mawk", "nawk"})
+# sed's own commands that write a file (w) or run a program (e), alone or as a flag of s///
+_SED_E = re.compile(r"(?:^|[;{}!\s\d$/])[ew]\s+\S|(?:^|[;{\d$])\s*e\s*(?:$|[;}])")
+_SED_FLAG = re.compile(r"/[gpiImM0-9]*[ew][gpiImM0-9ew]*\s*(?:$|[;}]|\s+\S)")
+
+
+def _by_its_words(name: str) -> bool:
+    """Whether what this program does is read from its words: with words that are not on the line, nothing is known."""
+    return (name in _WITH_VALUE or name in _SHELLS or name in _SAFE or name in _INSTALLERS or name in _CLOUDS or name in _FORGES
+            or name in _INLINE or name in _AWKS or name in _FIREWALLS or name in _CONTROLS or bool(re.fullmatch(r"python[\d.]*", name))
+            or name in ("pacman", "yay", "paru", "dpkg", "rpm", "sed", "find", "ip", "sysctl", "crontab", "service", "journalctl", "make"))
+
+
 def _verb(args: list[str], with_value: set[str]) -> tuple[str, str]:
     """The first two words that are not options or the values of options."""
     words, skip = [], False
@@ -287,6 +399,11 @@ def _program_risk(words: list[str]) -> str | None:
     plain = [a for a in args if not a.startswith("-")]
     if name in _ALWAYS:
         return _ALWAYS[name]
+    if name == "xargs":                                               # the words it adds are not on the line
+        inner = _after_options(args, _WITH_VALUE[name])
+        return R_UNSEEN if inner and _by_its_words(posixpath.basename(inner[0])) else None
+    if name == "parallel":
+        return R_UNSEEN
     if name.startswith("mkfs."):
         return R_FILES
     if name in _SAFE:
@@ -313,15 +430,19 @@ def _program_risk(words: list[str]) -> str | None:
     if re.fullmatch(r"python[\d.]*", name):
         if "-m" in args and args[args.index("-m") + 1:args.index("-m") + 2] == ["pip"]:
             return _program_risk(["pip", *args[args.index("-m") + 2:]])
-        return R_CODE if "-c" in args or not plain and "-m" not in args else None
+        return R_CODE if "-c" in args or set(args) & _STDIN or not plain and "-m" not in args else None
     if name in _INLINE:
-        return R_CODE if set(args) & _INLINE[name] or not plain else None
-    if name in _SHELLS:
-        return R_CODE if not plain else None                          # a shell without a script reads its commands from a pipe
-    if name in ("awk", "gawk", "mawk", "nawk"):
-        return R_CODE if any("system(" in a or "getline" in a or '| "' in a or "|\"" in a for a in args) else None
+        return R_CODE if set(args) & (_INLINE[name] | _STDIN) or not plain else None
+    if name in _SHELLS:                                               # a shell without a script reads its commands from a pipe
+        return R_CODE if not plain or set(args) & _STDIN or any(re.fullmatch(r"-[A-Za-z]*s[A-Za-z]*", a) for a in args) else None
+    if name in _AWKS:
+        if any("system(" in a or "getline" in a or '| "' in a or "|\"" in a for a in args):
+            return R_CODE
+        return R_WRITE if any(re.search(r"\bprintf?\b[^;}\n]*>", a) for a in args) else None
     if name == "sed":
-        return R_FILES if any(re.match(r"-[A-Za-z]*i", a) or a.startswith("--in-place") for a in args) else None
+        if any(re.match(r"-[A-Za-z]*i", a) or a.startswith("--in-place") for a in args):
+            return R_FILES
+        return R_CODE if any(_SED_E.search(a) or _SED_FLAG.search(a) for a in args if not a.startswith("-")) else None
     if name == "find":
         return R_FILES if set(args) & {"-delete", "-fprint", "-fprint0", "-fprintf", "-fls"} else None
     if name == "ip":
@@ -342,11 +463,12 @@ def _program_risk(words: list[str]) -> str | None:
 
 
 def _segment_risk(argv: list[str]) -> str | None:
-    _, moved = _split(argv)
-    if any(">" in op and (op, target) not in _QUIET and not (op == ">&" and target.isdigit()) for op, target in moved):
+    if _writes(_split(argv)[1]):                                      # also where no command stands: `> file` alone makes the file
         return R_WRITE
     try:
-        for words in _views(argv):
+        for words, moved in _views(argv):
+            if _writes(moved):
+                return R_WRITE
             if why := _program_risk(words):
                 return why
     except _Opaque:
@@ -421,7 +543,7 @@ class Rules:
         texts, opaque = [command.strip()], parts is None
         for argv in parts or []:
             try:
-                for words in _views(argv):
+                for words, _ in _views(argv):
                     texts += _texts(words)
             except _Opaque:
                 opaque = True

@@ -54,19 +54,25 @@ def _rows(request: dict, workspace, look: Look) -> list[tuple[str, Style, bool]]
     of a command or a change is printed whole)."""
     name, args = request["name"], request["args"] if isinstance(request["args"], dict) else {}
     reason = sanitize(str(request.get("reason") or ""))
+    ruled = reason.startswith(("your rule ", "it "))          # a rule of the engineer, or the auto mode's own list
+    because = [(f"  ! {reason}", look.err + look.strong, False)] if ruled else []
     if name == "run_host":
         return [("⚠ run_host asks to run this OUTSIDE the sandbox (network, your credentials):", look.warn, False),
                 *_exact(str(args.get("command", "")), look),
                 (f"  in {sanitize(str(workspace))}", look.dim, False),
+                *because,
                 *([(f"  ! {reason}: check that this sends out nothing you did not mean to send", look.err + look.strong, False)]
-                  if reason else [])]
+                  if reason and not ruled else [])]
+    if name == "run":
+        return [("⚠ run asks to run this in the sandbox:", look.warn, False), *_exact(str(args.get("command", "")), look), *because]
     if name == SEARCH:
         return [("⚠ web_search asks to send this query to your search server (it leaves this machine):", look.warn, False),
                 *_exact(str(args.get("query", "")), look),
-                *([(f"  ! it seems to hold {reason}", look.err + look.strong, False)] if reason else [])]
+                *because,
+                *([(f"  ! it seems to hold {reason}", look.err + look.strong, False)] if reason and not ruled else [])]
     if name in ("write_file", "edit_file"):
         rows = [(f"⚠ {name} asks to change a file in {sanitize(str(workspace))}:", look.warn, False),
-                *_exact(str(args.get("file_path", "")), look)]
+                *_exact(str(args.get("file_path", "")), look), *because]
         texts = [str(args.get(key, "")) for key in (("old_string", "new_string") if name == "edit_file" else ("content",))]
         shown = [reveal(text) for text in texts]          # what will be written, hidden characters included
         if shown != [text.replace("\r\n", "\n") for text in texts]:

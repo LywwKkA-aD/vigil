@@ -33,6 +33,7 @@ from vigil.refusal import NO_TERMINAL, REFUSED_AGAIN, REJECTED
 from vigil.sandbox import home_inside, kept_read_only, tool_dirs
 from vigil.repair import EmptyReply, ToolCallRepair
 from vigil.skilltool import make_skill_tool
+from vigil.rules import ALLOW, ASK, DENY, Rules
 from vigil.web.tool import SEARCH, WEB_ALLOW, WEB_IN_CONTEXT, Web, WebLimits, make_web_fetch, make_web_search, unusable, used_in
 
 FILE_TOOLS = ["ls", "read_file", "write_file", "edit_file", "glob", "grep"]
@@ -116,6 +117,26 @@ class RefusedOnce(AgentMiddleware):
         return await handler(request)
 
 
+DENIED = ("Not run: {why}. This is a standing rule of the engineer, not a question to ask again: do the task another way, "
+          "or say in the answer that this step could not be done.")
+
+
+class Denied(AgentMiddleware):
+    """A call that a deny rule of the engineer names is refused before anything else looks at it."""
+
+    def __init__(self, rules: Rules, workspace: Path) -> None:
+        super().__init__()
+        self._rules, self._workspace = rules, workspace
+
+    async def awrap_tool_call(self, request, handler):
+        call = request.tool_call
+        verdict = self._rules.verdict(call.get("name"), call.get("args"), self._workspace)
+        if verdict.decision == DENY:
+            return ToolMessage(DENIED.format(why=verdict.why), tool_call_id=call["id"], name=call["name"], status="error",
+                               additional_kwargs=dict(_REFUSAL))
+        return await handler(request)
+
+
 class RealPaths(AgentMiddleware):
     """File tools call the workspace "/". Models also pass its real path (they see it in command output); accept it."""
 
@@ -152,6 +173,7 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
     one of its own."""
     workspace = Path(cfg.workspace)
     frame = frame or make_frame(cfg)
+    rules = Rules.of(cfg)
     model = model or make_model(cfg)
     allow = session_allow if session_allow is not None else set()
     # When an allow was first seen: None for allows older than this agent, else the reply being resumed then. The
@@ -172,7 +194,22 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
             return True
         if web_read():                                    # a page may have asked for this command: nothing that can
             return True                                   # reach the network runs unasked once web text was read
-        return not allowed((command, str(workspace)), request)
+        if allowed((command, str(workspace)), request):   # "a" at the question: the engineer's latest word on this command
+            return False
+        return rules.verdict("run_host", request.tool_call["args"], workspace).decision != ALLOW
+
+    def why(name: str, call: dict) -> str:
+        """What the question says about a call that a rule or the auto mode asks about."""
+        verdict = rules.verdict(name, call.get("args"), workspace)
+        if verdict.decision != ASK:
+            return ""
+        return f"{verdict.why} (asked about in the auto mode)" if verdict.built_in else verdict.why
+
+    def rule_asks(name: str, default: bool):
+        def when(request) -> bool:
+            decision = rules.verdict(name, request.tool_call.get("args"), workspace).decision
+            return decision == ASK or decision != ALLOW and default
+        return when
 
     def query_needs_approval(request) -> bool:
         query = request.tool_call["args"].get("query")
@@ -180,6 +217,9 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
             return False
         if web.why_ask(query, request.state["messages"]):
             return True                                   # private-looking content is always shown, whatever was allowed
+        decision = rules.verdict(SEARCH, request.tool_call["args"], workspace).decision
+        if decision in (ASK, ALLOW):
+            return decision == ASK
         return cfg.web_confirm == "ask" and not allowed((WEB_ALLOW, str(workspace)), request)
 
     # File tools see the workspace; tool output that is too long for the conversation is set aside in this session's
@@ -203,13 +243,18 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
         return read_before or web is not None and web.used()
 
     gated: dict = {"run_host": {"allowed_decisions": ["approve", "reject"], "when": needs_approval,
-                                "description": lambda call, state, runtime: WEB_IN_CONTEXT if web_read() else ""}
+                                "description": lambda call, state, runtime: WEB_IN_CONTEXT if web_read() else why("run_host", call)}
                    } if frame.run_host else {}
     if web is not None:
         gated[SEARCH] = {"allowed_decisions": ["approve", "reject"], "when": query_needs_approval,
-                         "description": lambda call, state, runtime: web.why_ask(call["args"].get("query"), state["messages"])}
+                         "description": lambda call, state, runtime: (web.why_ask(call["args"].get("query"), state["messages"])
+                                                                      or why(SEARCH, call))}
     if cfg.ask_writes:
         gated["write_file"] = gated["edit_file"] = {"allowed_decisions": ["approve", "reject"]}
+    for name in ("run", "write_file", "edit_file"):       # a rule can ask about what runs unasked otherwise, or allow a write
+        if rules.mentions(name, ASK, ALLOW):
+            gated[name] = {"allowed_decisions": ["approve", "reject"], "when": rule_asks(name, name != "run" and cfg.ask_writes),
+                           "description": lambda call, state, runtime, name=name: why(name, call)}
 
     # Started in ~ (or above it): the engineer's dot-files and dot-folders are not the model's to write, as in the sandbox.
     # So are vigil's own config and state folders and what the home's dot-entries link to, where the workspace holds them.
@@ -231,6 +276,7 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
             permissions=[FilesystemPermission(operations=["read", "write"], paths=PROTECTED, mode="deny"),
                          *([FilesystemPermission(operations=["write"], paths=own, mode="deny")] if own else [])],
             tool_token_limit_before_evict=4000),
+        *([Denied(rules, workspace)] if rules.active else []),     # outside the approval: a denied call is not asked about
         *([WebLimits(cfg, web)] if web is not None else []),      # outside the approval: no question about a query over the limit
         RefusedOnce(gated),              # outside the approval: a call refused once in this request is not asked again
         HumanInTheLoopMiddleware(gated, interrupt_mode="per_call"),

@@ -73,7 +73,8 @@ before it was killed. An approved host command shows that it is running until it
   limits on time (`run_timeout`, 120 s), memory, processes and file size. Nothing keeps running between commands.
 - **`run_host`**: a command outside the sandbox, only after you approve the exact command (y, n, or "always" for
   this exact command in this session). A command you refused with a plain "n" is not put before you again in the same
-  request: the model is told so. A refusal with a typed reason is guidance, and the command may come back. Not offered in runs without a terminal.
+  request: the model is told so. A refusal with a typed reason is guidance, and the command may come back. Not offered in
+  runs without a terminal. Rules and the auto mode (below) can let chosen commands run without the question.
 - **`lookup`**: search of the local document index. Offered only when the index holds documents.
 - **`skill`**: load the text of a skill from the catalogue (below).
 - **`web_search`**: search the web through your own SearXNG. Offered only in a session started with `--web` (below).
@@ -108,6 +109,47 @@ When a session opens, vigil runs one short probe inside the sandbox (an empty fo
 import, the awk and sort flavours, which catalogue tools are installed, and what is missing ("pytest is not
 installed; write tests as plain python3 scripts with assert", "There is no network…"). The model then neither spends
 steps probing nor assumes tools that are absent. Only fixed sentences and version numbers reach the prompt.
+
+## Rules and the auto mode
+
+By default every host command and every web query is put before you. Three lists in the settings change that, and
+`--auto` (or `auto = true`) turns the default around.
+
+    deny  = ["run_host: git push*", "write_file: *.tfstate"]     # refused, with no question
+    ask   = ["run: *terraform apply*", "write_file: *.tf"]       # shown first, also where nothing is asked by default
+    allow = ["run_host: kubectl get *", "run_host: git status *", "web_search"]     # runs at once
+
+- **A rule** is a tool name (every call of it) or `tool: pattern`. The tools are `run_host` and `run` (the pattern is
+  matched against the command), `write_file` and `edit_file` (the path in the workspace: `*.tf` anywhere,
+  `/infra/*` from the top) and `web_search` (the query, letter case ignored). `*` stands for any text; `git status *`
+  also matches a bare `git status`. Deny beats ask beats allow. From the command line: `--set 'allow=run_host: ls *'`,
+  or a JSON list for several.
+- **A command line is taken apart first.** `a && b | c` is three commands: each must be allowed for the line to run
+  unasked, and one denied or asked-about command is enough to refuse or ask. Deny and ask rules also see what stands
+  behind `sudo`, `env`, `timeout`, `nohup`, `xargs`, `sh -c "…"`, `find -exec` and the like, and the program without
+  its folder (`/usr/bin/rm` is `rm`). An allow pattern must match a command as you would type it, and only with its
+  output thrown away or joined (`2>/dev/null`, `2>&1`): `git status > file` is not `git status`. A line that is more
+  than plain commands (`$(…)`, a loop, several lines, a variable or `*` where the program's name should be) is never
+  allowed by a pattern.
+- **The auto mode** (`vigil --auto`): a host command or web query that no rule names runs at once, except host
+  commands on a built-in list, which are asked about with the reason: running as another user; removing, moving or
+  overwriting files; writing a file with `>`; sending data to another machine (`curl`, `ssh`, `scp`, …); rewriting or
+  pushing a repository; changing a cluster, containers, infrastructure, cloud resources, the system or installed
+  software; code given on the command line or on standard input; a line that cannot be read as plain commands. A
+  rule of yours comes first: allow `ssh bastion01 *` and it runs, deny `git commit*` and it is refused.
+- **What stays whatever the rules say.** A private-looking web query is shown. Once web text is in the conversation,
+  every host command is asked about. A command you allowed with "a" at a question runs for the session. `.git` and
+  `.env*` stay closed to the file tools.
+- **Without a terminal** (`vigil run`) there is nobody to ask: `run_host` is offered only when a rule or the auto mode
+  can let a command run, what is allowed runs, and what would be asked about is refused, with a line to the model.
+- **To see and to try:** `vigil rules` lists the rules in the order they are tried; `vigil rules check run_host "git
+  push origin main"` says what a call would get and why.
+
+This is a convenience with brakes, not a wall. A pattern cannot know what a program does with its words; a script
+the model wrote runs as written, so in the auto mode `./deploy.sh` or `make` runs unasked, whatever is in it; file
+rules cover the file tools, not what a command writes. The built-in list catches the careless command, not a
+determined one. The wall is the sandbox: what must not touch the system belongs in `run`, and where web text was
+read vigil asks about every host command for that reason.
 
 ## Web access
 
