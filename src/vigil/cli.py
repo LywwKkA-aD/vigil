@@ -19,6 +19,8 @@ def _common(inner: bool) -> argparse.ArgumentParser:
     common.add_argument("--config", metavar="FILE", help="settings file (default: ~/.config/vigil/config.toml)", **absent)
     common.add_argument("--set", dest="more_overrides" if inner else "overrides", action="append", default=[], metavar="KEY=VALUE",
                         help="override one setting, e.g. --set reasoning_effort=xhigh")
+    common.add_argument("--web", action="store_true", **absent,
+                        help="this session may search the web through your SearXNG (searxng_url)")
     return common
 
 
@@ -59,6 +61,8 @@ def _config(args) -> Config:
     overrides = parse_overrides([*args.overrides, *getattr(args, "more_overrides", [])])
     if args.workspace:
         overrides["workspace"] = Path(args.workspace)
+    if getattr(args, "web", False):
+        overrides["web"] = True
     return Config.load(Path(args.config) if args.config else default_config_path(), **overrides)
 
 

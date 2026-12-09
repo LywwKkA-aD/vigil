@@ -164,6 +164,22 @@ async def _tools_check(cfg: Config) -> Check:
                  f"to install: vigil tools install (runs: {toolbox.install_line(missing)})", required=False)
 
 
+async def _web_check(cfg: Config, client=None) -> Check:
+    """Whether the search server answers a neutral query. Web search is an extra: never a failure of the whole check."""
+    from vigil.web.search import SearchProblem, searx
+    name = "web search"
+    if not cfg.searxng_url:
+        return Check(name, True, "not set up: searxng_url is empty (the guide, Web access)", required=False)
+    try:
+        results, down = await searx(cfg.searxng_url, "wikipedia", timeout=cfg.web_search_timeout, client=client)
+    except SearchProblem as problem:
+        why = str(problem).removeprefix("web_search unavailable: ").partition("; continue without")[0]
+        return Check(name, False, f"{cfg.searxng_url}: {why}", required=False)
+    silent = f"; engines down: {', '.join(down)}" if down else ""
+    count = f"{len(results)} result{'s' if len(results) != 1 else ''}"
+    return Check(name, bool(results), f"{cfg.searxng_url} answers ({count} for a test query{silent})", required=False)
+
+
 def _tracing_check() -> Check:
     on = [k for k in ("LANGSMITH_TRACING", "LANGCHAIN_TRACING_V2", "LANGSMITH_TRACING_V2")
           if os.environ.get(k, "").lower() in ("true", "1", "yes")]
@@ -203,6 +219,7 @@ async def _checks(cfg: Config, remote: list[Check]) -> list[Check]:
         *remote,
         await _endpoint_check(cfg),
         _tracing_check(),
+        await _web_check(cfg),
         await asyncio.to_thread(_embedding_check, cfg),
         await asyncio.to_thread(_index_check, cfg),
         _instructions_check(cfg),

@@ -185,6 +185,11 @@ check_requirements = false       # a second look at the answer, two short side r
 instructions = "all"             # all | user | off: instruction files
 skills = "all"                   # all | builtin | off
 
+# web access (off unless a session is started with --web)
+web = false                      # true: every session may search the web
+searxng_url = ""                 # your SearXNG, e.g. http://127.0.0.1:8888 (json under search.formats)
+web_confirm = "ask"              # ask | session: show every query first, or only those that look private
+
 # the interface and the machines
 theme = "ember"                  # ember | ember-light | terminal
 remote = "none"                  # or a host alias from ~/.ssh/config: the machine that serves the models
@@ -220,7 +225,8 @@ versions are there. Details: [user guide, What the model can do](docs/guide.md#w
 
 `vigil doctor` checks, one line each: Python, the sandbox (starts, has no network, cannot write outside the
 workspace, limits), ripgrep, the sandbox tools, the state directory, the workspace, tracing being off, the remote
-machine, the model and embedding servers, the document index, instruction files and skills. A message at a failure
+machine, the model and embedding servers, the search server (when set), the document index, instruction files and
+skills. A message at a failure
 says what happened and what to do; a Python traceback on screen is a bug, please report it.
 
 ## Document index

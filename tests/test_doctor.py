@@ -15,7 +15,7 @@ async def test_all_checks_pass_with_the_model_endpoint_up(mock_server, tmp_path)
     cfg = Config.load(None, workspace=tmp_path, state_dir=tmp_path / "state", base_url=srv.url, embed_url=DOWN)
     checks = await run_checks(cfg)
     assert [c.name for c in checks] == ["python", "bwrap", "sandbox has no network", "sandbox cannot write outside the workspace",
-                                        "sandbox limits", "rg", "sandbox tools", "state directory", "workspace", "model endpoint", "tracing off",
+                                        "sandbox limits", "rg", "sandbox tools", "state directory", "workspace", "model endpoint", "tracing off", "web search",
                                         "embedding endpoint", "document index", "instruction files", "skills"]
     failed = [(c.name, c.detail) for c in checks if not c.ok and c.required]
     assert failed == [] and not by_name(checks)["rg"].required          # ripgrep is optional: a warning, not a failure
@@ -27,7 +27,7 @@ async def test_endpoint_down_fails_that_check_and_the_others_still_report(tmp_pa
     checks = by_name(await run_checks(cfg))
     assert not checks["model endpoint"].ok
     assert checks["model endpoint"].detail == "model server is not reachable at http://127.0.0.1:9/v1; check that it is running"
-    assert checks["python"].ok and checks["bwrap"].ok and checks["state directory"].ok and len(checks) == 15
+    assert checks["python"].ok and checks["bwrap"].ok and checks["state directory"].ok and len(checks) == 16
 
 
 async def test_missing_workspace_is_reported(tmp_path):
@@ -48,7 +48,7 @@ async def test_cli_doctor_prints_every_check_and_exits_1_on_failure(mock_server,
     code = await asyncio.to_thread(main, ["doctor", "--workspace", str(tmp_path), "--set", f"base_url={srv.url}",
                                           "--set", f"embed_url={DOWN}"])
     out = capsys.readouterr().out
-    assert code == 0 and len(out.strip().splitlines()) == 15 and "FAIL" not in out
+    assert code == 0 and len(out.strip().splitlines()) == 16 and "FAIL" not in out
     assert "warn  embedding endpoint" in out and "warn  document index" in out          # optional: warnings only
     code = await asyncio.to_thread(main, ["doctor", "--workspace", str(tmp_path), "--set", "base_url=http://127.0.0.1:9/v1",
                                           "--set", f"embed_url={DOWN}"])

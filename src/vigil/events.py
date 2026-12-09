@@ -225,6 +225,12 @@ async def stream_events(agent, input: Any, config: dict, *, base_url: str = "", 
     yield {"type": "done", "reason": "stopped" if stopped and reason == "answer" else reason}
 
 
+_NO_REASON = "Tool execution requires approval"      # how the framework's own description starts
+
+
 def approval_event(pending) -> dict:
     value = pending.value if isinstance(pending.value, dict) else {}
-    return {"type": "approval_request", "id": pending.id, "name": value.get("name", ""), "args": value.get("args", {})}
+    said = value.get("description")
+    reason = said if isinstance(said, str) and not said.startswith(_NO_REASON) else ""      # only what vigil itself gave
+    return {"type": "approval_request", "id": pending.id, "name": value.get("name", ""), "args": value.get("args", {}),
+            "reason": reason}

@@ -1,4 +1,5 @@
 """Assembly of the agent: the framework's loop and middleware, plus our model client, repair and command tools."""
+import re
 import secrets
 from pathlib import Path
 
@@ -32,6 +33,7 @@ from vigil.refusal import NO_TERMINAL, REFUSED_AGAIN, REJECTED
 from vigil.sandbox import home_inside, kept_read_only, tool_dirs
 from vigil.repair import EmptyReply, ToolCallRepair
 from vigil.skilltool import make_skill_tool
+from vigil.web.tool import SEARCH, WEB_ALLOW, WEB_IN_CONTEXT, Web, WebLimits, make_web_search, unusable
 
 FILE_TOOLS = ["ls", "read_file", "write_file", "edit_file", "glob", "grep"]
 
@@ -133,13 +135,21 @@ class RealPaths(AgentMiddleware):
         return await handler(request)
 
 
+def web_folder(cfg: Config, session_id: str) -> Path:
+    """Where a session keeps its web sources and its log of queries: beside its other state, outside the folder the
+    model reads as /.vigil/."""
+    return Path(cfg.state_dir) / "web" / (re.sub(r"[^A-Za-z0-9_-]", "_", session_id) or "_")
+
+
 def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
                 session_allow: set[tuple[str, str]] | None = None, extra_middleware: tuple = (),
-                frame: Frame | None = None, session_id: str | None = None, journal=None):
+                frame: Frame | None = None, session_id: str | None = None, journal=None, web: Web | None = None):
     """`session_allow` holds (command, workspace) pairs the user allowed for this session; it is read at call time.
     `frame`: what a session fixed at its start (tools, prompt sections); a session passes the same one every time.
     `session_id` names the folder of set-aside files; without it the agent gets a new folder of its own.
-    `journal` (vigil.undo.Journal): told about every write of the file tools in the workspace, for /undo."""
+    `journal` (vigil.undo.Journal): told about every write of the file tools in the workspace, for /undo.
+    `web` (vigil.web.tool.Web): the session's web use, when its frame offers web_search; without it the agent gets
+    one of its own."""
     workspace = Path(cfg.workspace)
     frame = frame or make_frame(cfg)
     model = model or make_model(cfg)
@@ -150,15 +160,27 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
     # call still gets the answer the engineer gave it.
     granted: dict[tuple[str, str], object] = dict.fromkeys(allow)
 
+    def allowed(key: tuple[str, str], request) -> bool:
+        if key not in allow:
+            return False
+        reply = _reply(request.state)
+        return not (reply is not None and granted.setdefault(key, reply) == reply)
+
     def needs_approval(request) -> bool:
         command = request.tool_call["args"].get("command")
         if not isinstance(command, str):                  # arguments of the wrong type are never run unasked
             return True
-        key = (command, str(workspace))
-        if key not in allow:
-            return True
-        reply = _reply(request.state)
-        return reply is not None and granted.setdefault(key, reply) == reply
+        if web is not None and web.used():                # a page may have asked for this command: nothing that can
+            return True                                   # reach the network runs unasked once web text was read
+        return not allowed((command, str(workspace)), request)
+
+    def query_needs_approval(request) -> bool:
+        query = request.tool_call["args"].get("query")
+        if unusable(query) or web.answered(query):        # nothing will be sent: the tool answers by itself
+            return False
+        if web.why_ask(query, request.state["messages"]):
+            return True                                   # private-looking content is always shown, whatever was allowed
+        return cfg.web_confirm == "ask" and not allowed((WEB_ALLOW, str(workspace)), request)
 
     # File tools see the workspace; tool output that is too long for the conversation is set aside in this session's
     # folder under the state directory and shown to the model as /.vigil/..., so nothing appears in the user's project.
@@ -170,7 +192,16 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
                                      "/tmp/": WorkspaceFiles(scratch(cfg))},
                              artifacts_root="/.vigil")
 
-    gated: dict = {"run_host": {"allowed_decisions": ["approve", "reject"], "when": needs_approval}} if frame.run_host else {}
+    if frame.web and web is None:
+        web = Web(cfg, web_folder(cfg, session_id))
+    if not frame.web:
+        web = None
+    gated: dict = {"run_host": {"allowed_decisions": ["approve", "reject"], "when": needs_approval,
+                                "description": lambda call, state, runtime: WEB_IN_CONTEXT if web is not None and web.used() else ""}
+                   } if frame.run_host else {}
+    if web is not None:
+        gated[SEARCH] = {"allowed_decisions": ["approve", "reject"], "when": query_needs_approval,
+                         "description": lambda call, state, runtime: web.why_ask(call["args"].get("query"), state["messages"])}
     if cfg.ask_writes:
         gated["write_file"] = gated["edit_file"] = {"allowed_decisions": ["approve", "reject"]}
 
@@ -194,6 +225,7 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
             permissions=[FilesystemPermission(operations=["read", "write"], paths=PROTECTED, mode="deny"),
                          *([FilesystemPermission(operations=["write"], paths=own, mode="deny")] if own else [])],
             tool_token_limit_before_evict=4000),
+        *([WebLimits(cfg, web)] if web is not None else []),      # outside the approval: no question about a query over the limit
         RefusedOnce(gated),              # outside the approval: a call refused once in this request is not asked again
         HumanInTheLoopMiddleware(gated, interrupt_mode="per_call"),
         ModelCallLimitMiddleware(run_limit=cfg.run_limit, exit_behavior="end"),
@@ -224,6 +256,7 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
         *extra_middleware,
     ]
     tools = [make_run(cfg), *([make_run_host(cfg)] if frame.run_host else []), *([make_lookup(cfg)] if frame.lookup else []),
+             *([make_web_search(cfg, web)] if web is not None else []),
              *([make_skill_tool(frame.skills)] if frame.skills else [])]
     return create_agent(model, tools, system_prompt=system_prompt(workspace, frame), middleware=middleware,
                         checkpointer=checkpointer)

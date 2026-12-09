@@ -15,6 +15,7 @@ PROMPTS = ("v2", "v1")
 HINTS = ("on", "off")
 SKILLS = ("builtin", "all", "off")
 SKILL_HINTS = ("off", "on")
+WEB_CONFIRM = ("ask", "session")
 _TRUE, _FALSE = {"true", "yes", "on", "1"}, {"false", "no", "off", "0"}
 
 
@@ -77,6 +78,14 @@ class Config:
                                      # trusted workspace .vigil/skills), builtin (measurements use this) or off (none)
     skill_hints: str = "off"         # on: a request whose words match a skill's description strongly gets one line
                                      # naming at most two skills (names only); off until it has been measured
+    web: bool = False                # this session may search the web (`vigil --web`); it needs searxng_url
+    searxng_url: str = ""            # the engineer's SearXNG, the only address a search query is sent to
+    web_confirm: str = "ask"         # ask: every query is shown before it is sent; session: queries go out unasked,
+                                     # except those that look private (they are always shown)
+    web_search_timeout: int = 8      # seconds the search server may take
+    web_searches_per_request: int = 4
+    web_searches_per_session: int = 40
+    web_internal_suffixes: str = ""  # more endings of internal host names, joined by ",", e.g. ".corp.example,.prod"
 
     @classmethod
     def load(cls, path: Path | None = None, **overrides) -> "Config":
@@ -101,7 +110,7 @@ class Config:
             shlex.split(cfg.ssh_options)               # split the same way when ssh is started
         except ValueError as problem:
             raise ValueError(f"ssh_options: {problem}, in {cfg.ssh_options!r}") from None
-        for key in ("base_url", "embed_url"):
+        for key in ("base_url", "embed_url", "searxng_url"):
             url = getattr(cfg, key)
             problem = _url_problem(url) if url or key == "base_url" else None     # an empty embed_url: no server
             if problem:
@@ -146,6 +155,12 @@ class Config:
             raise ValueError(f"hints must be one of {', '.join(HINTS)}, got {cfg.hints!r}")
         if cfg.skills not in SKILLS:
             raise ValueError(f"skills must be one of {', '.join(SKILLS)}, got {cfg.skills!r}")
+        if cfg.web and not cfg.searxng_url:
+            raise ValueError("web access needs searxng_url: the address of your SearXNG, e.g. http://127.0.0.1:8888")
+        if cfg.web_confirm not in WEB_CONFIRM:
+            raise ValueError(f"web_confirm must be one of {', '.join(WEB_CONFIRM)}, got {cfg.web_confirm!r}")
+        if cfg.web_search_timeout < 1 or cfg.web_searches_per_request < 1 or cfg.web_searches_per_session < 1:
+            raise ValueError("web_search_timeout, web_searches_per_request and web_searches_per_session must be 1 or more")
         if cfg.skill_hints not in SKILL_HINTS:
             raise ValueError(f"skill_hints must be one of {', '.join(SKILL_HINTS)}, got {cfg.skill_hints!r}")
         return cfg

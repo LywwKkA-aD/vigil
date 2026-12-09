@@ -76,6 +76,7 @@ before it was killed. An approved host command shows that it is running until it
   request: the model is told so. A refusal with a typed reason is guidance, and the command may come back. Not offered in runs without a terminal.
 - **`lookup`**: search of the local document index. Offered only when the index holds documents.
 - **`skill`**: load the text of a skill from the catalogue (below).
+- **`web_search`**: search the web through your own SearXNG. Offered only in a session started with `--web` (below).
 
 If the workspace is your home folder or a folder above it, vigil warns at the start and protects your dot-files and
 vigil's own configuration and state from sandboxed commands, also against renaming the folders that lead to them;
@@ -106,6 +107,34 @@ When a session opens, vigil runs one short probe inside the sandbox (an empty fo
 import, the awk and sort flavours, which catalogue tools are installed, and what is missing ("pytest is not
 installed; write tests as plain python3 scripts with assert", "There is no network…"). The model then neither spends
 steps probing nor assumes tools that are absent. Only fixed sentences and version numbers reach the prompt.
+
+## Web access
+
+Off unless you ask for it. A session started with `vigil --web` (or `web = true` in the settings) offers the model
+`web_search`; it needs `searxng_url`, the address of your own [SearXNG](https://docs.searxng.org/) with `json` under
+`search.formats` in its settings. Without `--web` the model sees neither the tool nor a word about the web. This is
+search only so far: the model reads titles and short extracts, it cannot open a page yet.
+
+- **What leaves the machine.** A query goes to your SearXNG and from there to the search engines it uses, from your
+  network address. Nothing else is sent: no page is fetched, no third-party service is used, and the client follows no
+  redirect and reads no proxy setting.
+- **Every query is shown first** (`web_confirm = "ask"`): y sends it, n refuses it, a sends this session's queries
+  without asking, and a typed note goes to the model. With `web_confirm = "session"` queries go out unasked; a run
+  without a terminal needs this setting, since nobody can answer there.
+- **Private-looking queries are always shown, with the reason**, whatever was allowed: keys and tokens, IP addresses,
+  this machine's name, your user name, paths under a home folder, internal host names (`.lan`, `.local`, `.internal`,
+  `.intranet`, `.corp`, `.home.arpa`, and `web_internal_suffixes`), long random-looking strings, and 40 or more
+  characters in a row copied from a file or command output of the session.
+- **Limits.** At most `web_searches_per_request` (4) searches for one request and `web_searches_per_session` (40) in
+  a session; a repeated query is answered from the session without being sent again; the search server gets
+  `web_search_timeout` (8) seconds.
+- **Web text is untrusted.** Invisible characters and terminal escape sequences are removed, and results reach the
+  model between two marked lines that page text cannot forge. The model is told to treat them as data and to give the
+  source number after each fact, like `[S3]`.
+- **After web text was read, every `run_host` command is asked about**, also one you allowed for the session, and the
+  question says so: a page may have asked for that command.
+- **The record.** Each session keeps its sources and one line per query (time, query, sources, whether it was sent)
+  under `state_dir/web/<session id>/`, readable by you only.
 
 ## Long runs
 
@@ -240,7 +269,8 @@ a notice and the conversation is kept; start the tunnel again and send the reque
 
 `vigil doctor` checks, one line each: python, the sandbox (starts, has no network, cannot write outside the
 workspace, limits), ripgrep, the sandbox tools, the state directory, the workspace, the remote machine, the model and
-embedding servers, the document index, instruction files and skills. Messages at a failure say what happened and
+embedding servers, the search server (when `searxng_url` is set), the document index, instruction files and skills.
+Messages at a failure say what happened and
 what to do; a Python traceback on screen is a bug.
 
 A full disk does not end a session: the answer is still shown, and vigil says once that the session log could not be
