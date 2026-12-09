@@ -103,6 +103,14 @@ async def _ready(saver, db: Path) -> None:
                          f"to {db.name}.damaged) and vigil starts with an empty one.") from None
 
 
+def graph_steps(agent, run_limit: int) -> int:
+    """The graph's own step limit for one request. Every middleware hook is a node of the graph, so one model call
+    costs up to one step per node; the limit follows the graph instead of a fixed number per call, which a new hook
+    would outgrow (the run then ended with a graph error some calls before its budget). The call budget ends a run,
+    this limit must never be the one that does."""
+    return (run_limit + 2) * len(agent.nodes) + 50
+
+
 class Session:
     def __init__(self, cfg: Config, session_id: str, saver, log_path: Path, model=None, frame: Frame | None = None) -> None:
         self.cfg, self.id, self._saver, self._log_path, self._model = cfg, session_id, saver, log_path, model
@@ -115,7 +123,7 @@ class Session:
         self.journal = Journal(Path(cfg.state_dir) / "undo" / (re.sub(r"[^A-Za-z0-9_-]", "_", session_id) or "_"), cfg.workspace)
         self.agent = build_agent(cfg, saver, model=model, session_allow=self.allow, frame=self.frame, session_id=session_id,
                                  journal=self.journal)
-        self._config = {"configurable": {"thread_id": session_id}, "recursion_limit": cfg.run_limit * 12 + 50}
+        self._config = {"configurable": {"thread_id": session_id}, "recursion_limit": graph_steps(self.agent, cfg.run_limit)}
         self._task: asyncio.Task | None = None
         self._buffer: tuple[str, list[str]] | None = None  # consecutive deltas, written to the log as one record
         self.log_problem: str | None = None                # set when the log could not be written; shown once, then cleared
@@ -230,7 +238,7 @@ class Session:
         self.cfg = Config.load(None, **{**current, **changes})
         self.agent = build_agent(self.cfg, self._saver, model=self._model, session_allow=self.allow, frame=self.frame,
                                  session_id=self.id, journal=self.journal)
-        self._config = {"configurable": {"thread_id": self.id}, "recursion_limit": self.cfg.run_limit * 12 + 50}
+        self._config = {"configurable": {"thread_id": self.id}, "recursion_limit": graph_steps(self.agent, self.cfg.run_limit)}
         self._write({"type": "settings", **changes})
 
     # ---- log

@@ -175,3 +175,12 @@ async def test_no_reminder_when_the_request_names_no_file(mock_server, tmp_path)
     script = [call("ls", path="/") for _ in range(19)] + [{"content": "done"}]
     out, srv = await ask(mock_server, tmp_path, script, "Audit the hosts.", run_limit=20)
     assert [used for used, r in enumerate(srv.requests) if "[Step budget]" in last_user(r)] == [15, 19]
+
+
+async def test_a_run_that_uses_its_whole_budget_of_150_calls_ends_with_its_answer_not_with_a_graph_error(mock_server, tmp_path):
+    # every model call costs one graph step per middleware hook; the graph's own step limit has to leave room for all of them
+    from vigil.config import Config
+    from vigil.headless import run_task
+    srv = await mock_server([call("ls", path="/") for _ in range(149)] + [{"content": "done"}])
+    result = await run_task(Config.load(None, workspace=tmp_path, base_url=srv.url, run_limit=150), "look around")
+    assert result["error"] is None and result["answer"] == "done" and len(srv.requests) == 150
