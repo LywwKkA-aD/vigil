@@ -77,6 +77,7 @@ before it was killed. An approved host command shows that it is running until it
 - **`lookup`**: search of the local document index. Offered only when the index holds documents.
 - **`skill`**: load the text of a skill from the catalogue (below).
 - **`web_search`**: search the web through your own SearXNG. Offered only in a session started with `--web` (below).
+- **`web_fetch`**: read the page of a search result, or of an address you wrote, as text. Same sessions only.
 
 If the workspace is your home folder or a folder above it, vigil warns at the start and protects your dot-files and
 vigil's own configuration and state from sandboxed commands, also against renaming the folders that lead to them;
@@ -111,13 +112,28 @@ steps probing nor assumes tools that are absent. Only fixed sentences and versio
 ## Web access
 
 Off unless you ask for it. A session started with `vigil --web` (or `web = true` in the settings) offers the model
-`web_search`; it needs `searxng_url`, the address of your own [SearXNG](https://docs.searxng.org/) with `json` under
-`search.formats` in its settings. Without `--web` the model sees neither the tool nor a word about the web. This is
-search only so far: the model reads titles and short extracts, it cannot open a page yet.
+`web_search` and `web_fetch`; it needs `searxng_url`, the address of your own [SearXNG](https://docs.searxng.org/)
+with `json` under `search.formats` in its settings. Without `--web` the model sees neither tool nor a word about the
+web.
 
 - **What leaves the machine.** A query goes to your SearXNG and from there to the search engines it uses, from your
-  network address. Nothing else is sent: no page is fetched, no third-party service is used, and the client follows no
-  redirect and reads no proxy setting.
+  network address. A page is asked for from its own site, from your network address, with no cookie, no login and no
+  referrer. No third-party service is used and no proxy setting is read.
+- **Which pages can be read.** Only a page that has an ID: a search result (`S3`) or an address you wrote in a message
+  (`U1`, `U2`, … in the order written). The model cannot read an address it composed or one it found in a file, in
+  command output or on a page: such an address can carry data away in its own text. Paste it into your message if you
+  want it read.
+- **Only public web servers are reached.** Before any connection every address the name resolves to is checked, and
+  the connection goes to that checked address: this machine, private networks, link-local and cloud metadata addresses
+  are refused (`web_fetch: blocked (private address)`), also when a redirect points there. Redirects are followed by
+  hand, three at most, with the same check each time. Only `http` and `https` on their standard ports; certificates are
+  always checked; `robots.txt` is obeyed.
+- **What comes back.** HTML is turned into Markdown without menus, scripts and footers, in a separate process with a
+  memory limit; plain text and JSON come as they are. A short page comes whole. A long one comes as an outline and
+  about 4,000 tokens of its parts, word for word: the first parts, or with a `question` the parts that speak of it
+  (the question is used on this machine only), and any other part by number without a second download.
+- **What cannot be read.** Pages over 5 MB, files that are not text (PDF, archives, images), pages behind a login, and
+  pages that build themselves with JavaScript (`web_fetch: page needs JavaScript`): vigil runs no browser.
 - **Every query is shown first** (`web_confirm = "ask"`): y sends it, n refuses it, a sends this session's queries
   without asking, and a typed note goes to the model. With `web_confirm = "session"` queries go out unasked; a run
   without a terminal needs this setting, since nobody can answer there.
@@ -125,16 +141,18 @@ search only so far: the model reads titles and short extracts, it cannot open a 
   this machine's name, your user name, paths under a home folder, internal host names (`.lan`, `.local`, `.internal`,
   `.intranet`, `.corp`, `.home.arpa`, and `web_internal_suffixes`), long random-looking strings, and 40 or more
   characters in a row copied from a file or command output of the session.
-- **Limits.** At most `web_searches_per_request` (4) searches for one request and `web_searches_per_session` (40) in
-  a session; a repeated query is answered from the session without being sent again; the search server gets
-  `web_search_timeout` (8) seconds.
+- **Limits.** At most `web_searches_per_request` (4) searches and `web_pages_per_request` (5) pages for one request,
+  and `web_searches_per_session` (40) searches in a session; a repeated query and a page already read are answered
+  from the session without being sent again; the search server gets `web_search_timeout` (8) seconds and a page
+  `web_fetch_timeout` (20).
 - **Web text is untrusted.** Invisible characters and terminal escape sequences are removed, and results reach the
   model between two marked lines that page text cannot forge. The model is told to treat them as data and to give the
   source number after each fact, like `[S3]`.
 - **After web text was read, every `run_host` command is asked about**, also one you allowed for the session, and the
   question says so: a page may have asked for that command.
 - **The record.** Each session keeps its sources and one line per query (time, query, sources, whether it was sent)
-  under `state_dir/web/<session id>/`, readable by you only.
+  and per page (time, source, address, outcome) under `state_dir/web/<session id>/`, readable by you only. Page text
+  is not written to disk.
 
 ## Long runs
 

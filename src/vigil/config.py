@@ -85,6 +85,8 @@ class Config:
     web_search_timeout: int = 8      # seconds the search server may take
     web_searches_per_request: int = 4
     web_searches_per_session: int = 40
+    web_fetch_timeout: int = 20      # seconds one page may take, redirects included
+    web_pages_per_request: int = 5   # pages web_fetch downloads for one request; parts of a page already read are free
     web_internal_suffixes: str = ""  # more endings of internal host names, joined by ",", e.g. ".corp.example,.prod"
 
     @classmethod
@@ -161,6 +163,8 @@ class Config:
             raise ValueError(f"web_confirm must be one of {', '.join(WEB_CONFIRM)}, got {cfg.web_confirm!r}")
         if cfg.web_search_timeout < 1 or cfg.web_searches_per_request < 1 or cfg.web_searches_per_session < 1:
             raise ValueError("web_search_timeout, web_searches_per_request and web_searches_per_session must be 1 or more")
+        if cfg.web_fetch_timeout < 1 or cfg.web_pages_per_request < 1:
+            raise ValueError("web_fetch_timeout and web_pages_per_request must be 1 or more")
         if cfg.skill_hints not in SKILL_HINTS:
             raise ValueError(f"skill_hints must be one of {', '.join(SKILL_HINTS)}, got {cfg.skill_hints!r}")
         return cfg

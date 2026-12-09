@@ -59,6 +59,9 @@ class Sources:
     def get(self, name: str) -> Source | None:
         return self._by_id.get(str(name).strip().upper())
 
+    def all(self) -> list[Source]:
+        return list(self._by_id.values())
+
     def _save(self) -> None:
         if self._path is None:
             return

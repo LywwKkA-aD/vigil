@@ -18,7 +18,7 @@ class Frame:
     prompt: str = "v2"                   # the rules text: Config.prompt
     thinking: bool = True                # the model's earlier thinking is sent back to it (Config.send_thinking)
     skills: tuple = ()                   # the skills of the catalogue (vigil.skills.SkillFile), bodies frozen at the start
-    web: bool = False                    # web_search exists: the session was started with web access
+    web: bool = False                    # web_search and web_fetch exist: the session was started with web access
 
 
 def make_frame(cfg: Config, *, interactive: bool = True) -> Frame:

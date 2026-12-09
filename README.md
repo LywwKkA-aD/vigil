@@ -81,7 +81,7 @@ Each of these is described with its settings in the [user guide](docs/guide.md);
 | A systemd user session | for the sandbox's memory limit (`sandbox_memory_mb`) |
 
 > [!NOTE]
-> vigil is not on PyPI; you run it from a clone with uv. There is no web access for the model yet.
+> vigil is not on PyPI; you run it from a clone with uv. Web access for the model is off unless you start a session with `--web`; it needs your own SearXNG ([guide](docs/guide.md#web-access)).
 
 ## Install and first run
 
@@ -186,7 +186,7 @@ instructions = "all"             # all | user | off: instruction files
 skills = "all"                   # all | builtin | off
 
 # web access (off unless a session is started with --web)
-web = false                      # true: every session may search the web
+web = false                      # true: every session may search the web and read pages
 searxng_url = ""                 # your SearXNG, e.g. http://127.0.0.1:8888 (json under search.formats)
 web_confirm = "ask"              # ask | session: show every query first, or only those that look private
 

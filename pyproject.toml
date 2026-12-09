@@ -16,6 +16,7 @@ dependencies = [
     "prompt-toolkit>=3",
     "rich>=15.0.0",
     "sqlite-vec==0.1.9",
+    "trafilatura>=2.4,<3",
 ]
 
 [project.scripts]
