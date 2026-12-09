@@ -8,7 +8,7 @@
 **A terminal agent for DevSecOps work on a local model.**<br>
 Commands run in a sandbox without network; a command outside it runs only after you approve its exact text.
 
-[![version 0.2.1](https://img.shields.io/badge/version-0.2.1-FF8204)](pyproject.toml)
+[![version 0.2.2](https://img.shields.io/badge/version-0.2.2-FF8204)](pyproject.toml)
 [![licence MIT](https://img.shields.io/badge/licence-MIT-5C5C6B)](LICENSE)
 [![Python 3.13+](https://img.shields.io/badge/python-3.13%2B-5C5C6B)](pyproject.toml)
 [![platform Linux](https://img.shields.io/badge/platform-Linux-5C5C6B)](#requirements)
@@ -273,11 +273,11 @@ makes the kernel kill a process for its memory limit (the desktop may show a war
 
 > [!NOTE]
 > No CI runs for this repository. The "1221 passing" badge is the count of a local run of `uv run pytest -q` at
-> version 0.2.1; run the tests yourself before relying on a commit.
+> version 0.2.2; run the tests yourself before relying on a commit.
 
 ## Status, licence, credits
 
-Version 0.2.1. Built and tested: the core, the terminal, context compaction, long runs, instruction files, skills,
+Version 0.2.2. Built and tested: the core, the terminal, context compaction, long runs, instruction files, skills,
 hints and answer checks, the connection to a remote model machine and the document index. `tools/live_check.py` and
 `tools/live_soak.py` walk through the terminal program on a real model. The project is young: expect changes.
 
