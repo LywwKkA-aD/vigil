@@ -23,7 +23,7 @@ def _common(inner: bool) -> argparse.ArgumentParser:
     common.add_argument("--auto", action="store_true", **absent,
                         help="the auto mode: what no rule of yours names runs without a question (see `vigil rules`)")
     common.add_argument("--web", action="store_true", **absent,
-                        help="this session may search the web through your SearXNG (searxng_url)")
+                        help="this session may search the web and read pages (vigil's own SearXNG, or yours at searxng_url)")
     return common
 
 
