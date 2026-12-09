@@ -409,7 +409,8 @@ def test_a_summary_has_the_sections_it_was_asked_for_and_a_continued_step_is_not
     assert not is_summary(WORK_NOT_SUMMARY)
     assert not is_summary("Let me systematically analyze the auth logs.\n\n" + WORK_NOT_SUMMARY)
     assert not is_summary("Next I will read baseline.md and check the open ports.")
-    assert not is_summary(LABELLED + "\n\n" + WORK_NOT_SUMMARY)          # a summary never carries a tool call
+    # a session about tool calls may quote their markup in its summary: that alone does not make it unusable
+    assert is_summary(LABELLED.replace("port 22 is open", "the model wrote <tool_call> as text"))
 
 
 SUMMARY_TEXT_IN_MARKDOWN = "## REQUEST:\nx\n**DONE:**\ny\n**FILES:** none\n- FACTS: none\nFAILED: none\nOPEN: none"
@@ -447,3 +448,10 @@ async def test_two_replies_that_are_not_summaries_leave_the_conversation_as_it_w
         assert [m.content[:3] for m in await s.messages()] == ["one", "xxx", "two", "y"]
         assert not (cfg.state_dir / "artifacts" / s.id / "history").exists()
     assert len(srv.requests) == 4
+
+
+async def test_a_step_of_work_written_after_a_summary_is_cut_off_and_the_summary_is_used(mock_server, tmp_path):
+    srv = await mock_server([{"content": LABELLED + "\n\n" + WORK_NOT_SUMMARY}])
+    _, (update, _) = await compact_directly(srv, tmp_path, [HumanMessage("count the failed logins"), AIMessage("a" * 6000),
+                                                           AIMessage("b" * 6000)])
+    assert LABELLED in update[1].content and "<tool_call>" not in update[1].content and len(srv.requests) == 1

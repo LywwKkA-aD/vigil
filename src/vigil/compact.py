@@ -19,6 +19,7 @@ from vigil.artifacts import session_dir
 from vigil.checks import NOTE
 from vigil.config import Config
 from vigil.reattach import NAMES, is_reattached, reattachment
+from vigil.repair import without_trailing_calls
 from vigil.skilltool import placeholder
 from vigil.thinking import sent_thinking
 from vigil.written import FILES, listing, written
@@ -75,9 +76,8 @@ _SECTION = re.compile(r"^[\s#*>_-]*(REQUEST|DONE|FILES|FACTS|FAILED|OPEN)\b", re
 
 
 def is_summary(text: str) -> bool:
-    """Whether a reply to the summary request is a summary: it has at least three of the six sections and no tool
-    call written as text."""
-    return len(set(_SECTION.findall(text))) >= 3 and "<tool_call>" not in text and "<function=" not in text
+    """Whether a reply to the summary request is a summary: it has at least three of the six sections."""
+    return len(set(_SECTION.findall(text))) >= 3
 
 
 def _text(content) -> str:
@@ -236,7 +236,7 @@ async def compact(messages: list[AnyMessage], model, cfg: Config, session_id: st
             reply = await model.ainvoke([*asked, AIMessage(said), HumanMessage(NOT_A_SUMMARY)], SIDE)
     except Exception as problem:       # noqa: BLE001 - whatever went wrong, the conversation stays as it is
         raise RuntimeError(f"the summary request failed: {type(problem).__name__}: {problem}") from problem
-    summary = _text(reply.content).strip()
+    summary = without_trailing_calls(_text(reply.content))     # a step of work written after the summary is not part of it
     if not is_summary(summary) or reply.additional_kwargs.get("vigil_cut_off"):
         raise RuntimeError("the model gave no usable summary")
     try:
