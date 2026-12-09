@@ -219,6 +219,21 @@ A comparable run switches off what depends on the person and the machine:
 
 `prompt = "v2"` is the current rules text of the system prompt; `"v1"` is the earlier one, kept byte for byte.
 
+## The model on another machine
+
+vigil runs where the files are: its tools read and change the workspace on the machine it was started on, and its
+sandbox is that machine's. The model server can run somewhere else, for example on a desktop with the graphics card
+while you work on a laptop. Keep the server listening on `127.0.0.1` there and bring its ports over with SSH, so
+nothing is open on the network:
+
+```sh
+ssh -N -L 8091:127.0.0.1:8091 -L 8092:127.0.0.1:8092 desktop      # 8091: the model, 8092: the embedder for lookup
+```
+
+With the tunnel up, the settings stay the same as on the desktop itself (`base_url = "http://127.0.0.1:8091/v1"`).
+`vigil doctor` says whether the model answers. When the tunnel drops in the middle of an answer, the request ends with
+a notice and the conversation is kept; start the tunnel again and send the request once more (`/retry`).
+
 ## When something is wrong
 
 `vigil doctor` checks, one line each: python, the sandbox (starts, has no network, cannot write outside the
