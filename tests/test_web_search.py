@@ -111,3 +111,17 @@ async def test_a_result_cannot_close_the_fence():
     results, down = await searx(BASE, "q", timeout=8, client=client(lambda request: httpx.Response(200, json=evil)))
     out = format_results("q", results, down, Sources(), "7f3a")
     assert out.count("</web") == 1 and out.count("<web") == 1
+
+
+async def test_the_time_limit_is_for_the_whole_answer_not_for_each_step_of_it():
+    import asyncio
+    import time
+
+    async def slow(request):
+        await asyncio.sleep(3)
+        return httpx.Response(200, json={"results": []})
+
+    started = time.monotonic()
+    with pytest.raises(SearchProblem, match="not reachable"):
+        await searx("http://127.0.0.1:8888", "x", timeout=0.3, client=httpx.AsyncClient(transport=httpx.MockTransport(slow)))
+    assert time.monotonic() - started < 2

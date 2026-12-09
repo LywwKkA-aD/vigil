@@ -7,7 +7,7 @@ from collections import Counter
 from dataclasses import dataclass
 
 from vigil.compact import tokens
-from vigil.web.clean import fence
+from vigil.web.clean import fence, sanitise
 
 PART_MIN = 300             # tokens: smaller pieces are joined with what follows
 PART_MAX = 800
@@ -26,24 +26,36 @@ class Part:
     text: str
 
 
+def _weight(text: str) -> float:
+    """The token estimate of vigil.compact.tokens before rounding: the weights of pieces add up to the weight of the
+    whole, so a text can be packed with one look at each piece."""
+    dense = sum(1 for c in text if c.isdigit() or c == "\n")
+    return (len(text) - dense) / 3 + dense * 0.9
+
+
 def _pieces(text: str, most: int) -> list[str]:
     """`text` in pieces of at most `most` tokens: at paragraph ends, else at line ends, else between words."""
-    if tokens(text) <= most:
+    if _weight(text) <= most:
         return [text]
     for separator in ("\n\n", "\n", " "):
         chunks = text.split(separator)
         chunks = [chunk for chunk in (*(c + separator for c in chunks[:-1]), chunks[-1]) if chunk]
         if len(chunks) < 2:
             continue
-        packed, current = [], ""
+        packed, current, held = [], [], 0.0
         for chunk in chunks:
-            if current and tokens(current + chunk) > most:
-                packed.append(current)
-                current = chunk
-            else:
-                current += chunk
-        packed.append(current)
-        return [piece for part in packed for piece in _pieces(part, most)]
+            weight = _weight(chunk)
+            if current and held + weight > most:
+                packed.append("".join(current))
+                current, held = [], 0.0
+            current.append(chunk)
+            held += weight
+        packed.append("".join(current))
+        return [piece for part in packed for piece in (_pieces(part, most) if len(packed) > 1 else _halves(part, most))]
+    return _halves(text, most)
+
+
+def _halves(text: str, most: int) -> list[str]:
     half = len(text) // 2
     return _pieces(text[:half], most) + _pieces(text[half:], most)
 
@@ -135,6 +147,7 @@ def render(source: str, url: str, title: str, parts: list[Part], nonce: str, par
     count, total = len(parts), sum(tokens(p.text) for p in parts)
     if part is not None and not 1 <= part <= count:
         return f"web_fetch: {source} has {count} part{'s' if count != 1 else ''}: ask for a part from 1 to {count}"
+    url = sanitise(url).replace("\n", "")                # a search engine passes on what a page gave it as its address
     head = " | ".join(piece for piece in (f"page {source}: {url}", title, f"about {total:,} tokens") if piece)
     if count == 1 or part is None and total <= BUDGET:
         return fence(head, "".join(p.text for p in parts).strip(), nonce)

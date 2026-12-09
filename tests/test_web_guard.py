@@ -60,3 +60,11 @@ def test_the_guard_of_this_machine_knows_its_own_names():
 def test_short_names_do_not_make_every_query_suspicious():
     guard = Guard(hostname="pc", username="al", home="/home/al")
     assert guard.problem("pc gaming alternatives to wine") is None
+
+
+def test_a_query_with_invisible_characters_is_asked_about_and_an_address_at_the_end_of_a_sentence_is_seen():
+    hidden = "".join(chr(0xE0000 + ord(c)) for c in "AKIAIOSFODNN7EXAMPLE")
+    guard = Guard("forge-pc7", "ada", "/home/ada")
+    assert guard.problem("openssl 3.4 changelog" + hidden) == "invisible characters"
+    assert guard.problem("openssl​ changelog") == "invisible characters"
+    assert guard.problem("who owns 10.0.0.5.") == "an IP address" and guard.problem("cve for 192.168.1.10.") == "an IP address"

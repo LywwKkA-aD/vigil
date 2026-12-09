@@ -130,14 +130,15 @@ Searching needs a [SearXNG](https://docs.searxng.org/), a search server that ask
   network address. A page is asked for from its own site, from your network address, with no cookie, no login and no
   referrer. No third-party service is used and no proxy setting is read.
 - **Which pages can be read.** Only a page that has an ID: a search result (`S3`) or an address you wrote in a message
-  (`U1`, `U2`, … in the order written). The model cannot read an address it composed or one it found in a file, in
+  (the model gives the address as you wrote it; it shows as `U1`, `U2`, …). The model cannot read an address it composed or one it found in a file, in
   command output or on a page: such an address can carry data away in its own text. Paste it into your message if you
   want it read.
 - **Only public web servers are reached.** Before any connection every address the name resolves to is checked, and
   the connection goes to that checked address: this machine, private networks, link-local and cloud metadata addresses
   are refused (`web_fetch: blocked (private address)`), also when a redirect points there. Redirects are followed by
   hand, three at most, with the same check each time. Only `http` and `https` on their standard ports; certificates are
-  always checked; `robots.txt` is obeyed.
+  always checked; `robots.txt` is obeyed, and a site whose `robots.txt` cannot be had for the moment is not read. A
+  packed answer is unpacked only up to the size limit.
 - **What comes back.** HTML is turned into Markdown without menus, scripts and footers, in a separate process with a
   memory limit; plain text and JSON come as they are. A short page comes whole. A long one comes as an outline and
   about 4,000 tokens of its parts, word for word: the first parts, or with a `question` the parts that speak of it
@@ -149,20 +150,24 @@ Searching needs a [SearXNG](https://docs.searxng.org/), a search server that ask
   without a terminal needs this setting, since nobody can answer there.
 - **Private-looking queries are always shown, with the reason**, whatever was allowed: keys and tokens, IP addresses,
   this machine's name, your user name, paths under a home folder, internal host names (`.lan`, `.local`, `.internal`,
-  `.intranet`, `.corp`, `.home.arpa`, and `web_internal_suffixes`), long random-looking strings, and 40 or more
-  characters in a row copied from a file or command output of the session.
+  `.intranet`, `.corp`, `.home.arpa`, and `web_internal_suffixes`), long random-looking strings, 40 or more
+  characters in a row copied from a file or command output of the session, and characters that cannot be seen (they
+  are never sent).
 - **Limits.** At most `web_searches_per_request` (4) searches and `web_pages_per_request` (5) pages for one request,
-  and `web_searches_per_session` (40) searches in a session; a repeated query and a page already read are answered
-  from the session without being sent again; the search server gets `web_search_timeout` (8) seconds and a page
-  `web_fetch_timeout` (20).
+  and `web_searches_per_session` (40) searches in a session, also when the model asks for several at once. While the
+  program runs, a repeated query and a page already read are answered without being sent again, and cost nothing. The
+  search server gets `web_search_timeout` (8) seconds; a page gets `web_fetch_timeout` (20) seconds to arrive and as
+  long again to be taken apart.
 - **Web text is untrusted.** Invisible characters and terminal escape sequences are removed, and results reach the
   model between two marked lines that page text cannot forge. The model is told to treat them as data and to give the
   source number after each fact, like `[S3]`.
 - **After web text was read, every `run_host` command is asked about**, also one you allowed for the session, and the
-  question says so: a page may have asked for that command.
-- **The record.** Each session keeps its sources and one line per query (time, query, sources, whether it was sent)
-  and per page (time, source, address, outcome) under `state_dir/web/<session id>/`, readable by you only. Page text
-  is not written to disk.
+  question says so: a page may have asked for that command. This holds for the rest of the session, also when it is
+  continued later without `--web`.
+- **The record.** Each session keeps its sources and one line per query that was tried (time, query, sources, whether
+  it reached the search server) and per page (time, source, address, outcome) under `state_dir/web/<session id>/`,
+  readable by you only. That folder holds no page text; what the model read is part of the session's own record, like
+  every tool result.
 
 ## Long runs
 

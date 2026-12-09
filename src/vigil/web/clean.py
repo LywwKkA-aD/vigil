@@ -10,14 +10,17 @@ _ESCAPES = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"        # OSC (window 
                       r"|\x1b[@-Z\\-_]")                           # the other two-character escapes
 _LINE_ENDS = re.compile("\r\n|[\r  ]")
 _FENCE = re.compile(r"<(?=/?web)", re.IGNORECASE)
-_DROPPED = ("Cc", "Cf", "Co", "Cs")       # controls, invisible format characters, private use, lone surrogates
+_DROPPED = ("Cc", "Cf", "Co", "Cs", "Cn")  # controls, invisible format characters, private use, lone surrogates, unassigned
+# characters of other kinds that show nothing either, and so can carry hidden text: variation selectors and blank fillers
+_BLANK = frozenset([*range(0xFE00, 0xFE10), *range(0xE0100, 0xE01F0), *range(0x180B, 0x1810), 0x034F, 0x3164, 0x2800, 0x115F, 0x1160,
+                    0xFFA0, 0x17B4, 0x17B5])
 
 
 class _Kept(dict):
     """For str.translate: decided once per character, when it is first met."""
 
     def __missing__(self, code: int):
-        keep = code in (9, 10) or unicodedata.category(chr(code)) not in _DROPPED
+        keep = code in (9, 10) or code not in _BLANK and unicodedata.category(chr(code)) not in _DROPPED
         self[code] = code if keep else None
         return self[code]
 
