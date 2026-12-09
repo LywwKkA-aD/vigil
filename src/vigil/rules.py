@@ -68,7 +68,7 @@ class _Op(str):
 class _Dyn(str):
     """A word the shell rewrites before it is used ($x, *, ~, {a,b}): what it will be is not known here. `one`: it
     stays one word ("$x", ~); `var`: a variable or a list in braces, which can be anything, not only names of files."""
-    one = var = False
+    one = var = list = False
 
 
 _OPERATORS = sorted(("&&", "||", "|&", ";;&", ";;", ";&", "<<<", "<<-", "<<", ">>", "<&", ">&", "<>", ">|", "&>>", "&>", ";", "&", "|",
@@ -88,17 +88,18 @@ def _tokens(line: str) -> list[str] | None:
     substitution, a comment, a quote that is not closed."""
     out: list[str] = []
     word: list[str] | None = None
-    dynamic = splits = var = False
+    dynamic = splits = var = braces = False
 
     def end() -> None:
-        nonlocal word, dynamic, splits, var
+        nonlocal word, dynamic, splits, var, braces
         if word is not None:
             text = "".join(word)
-            if dynamic and text not in ("[", "]", "{}"):          # {} is no list in braces: find and xargs put a name there
+            listed = braces and re.search(r"\{[^{}]*(,|\.\.)[^{}]*\}", text) is not None     # {a,b} and {1..3}; {} and {0} stay as written
+            if (dynamic or listed) and text not in ("[", "]"):
                 text = _Dyn(text)
-                text.one, text.var = not splits, var
+                text.one, text.var, text.list = not (splits or listed), var, listed
             out.append(text)
-        word, dynamic, splits, var = None, False, False, False
+        word, dynamic, splits, var, braces = None, False, False, False, False
 
     i, n = 0, len(line)
     while i < n:
@@ -145,10 +146,11 @@ def _tokens(line: str) -> list[str] | None:
             out.append(_Op(fd + operator))
             i += len(operator)
         else:
-            if c in "$*?[{}" or c == "~" and word is None:
+            if c in "$*?[" or c == "~" and word is None:
                 dynamic = True
                 splits = splits or c != "~"
-                var = var or c in "${}"
+                var = var or c == "$"
+            braces = braces or c in "{}"
             word = [*(word or []), c]
             i += 1
     end()
@@ -240,11 +242,14 @@ _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "fish", "ash"})
 _STDIN = frozenset({"-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"})
 # programs that only read or print: a word after them that names another program is a word, not a command
 _READERS = frozenset(
-    "ls cat head tail less more tac nl wc sort uniq cut tr column grep egrep fgrep rg ag ack strings hexdump xxd od base64 jq yq xmllint "
-    "echo printf man which type whereis apropos whatis tldr help info pgrep pidof ps top htop lsof ss netstat id whoami groups getent file "
-    "stat du df tree diff cmp md5sum sha1sum sha256sum sha512sum cksum date basename dirname realpath readlink test [ true false : seq sleep "
-    "uname hostname uptime free printenv dig host nslookup ping traceroute cd pushd popd pwd export unset set declare typeset local readonly "
-    "read wait mkdir touch lsblk lscpu lsmod dmesg last w who nproc tar zcat zgrep gzip gunzip unzip zip".split())
+    "ls cat head tail less more tac nl wc cut tr column grep egrep fgrep ag ack strings hexdump od base64 jq xmllint "
+    "echo printf which type whereis apropos whatis tldr help info pgrep pidof ps top htop lsof netstat id whoami groups getent file "
+    "stat du df diff cmp md5sum sha1sum sha256sum sha512sum cksum basename dirname realpath readlink test [ true false : seq sleep "
+    "uname uptime free printenv dig host nslookup ping traceroute cd pushd popd pwd export unset set declare typeset local readonly "
+    "read wait mkdir touch lsblk lscpu lsmod last w who nproc zcat zgrep".split())
+# programs that run a text given to them as a shell would
+_TEXT_RUNNERS = frozenset("tmux screen byobu zellij su sg newgrp expect".split())
+_TEXT_OPTIONS = frozenset({"-c", "--command", "-e", "--exec", "-x", "--execute"})
 
 
 def _after_options(args: list[str], with_value: set[str], positional: int = 0) -> tuple[list[str], list[str]]:
@@ -262,8 +267,26 @@ def _script(text: str, depth: int, extra: frozenset):
     inner = None if isinstance(text, _Dyn) else segments(text)
     if inner is None:
         raise _Opaque                                         # rewritten before the shell sees it, or more than plain commands
+    if _sets_variables(inner) and any(isinstance(word, _Dyn) and word.var for part in inner for word in part):
+        raise _Opaque                                         # a word made on the spot from a variable the text itself sets
     for part in inner:
         yield from _views(part, depth + 1, extra)
+
+
+_SETS = frozenset("export declare typeset local readonly read getopts".split())
+
+
+def _sets_variables(parts: list[list[str]]) -> bool:
+    """Whether a line gives a shell variable a value, so that a $word later on it may be anything the line chose."""
+    for argv in parts:
+        words, _ = _split(argv)
+        if words and all(_ASSIGNMENT.match(word) for word in words):
+            return True
+        if words and (words[0] in _SETS or words[0] == "printf" and any(a.startswith("-v") for a in words[1:])):
+            return True
+        if any(re.search(r"\$\{[^}]*=", word) for word in words):          # ${x:=value}
+            return True
+    return False
 
 
 def _shell_text(args: list[str]) -> str | None:
@@ -274,6 +297,11 @@ def _shell_text(args: list[str]) -> str | None:
         arg = args[i]
         if arg == "--":
             i += 1
+            break
+        if arg.startswith("--command="):
+            return arg.partition("=")[2]
+        if arg == "--command":
+            code, i = True, i + 1
             break
         if arg in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file"):
             i += 2
@@ -299,23 +327,28 @@ def _named(word: str, extra: frozenset) -> bool:
 
 def _views(argv: list[str], depth: int = 0, extra: frozenset = frozenset(), scan: bool = True):
     """A command and the commands it runs in turn, behind sudo, env, timeout, sh -c, xargs, find -exec, …: each as
-    (its words, its redirections). `extra`: programs the engineer's rules name."""
+    (its words, its redirections, the settings in front of it). `extra`: programs the engineer's rules name."""
     if depth > 6:
         raise _Opaque
     words, moved = _split(argv)
+    settings: list[str] = []
     while words and _ASSIGNMENT.match(words[0]):
-        words = words[1:]
+        settings, words = [*settings, words[0]], words[1:]
     if not words:
+        if settings or moved:
+            yield [], moved, settings                         # NAME=value or > file by itself
         return
     if _unreadable(words[0]):
         raise _Opaque
-    yield words, moved
+    yield words, moved, settings
     name, args = posixpath.basename(words[0]), words[1:]
     wrapper = name in _WITH_VALUE
     if wrapper:
         rest, own = _after_options(args, _WITH_VALUE[name], _POSITIONAL.get(name, 0))
         if any(isinstance(a, _Dyn) for a in own):
             raise _Opaque                                     # where the command starts depends on a word not known here
+        if any(a.startswith("-") for a in own) and any(isinstance(a, _Dyn) and (a.list or a.var and not a.one) for a in rest):
+            raise _Opaque                                     # an option may have taken the command's place, and a word that becomes several may be the command
         if name == "env":
             if any(re.match(r"-[A-Za-z]*S|--split-string", a) for a in own):
                 raise _Opaque                                 # env -S takes a whole command line in one word
@@ -341,15 +374,20 @@ def _views(argv: list[str], depth: int = 0, extra: frozenset = frozenset(), scan
         for i, arg in enumerate(args):
             if arg in ("-exec", "-execdir", "-ok", "-okdir"):
                 end = next((j for j in range(i + 1, len(args)) if args[j] in (";", "+")), len(args))
-                yield from _views(args[i + 1:end], depth + 1, extra, scan=False)
-    if not scan or not wrapper and (name in _READERS or name in _ALWAYS or _by_its_words(name)):
+                inner = args[i + 1:end]
+                if inner and _by_its_words(posixpath.basename(inner[0])) and any("{}" in a and a != "{}" for a in inner[1:]):
+                    raise _Opaque                             # a file's name becomes part of a text that is run
+                yield from _views(inner, depth + 1, extra, scan=False)
+    if not scan or not wrapper and name not in _TEXT_RUNNERS and (name in _READERS or name in _ALWAYS or _by_its_words(name)):
         return
     # A wrapper whose options are not all in the table, or a program not known here at all, may run what its words
-    # name: every word that names a known program is read as the start of a command, and every quoted text as a script.
+    # name: every word that names a known program is read as the start of a command, and a quoted text as a script
+    # where it follows an option like -c or the program is one that runs texts (tmux, su).
     for i, arg in enumerate(args):                            # a guess that cannot be read makes the line one that cannot be read
         if _named(arg, extra):
             yield from _views(args[i:], depth + 1, extra, scan=False)
-        elif not isinstance(arg, _Dyn) and any(c.isspace() for c in arg.strip()):
+        elif (not isinstance(arg, _Dyn) and any(c.isspace() for c in arg.strip())
+              and (name in _TEXT_RUNNERS or i and (args[i - 1] in _TEXT_OPTIONS or re.fullmatch(r"-[A-Za-z]*c", args[i - 1])))):
             for part in segments(arg) or []:
                 first = _command_word(part)
                 if first is not None and _named(first, extra):
@@ -379,9 +417,10 @@ R_SOFTWARE = "it installs, removes or publishes software"
 R_CODE = "it runs code given on the command line or on standard input"
 R_UNSEEN = "what it runs comes from standard input, so it cannot be checked"
 R_ENV = "it sets a variable that changes what programs run"
+R_VAR = "a word that decides what it does is made by the shell on the spot, so it cannot be checked"
 R_FORGE = "it changes things on GitHub or GitLab"
 BUILT_IN = (R_USER, R_FILES, R_NET, R_REPO, R_CLUSTER, R_CONTAINER, R_INFRA, R_CLOUD, R_SYSTEM, R_SOFTWARE, R_CODE, R_UNSEEN, R_ENV,
-            R_FORGE, R_PLAIN)
+            R_FORGE, R_VAR, R_PLAIN)
 
 _ALWAYS = {
     **dict.fromkeys("sudo su doas pkexec runuser".split(), R_USER),
@@ -391,6 +430,7 @@ _ALWAYS = {
     **dict.fromkeys("kill pkill killall shutdown reboot poweroff halt init telinit mount umount swapon swapoff modprobe rmmod insmod "
                     "useradd userdel usermod groupadd groupdel groupmod passwd chpasswd visudo fdisk sfdisk parted lvremove lvcreate "
                     "vgremove pvremove cryptsetup systemd-run at batch chroot nsenter unshare".split(), R_SYSTEM),
+    **dict.fromkeys("npx pnpx bunx uvx".split(), R_SOFTWARE), "zip": R_FILES,
     "parallel": R_UNSEEN, "script": R_WRITE,                          # script keeps a copy of the session in a file
 }
 _HELP = {"-h", "--help", "--version"}
@@ -407,9 +447,12 @@ _SAFE = {
                       "is-failed cat get-default help show-environment".split()), R_SYSTEM),
     "kubectl": ({"-n", "--namespace", "--context", "--kubeconfig", "-s", "--server", "--cluster", "--user", "--as", "--as-group", "--as-uid",
                  "--token", "--request-timeout", "-v", "--v", "--cache-dir", "--certificate-authority", "--client-certificate",
-                 "--client-key", "--tls-server-name", "--password", "--username", "--profile", "--profile-output"},
-                {"--insecure-skip-tls-verify", "--match-server-version", "--warnings-as-errors"} | _HELP,
-                set("get describe logs top explain version api-resources api-versions cluster-info diff events wait completion help".split()),
+                 "--client-key", "--tls-server-name", "--password", "--username", "--profile", "--profile-output", "-o", "--output", "-l",
+                 "--selector", "--field-selector", "--sort-by", "-c", "--container", "--tail", "--since"},
+                {"--insecure-skip-tls-verify", "--match-server-version", "--warnings-as-errors", "-A", "--all-namespaces", "-w", "--watch",
+                 "--show-labels", "--no-headers"} | _HELP,
+                set("get describe logs top explain version api-resources api-versions cluster-info diff events wait completion help "
+                    "kustomize".split()),
                 R_CLUSTER),
     "helm": ({"-n", "--namespace", "--kube-context", "--kubeconfig", "--kube-apiserver", "--kube-as-user", "--kube-as-group", "--kube-ca-file",
               "--kube-token", "--kube-tls-server-name", "--registry-config", "--repository-cache", "--repository-config", "--burst-limit",
@@ -423,7 +466,8 @@ _SAFE = {
             {"--no-pager", "-p", "--paginate", "-P", "--bare", "--no-replace-objects", "--literal-pathspecs", "--glob-pathspecs",
              "--noglob-pathspecs", "--icase-pathspecs", "--no-optional-locks", "--html-path", "--man-path", "--info-path"} | _HELP,
             set("status log diff show blame grep ls-files ls-tree ls-remote rev-parse rev-list describe cat-file shortlog reflog merge-base "
-                "name-rev whatchanged fetch add commit branch tag stash version help show-ref for-each-ref count-objects check-ignore var".split()),
+                "name-rev whatchanged fetch add commit branch tag stash version help show-ref for-each-ref count-objects check-ignore var "
+                "cherry config remote worktree submodule".split()),
             R_REPO),
     "terraform": (set(), {"-version", "-help", "-v"} | _HELP, set("plan show validate fmt output version providers graph help".split()), R_INFRA),
     "pulumi": ({"-C", "--cwd", "--color", "-s", "--stack"}, {"--non-interactive", "--emoji"} | _HELP,
@@ -444,8 +488,9 @@ _SAFE.update({"oc": _SAFE["kubectl"], "podman": _SAFE["docker"], "nerdctl": _SAF
               "flatpak": _SAFE["apt"], "apk": _SAFE["apt"]})
 _GROUPS = {   # a second word decides: `docker image ls`, `kubectl config view`
     "docker": ({"image", "container", "volume", "network", "system", "compose", "context", "buildx", "manifest"},
-               set("ls list inspect ps logs df config images top version show port events".split())),
-    "kubectl": ({"config", "auth"}, set("view get-contexts current-context get-clusters get-users can-i whoami".split())),
+               set("ls list inspect ps logs df config images top version show port events info history".split())),
+    "kubectl": ({"config", "auth", "rollout"},
+                set("view get-contexts current-context get-clusters get-users can-i whoami status history".split())),
     "helm": ({"repo", "dependency", "plugin"}, {"list", "ls"}),
     "terraform": ({"workspace", "state"}, {"list", "show"}),
     "dnf": ({"history"}, {"list", "info", ""}),
@@ -454,7 +499,8 @@ _GROUPS.update({"oc": _GROUPS["kubectl"], "podman": _GROUPS["docker"], "nerdctl"
                 "yum": _GROUPS["dnf"]})
 _INSTALLERS = frozenset("pip pip3 pipx npm pnpm yarn gem cargo go uv poetry conda mamba bun".split())
 _INSTALLS = frozenset("install uninstall add remove rm publish upgrade update login logout link unlink i ci get self global yank owner "
-                      "adduser token sync".split())
+                      "adduser token sync exec init create dlx x set".split())
+_AWS_FLAGS = frozenset("--debug --no-verify-ssl --no-paginate --no-sign-request --no-cli-pager --no-cli-auto-prompt --cli-auto-prompt".split())
 _CLOUDS = frozenset("aws gcloud az doctl oci hcloud linode-cli".split())
 _READS = frozenset("describe list get ls show head help wait view check lookup search query scan select tail filter read info version "
                    "whoami cat du stat".split())
@@ -466,10 +512,10 @@ _CHANGES = frozenset("delete create update put cp mv rm sync deploy apply set ad
 _FORGES = frozenset({"gh", "glab"})
 _LOOKS = frozenset("list view status diff checks search help version".split())
 _FORGE_CHANGES = frozenset("merge close create delete edit comment review reopen ready sync fork set add remove rerun cancel dispatch enable "
-                           "disable upload push lock unlock transfer rename archive unarchive approve api apply import deploy".split())
+                           "disable upload push lock unlock transfer rename archive unarchive approve apply import deploy revert".split())
 # programs that take code in a word: (the letters of their short options that do, the long options that do)
 _INLINE = {"perl": ("eE", set()), "ruby": ("e", set()), "node": ("ep", {"--eval", "--print"}), "nodejs": ("ep", {"--eval", "--print"}),
-           "php": ("r", set()), "lua": ("e", set()), "deno": ("", {"eval"}), "bun": ("e", {"--eval"}), "Rscript": ("e", set()),
+           "php": ("rBRE", set()), "lua": ("e", set()), "deno": ("", {"eval"}), "bun": ("e", {"--eval"}), "Rscript": ("e", set()),
            "pwsh": ("cCeE", set())}
 _FIREWALLS = frozenset("iptables ip6tables nft ufw firewall-cmd ebtables arptables ipset".split())
 _LISTS = frozenset("-L -S --list --list-rules list status --list-all --list-all-zones --state --get-active-zones --get-default-zone "
@@ -478,6 +524,8 @@ _FIREWALL_CHANGES = frozenset("flush delete add insert replace create rename des
                               "restore save swap".split())
 _CONTROLS = frozenset("hostnamectl timedatectl localectl loginctl networkctl resolvectl".split())
 _AWKS = frozenset({"awk", "gawk", "mawk", "nawk"})
+_PACKERS = frozenset("gzip gunzip bzip2 bunzip2 xz unxz zstd unzstd lz4".split())
+_PROXIES = frozenset("HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY".split())
 _BUILTINS = frozenset("test [ printf read unset wait getopts declare typeset local export readonly".split())
 _SETTERS = frozenset("export declare typeset local readonly env".split())
 # variables that make a program, or the shell itself, run other code than it would
@@ -494,6 +542,8 @@ def _setting_risk(word: str) -> str | None:
     name = name.rstrip("+")
     if not equals:
         return None
+    if name.upper() in _PROXIES:
+        return R_NET                                          # what the program sends then goes by way of another machine
     if name in _SETTINGS or name.startswith(_SETTING_FAMILIES):
         return R_ENV
     return R_CODE if "$(" in value or "`" in value else None  # text that a shell runs when the variable is used in some places
@@ -503,8 +553,33 @@ def _by_its_words(name: str) -> bool:
     """Whether what this program does is read from its words: with words that are not on the line, nothing is known."""
     return (name in _WITH_VALUE or name in _SHELLS or name in _SAFE or name in _INSTALLERS or name in _CLOUDS or name in _FORGES
             or name in _INLINE or name in _AWKS or name in _FIREWALLS or name in _CONTROLS or bool(re.fullmatch(r"(python|pip)[\d.]*", name))
+            or name in _PACKERS
             or name in ("pacman", "yay", "paru", "dpkg", "rpm", "sed", "find", "ip", "sysctl", "crontab", "service", "journalctl", "make",
-                        "xargs"))
+                        "xargs", "tar", "rg", "unzip", "uniq", "sort", "date", "hostname", "dmesg", "yq", "xxd", "tree", "ss", "man"))
+
+
+def _abbrev(arg: str, *names: str) -> bool:
+    """Whether a long option is one of these, written out or cut short as getopt allows."""
+    key = arg.partition("=")[0]
+    return key.startswith("--") and len(key) > 2 and any(name.startswith(key) for name in names)
+
+
+def _short(args: list[str]) -> set[str]:
+    """The letters of the short options."""
+    return set("".join(a[1:] for a in args if a.startswith("-") and not a.startswith("--")))
+
+
+def _own_words(args: list[str]) -> list[str]:
+    """The words that are surely not the value of an option: those that do not follow an option without = in it."""
+    found, after_option = [], False
+    for arg in args:
+        if arg.startswith("-") and len(arg) > 1:
+            after_option = "=" not in arg
+            continue
+        if not after_option:
+            found.append(arg)
+        after_option = False
+    return found
 
 
 def _verb(args: list[str], with_value: set[str], flags: set[str]) -> tuple[str, str, bool, bool]:
@@ -516,11 +591,12 @@ def _verb(args: list[str], with_value: set[str], flags: set[str]) -> tuple[str, 
     for arg in args:
         if len(words) == 2:
             break
-        if isinstance(arg, _Dyn) and arg.var:
+        if skip:                                              # the value of an option: one word, whatever it holds, changes nothing
+            skip, certain = False, certain and not (isinstance(arg, _Dyn) and not arg.one)
+            continue
+        if isinstance(arg, _Dyn) and (arg.var or arg.list):
             certain = False
-        if skip:
-            skip = False
-        elif arg.startswith("-") and len(arg) > 1:
+        if arg.startswith("-") and len(arg) > 1:
             short = not arg.startswith("--")
             if arg in with_value:
                 skip = True
@@ -534,13 +610,13 @@ def _verb(args: list[str], with_value: set[str], flags: set[str]) -> tuple[str, 
     return (words + ["", ""])[0], (words + ["", ""])[1], (sure + [certain, certain])[0], (sure + [certain, certain])[1]
 
 
-def _first_words(args: list[str]) -> tuple[list[str], list[str]]:
+def _first_words(args: list[str], flags: frozenset = frozenset()) -> tuple[list[str], list[str]]:
     """(the words that may be the subcommand, what follows it): a word after an option may be that option's value, so
-    the next word is taken too."""
+    the next word is taken too. `flags`: options known to take no value."""
     found, after_option = [], False
     for i, arg in enumerate(args):
         if arg.startswith("-") and len(arg) > 1:
-            after_option = "=" not in arg
+            after_option = "=" not in arg and arg not in flags
             continue
         found.append(arg)
         if not after_option:
@@ -553,22 +629,29 @@ def _git_risk(verb: str, args: list[str]) -> str | None:
     """What a git command that only looks or adds may still do: run a program, write a file, drop history, call another
     machine."""
     plain = [a for a in args if not a.startswith("-")]
-    short = set("".join(a[1:] for a in args if a.startswith("-") and not a.startswith("--")))
-    if any(a.startswith(("--upload-pack", "--receive-pack", "--exec", "-O", "--open-files-in-pager", "--ext-diff")) for a in args):
+    short = _short(args)
+    if any(a.startswith("-O") or _abbrev(a, "--upload-pack", "--receive-pack", "--exec", "--open-files-in-pager", "--ext-diff") for a in args):
         return R_CODE
-    if any(a.startswith("--output") for a in args):
+    if verb == "ls-remote" and "u" in short:
+        return R_CODE                                                 # -u names the program to run on the other side
+    if any(_abbrev(a, "--output") for a in args):
         return R_WRITE
     if verb in ("fetch", "ls-remote") and any("://" in a or re.match(r"[\w.-]+@[\w.-]+:", a) for a in plain):
         return R_NET
     drops = {"branch": (set("dDmMcCfu"), ("--delete", "--move", "--copy", "--force", "--set-upstream-to", "--unset-upstream",
                                           "--edit-description")),
              "tag": (set("df"), ("--delete", "--force")), "commit": (set(), ("--amend",))}
-    if verb in drops and (short & drops[verb][0] or any(a.startswith(drops[verb][1]) for a in args)):
+    if verb in drops and (short & drops[verb][0] or any(_abbrev(a, *drops[verb][1]) for a in args)):
         return R_REPO
-    after = plain[plain.index(verb) + 1:plain.index(verb) + 2] if verb in plain else []
-    if verb == "stash" and after and after[0] in ("drop", "clear") or verb == "reflog" and after and after[0] in ("expire", "delete"):
+    after = "".join(plain[plain.index(verb) + 1:plain.index(verb) + 2]) if verb in plain else ""
+    if verb == "stash" and after in ("drop", "clear") or verb == "reflog" and after in ("expire", "delete"):
         return R_REPO
-    return None
+    if verb == "config":                                              # reading a setting is looking; anything else changes one
+        reads = set(args) & {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list", "-l", "get", "list"}
+        return None if reads and not {"set", "unset", "edit", "-e"} & set(args) and not any(
+            _abbrev(a, "--unset", "--unset-all", "--add", "--replace-all", "--edit", "--rename-section", "--remove-section") for a in args) else R_REPO
+    looks = {"remote": ("", "show", "get-url"), "worktree": ("list",), "submodule": ("", "status", "summary")}
+    return R_REPO if verb in looks and after not in looks[verb] else None
 
 
 def _python_risk(args: list[str]) -> str | None:
@@ -582,23 +665,26 @@ def _python_risk(args: list[str]) -> str | None:
                 i += 1
                 continue
             return None                                               # a script: it runs as written
-        letters = arg[1:]
-        if "c" in letters:
-            return R_CODE
-        if "m" in letters:
-            module = letters[letters.index("m") + 1:] or (args[i + 1] if i + 1 < len(args) else "")
-            rest = args[i + (1 if letters[letters.index("m") + 1:] else 2):]
-            if module == "pip":
-                return _program_risk(["pip", *rest])
-            return R_CODE if module in ("timeit", "code", "pdb", "trace", "cProfile", "profile") else \
-                R_NET if module in ("http.server", "smtpd", "ftplib", "telnetlib", "webbrowser") else None
-        i += 2 if letters[-1:] in ("W", "X") else 1
+        letters, i = arg[1:], i + 1
+        for k, letter in enumerate(letters, 1):
+            if letter == "c":
+                return R_CODE
+            if letter == "m":
+                module, rest = letters[k:] or "".join(args[i:i + 1]), args[i + (0 if letters[k:] else 1):]
+                if module == "pip":
+                    return _program_risk(["pip", *rest])
+                return R_CODE if module in ("timeit", "code", "pdb", "trace", "cProfile", "profile") else \
+                    R_NET if module in ("http.server", "smtpd", "ftplib", "telnetlib", "webbrowser") else None
+            if letter in "WX":                                        # their value: the rest of the word, or the next word
+                i += 0 if letters[k:] else 1
+                break
     return R_CODE                                                     # nothing to run on the line: it reads standard input
 
 
-def _sed_scripts(args: list[str]) -> tuple[list[str], bool]:
-    """(the script texts sed is given on the line, whether it rewrites its files)."""
-    scripts, files, explicit, in_place, i = [], [], False, False, 0
+def _sed_scripts(args: list[str]) -> tuple[list[str], bool, bool]:
+    """(the script texts sed is given on the line, whether it rewrites its files, whether its script comes from
+    standard input). Long options are taken cut short too, as sed takes them."""
+    scripts, files, explicit, in_place, piped, i = [], [], False, False, False, 0
     while i < len(args):
         arg = args[i]
         i += 1
@@ -607,14 +693,15 @@ def _sed_scripts(args: list[str]) -> tuple[list[str], bool]:
             break
         if arg.startswith("--"):
             key, equals, value = arg.partition("=")
-            if key == "--in-place":
+            if _abbrev(key, "--in-place"):
                 in_place = True
-            elif key in ("--expression", "--file"):
-                explicit = True
-                if key == "--expression":
-                    scripts.append(value if equals else "".join(args[i:i + 1]))
+            elif _abbrev(key, "--expression", "--file") and key != "--f":
+                explicit, value = True, value if equals else "".join(args[i:i + 1])
+                if _abbrev(key, "--expression"):
+                    scripts.append(value)
+                piped = piped or _abbrev(key, "--file") and value in _STDIN
                 i += 0 if equals else 1
-            elif key == "--line-length" and not equals:
+            elif _abbrev(key, "--line-length") and len(key) > 3 and not equals:
                 i += 1
         elif arg.startswith("-") and len(arg) > 1:
             for k, letter in enumerate(arg[1:], 2):
@@ -622,21 +709,24 @@ def _sed_scripts(args: list[str]) -> tuple[list[str], bool]:
                     in_place = True
                     break                                             # what follows in the word is the suffix of the copy
                 if letter in "efl":
-                    explicit = explicit or letter in "ef"
+                    explicit, value = explicit or letter in "ef", arg[k:] or "".join(args[i:i + 1])
                     if letter == "e":
-                        scripts.append(arg[k:] or "".join(args[i:i + 1]))
+                        scripts.append(value)
+                    piped = piped or letter == "f" and value in _STDIN
                     i += 0 if arg[k:] else 1
                     break
         else:
             files.append(arg)
     if not explicit and files:
         scripts.append(files[0])
-    return scripts, in_place
+    return scripts, in_place, piped
 
 
-def _sed_risk(script: str) -> str | None:
+def _sed_risk(script: str, made: bool = False) -> str | None:
     """Why a sed script is asked about: it writes a file (w, W, the w flag of s) or runs a program (e, the e flag). It
     is read as sed reads it; where this reading loses its way, the script is asked about."""
+    if made:                                                          # a variable stands for some text: the commands around it are read
+        script = re.sub(r"\$\{[^}]*\}|\$[A-Za-z_]\w*", "1", script)
     n = len(script)
 
     def closing(at: int) -> int:
@@ -719,10 +809,11 @@ def _sed_risk(script: str) -> str | None:
     return None
 
 
-def _program_risk(words: list[str]) -> str | None:
-    """Why this one command is asked about in the auto mode, or None."""
+def _program_risk(words: list[str], sets: bool = False) -> str | None:
+    """Why this one command is asked about in the auto mode, or None. `sets`: the line gives shell variables a value."""
     name, args = posixpath.basename(words[0]), words[1:]
     plain = [a for a in args if not a.startswith("-")]
+    short = _short(args)
     if name in _ALWAYS:
         return _ALWAYS[name]
     if name.startswith("mkfs."):
@@ -735,12 +826,15 @@ def _program_risk(words: list[str]) -> str | None:
     if name == "xargs":                                               # the words it adds are not on the line
         inner, _ = _after_options(args, _WITH_VALUE[name])
         return R_UNSEEN if any(_by_its_words(posixpath.basename(a)) for a in inner[:1] + [a for a in args if not a.startswith("-")]) else None
-    if _by_its_words(name) and name not in _WITH_VALUE and any(isinstance(a, _Dyn) and a.var for a in args):
-        return R_PLAIN                                                # one of the words that decide is not known here
+    if _by_its_words(name) and name not in _WITH_VALUE and any(isinstance(a, _Dyn) and (a.list or sets and a.var) for a in args):
+        return R_VAR                                                  # a list in braces, or a variable the line itself sets
     if name in _SAFE:
         with_value, flags, safe, why = _SAFE[name]
         if name == "git" and any(a == "-c" or a.startswith(("--config-env", "--exec-path")) or re.match(r"-c.+=", a) for a in args):
             return R_REPO                                             # a setting given on the line can name a program to run
+        if name in ("kubectl", "oc", "helm") and any(a in ("-s", "--server", "--kube-apiserver") or a.startswith(
+                ("--server=", "--kube-apiserver=", "--insecure-skip-tls-verify", "--kube-insecure-skip-tls-verify")) for a in args):
+            return R_NET                                              # the login for the cluster goes to the server named here
         verb, second, sure, sure_second = _verb(args, with_value, flags)
         groups, looks = _GROUPS.get(name, (set(), set()))
         if not sure:
@@ -756,8 +850,8 @@ def _program_risk(words: list[str]) -> str | None:
         return None
     if name in _INSTALLERS or re.fullmatch(r"pip[\d.]*", name):
         first, rest = _first_words(args)
-        if not first and name in ("yarn", "pnpm", "bun"):
-            return R_SOFTWARE                                         # by itself it installs what the project names
+        if not first and name in ("yarn", "pnpm", "bun") or name == "pipx" and first[-1:] != ["list"] or name == "go" and any("@" in a for a in plain):
+            return R_SOFTWARE                                         # installs what the project names, or fetches a program and runs it
         return R_SOFTWARE if set(first + _first_words(rest)[0]) & _INSTALLS else None
     if name in ("pacman", "yay", "paru"):
         return None if args and args[0].startswith(("-Q", "-Ss", "-Si", "-Sl", "-F", "-V", "-h")) else R_SOFTWARE
@@ -766,15 +860,18 @@ def _program_risk(words: list[str]) -> str | None:
                  "--version", "--contents", "--info", "--query", "-V", "--verify"}
         return None if any(a in looks or name == "rpm" and a.startswith("-q") for a in args) else R_SOFTWARE
     if name == "aws":                                                 # aws SERVICE OPERATION: the operation must be one that reads
-        operation = _first_words(_first_words(args)[1])[0]
+        operation = _first_words(_first_words(args, _AWS_FLAGS)[1], _AWS_FLAGS)[0]
         return None if not plain or operation and all(o.split("-")[0] in _READS for o in operation) else R_CLOUD
     if name in _CLOUDS:                                               # the first word that says what is done must be one that reads
-        said = next((w for w in plain if w in _READS or w.split("-")[0] in _READS | _CHANGES), None)
+        said = next((w for w in _own_words(args) if w in _READS or w.split("-")[0] in _READS | _CHANGES), None)
         return None if not plain or said is not None and said.split("-")[0] in _READS else R_CLOUD
     if name in _FORGES:
+        own = _own_words(args)
+        if own[:1] == ["api"]:                                        # a plain request reads; a method or a field makes it a change
+            return R_FORGE if short & set("XfF") or any(_abbrev(a, "--method", "--field", "--raw-field", "--input") for a in args) else None
         if set(plain) & _FORGE_CHANGES or {"workflow", "run"} <= set(plain):
             return R_FORGE
-        return None if set(plain) & _LOOKS or not plain else R_FORGE
+        return None if set(own) & _LOOKS or not plain else R_FORGE
     if re.fullmatch(r"python[\d.]*", name):
         return _python_risk(args)
     if name in _INLINE:
@@ -784,22 +881,76 @@ def _program_risk(words: list[str]) -> str | None:
     if name in _SHELLS:                                               # a shell without a script reads its commands from a pipe
         return R_CODE if not plain or set(args) & _STDIN or any(re.fullmatch(r"-[A-Za-z]*s[A-Za-z]*", a) for a in args) else None
     if name in _AWKS:
-        texts, skip = [], False
+        texts, skip = [], ""
         for arg in args:
-            if skip or arg in ("-F", "-v", "-f", "--field-separator", "--assign", "--file"):
-                skip = not skip
-            elif arg in ("-i", "--include") or arg.startswith(("-i", "--include=")):
+            if skip:
+                if skip == "file" and arg in _STDIN:
+                    return R_CODE                                     # the program comes from standard input
+                skip = ""
+            elif arg in ("-F", "-v", "--field-separator", "--assign"):
+                skip = "value"
+            elif arg == "-f" or _abbrev(arg, "--file") and "=" not in arg:
+                skip = "file"
+            elif arg.startswith("-f") and not arg.startswith("--") or _abbrev(arg, "--file"):
+                if arg.partition("=")[2] in _STDIN or arg[2:] in _STDIN:
+                    return R_CODE
+            elif arg.startswith("-i") or _abbrev(arg, "--include"):
                 return R_FILES                                        # gawk -i inplace rewrites its files
-            elif not arg.startswith("-F") and not arg.startswith("-v"):
+            elif not arg.startswith(("-F", "-v")):
                 texts.append(arg)
-        if any(re.search(r"system\s*\(|getline|(?<!\|)\|&?(?!\|)", t) for t in texts):
+        # outside its strings and its /patterns/, a | is a pipe to a program
+        bare = [re.sub(r"(^|[(,~{;!&|])(\s*)/(?:\\.|[^/\\\n])+/", r"\1\2//", re.sub(r'"(?:\\.|[^"\\])*"', '""', t)) for t in texts]
+        if any(re.search(r"system\s*\(|getline|@\w+\s*\(", t) for t in texts) or any(re.search(r"(?<!\|)\|&?(?!\|)", t) for t in bare):
             return R_CODE
-        return R_WRITE if any(re.search(r"\bprintf?\b[^;}\n]*>", t) for t in texts) else None
+        for text in bare:                                             # and outside brackets, a > after print names a file
+            while re.search(r"\([^()]*\)", text):
+                text = re.sub(r"\([^()]*\)", "", text)
+            if re.search(r"\bprintf?\b[^;}\n]*>", text):
+                return R_WRITE
+        return None
     if name == "sed":
-        scripts, in_place = _sed_scripts(args)
-        return R_FILES if in_place else next((why for why in map(_sed_risk, scripts) if why), None)
+        scripts, in_place, piped = _sed_scripts(args)
+        return R_FILES if in_place else R_CODE if piped else next(
+            (why for why in (_sed_risk(text, isinstance(text, _Dyn) and text.var) for text in scripts) if why), None)
     if name == "find":
         return R_FILES if set(args) & {"-delete", "-fprint", "-fprint0", "-fprintf", "-fls"} else None
+    if name == "rg":
+        return R_CODE if any(_abbrev(a, "--pre", "--pre-glob", "--hostname-bin") for a in args) else None
+    if name == "tar":                                                 # only listing an archive is looking
+        letters = short | set(args[0] if args and not args[0].startswith("-") else "")
+        long = [a.partition("=")[0] for a in args if a.startswith("--")]
+        plain_long = {"--list", "--file", "--verbose", "--gzip", "--gunzip", "--bzip2", "--xz", "--zstd", "--lzma", "--wildcards", "--exclude",
+                      "--numeric-owner", "--full-time", "--utc"}
+        lists = ("t" in letters or "--list" in long) and not letters & set("cxruAdIF")
+        return None if lists and all(key in plain_long for key in long) else R_FILES
+    if name in _PACKERS:                                              # to standard output, a listing or a test changes no file
+        return None if short & set("clt") or not plain or any(_abbrev(a, "--stdout", "--to-stdout", "--list", "--test") for a in args) else R_FILES
+    if name == "unzip":
+        return None if short & set("ltpZv") else R_FILES
+    if name == "uniq":
+        files = [a for i, a in enumerate(args) if not a.startswith("-") and (i == 0 or args[i - 1] not in ("-f", "-s", "-w"))]
+        return R_WRITE if len(files) > 1 else None
+    if name == "sort":
+        if any(_abbrev(a, "--compress-program") for a in args):
+            return R_CODE
+        return R_WRITE if "o" in short or any(_abbrev(a, "--output") for a in args) else None
+    if name == "date":
+        return R_SYSTEM if "s" in short or any(_abbrev(a, "--set") for a in args) else None
+    if name == "hostname":
+        return R_SYSTEM if plain or short & set("Fb") or any(_abbrev(a, "--file", "--boot") for a in args) else None
+    if name == "dmesg":
+        return R_SYSTEM if short & set("CcnDE") or any(_abbrev(a, "--clear", "--read-clear", "--console-level", "--console-off", "--console-on")
+                                                       for a in args) else None
+    if name == "yq":
+        return R_FILES if "i" in short or any(_abbrev(a, "--inplace") for a in args) else None
+    if name == "xxd":
+        return R_FILES if "r" in short else None
+    if name == "tree":
+        return R_WRITE if "o" in short else None
+    if name == "ss":
+        return R_SYSTEM if "K" in short or "--kill" in args else None
+    if name == "man":
+        return R_CODE if short & set("PH") or any(_abbrev(a, "--pager", "--html") for a in args) else None
     if name == "ip":
         if any(a in ("-b", "-B", "-batch") or a.startswith("-ba") for a in args):
             return R_CODE
@@ -820,20 +971,14 @@ def _program_risk(words: list[str]) -> str | None:
     return None
 
 
-def _segment_risk(argv: list[str]) -> str | None:
-    words, moved = _split(argv)
-    if _writes(moved):                                                # also where no command stands: `> file` alone makes the file
-        return R_WRITE
-    for word in words:                                                # settings in front of the command, or by themselves
-        if not _ASSIGNMENT.match(word):
-            break
-        if why := _setting_risk(word):
-            return why
+def _segment_risk(argv: list[str], sets: bool = False) -> str | None:
     try:
-        for words, moved in _views(argv):
+        for words, moved, settings in _views(argv):                   # also where no command stands: `> file` alone makes the file
             if _writes(moved):
                 return R_WRITE
-            if why := _program_risk(words):
+            if why := next((why for why in map(_setting_risk, settings) if why), None):
+                return why
+            if words and (why := _program_risk(words, sets)):
                 return why
     except _Opaque:
         return R_PLAIN
@@ -845,7 +990,8 @@ def risk(command) -> str | None:
     parts = segments(command)
     if parts is None:
         return R_PLAIN
-    return next((why for why in map(_segment_risk, parts) if why), None)
+    sets = _sets_variables(parts)
+    return next((why for why in (_segment_risk(argv, sets) for argv in parts) if why), None)
 
 
 # --- the rules ----------------------------------------------------------------------------------------------------------
@@ -914,8 +1060,8 @@ class Rules:
         named = frozenset(posixpath.basename(r.pattern.split()[0]) for r in guarded if r.pattern.split() and "*" not in r.pattern.split()[0])
         for argv in parts or []:
             try:
-                for words, _ in _views(argv, extra=named):
-                    texts += _texts(words)
+                for words, _, _ in _views(argv, extra=named):
+                    texts += _texts(words) if words else []
             except _Opaque:
                 opaque = True
         for kind in (DENY, ASK):
@@ -930,13 +1076,14 @@ class Rules:
         if opaque:
             return Verdict(ASK, R_PLAIN, built_in=True) if self.auto else NONE
         patterns = [r.pattern for r in self._for(ALLOW, tool)]
+        sets = _sets_variables(parts or [])
         for argv in parts or []:
             words, moved = _split(argv)
             if _harmless(moved) and any(_matches(p, " ".join(words)) for p in patterns):
                 continue                                              # this command the engineer allowed as it is written
             if not self.auto:
                 return NONE
-            if why := _segment_risk(argv):
+            if why := _segment_risk(argv, sets):
                 return Verdict(ASK, why, built_in=True)
         return Verdict(ALLOW, AUTO if self.auto else "your rules allow it")
 

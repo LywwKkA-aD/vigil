@@ -141,8 +141,9 @@ By default every host command and every web query is put before you. Three lists
   software; code given on the command line or on standard input; a setting in front of a command that changes what
   programs run (`PATH=`, `LD_PRELOAD=`, `GIT_…=`); a line that cannot be read as plain commands. For the programs it
   knows (git, kubectl, docker, systemctl, cloud CLIs, package managers and others) it lets through what only looks,
-  and asks where it is not sure: an option it does not know in front of the subcommand, or a variable among the
-  words. A rule of yours comes first: allow `ssh bastion01 *` and it runs, deny `git commit*` and it is refused.
+  and asks where it is not sure: an option it does not know in front of the subcommand, a list in braces among the
+  words, or a variable that the line itself sets (a variable from your own environment, like `"$HOME"`, is taken
+  as it comes). Name lookups and `ping` are not asked about, though a name can carry a little data. A rule of yours comes first: allow `ssh bastion01 *` and it runs, deny `git commit*` and it is refused.
 - **What stays whatever the rules say.** A private-looking web query is shown. Once web text is in the conversation,
   every host command is asked about. A command you allowed with "a" at a question runs for the session; "a" is
   offered only where it holds (not where a rule of yours asks, and not for file writes). `.git` and `.env*` stay
@@ -156,7 +157,7 @@ This is a convenience with brakes, not a wall. A pattern cannot know what a prog
 the model wrote runs as written, so in the auto mode `./deploy.sh` or `make` runs unasked, whatever is in it; file
 rules cover the file tools, not what a command writes; a deny rule names a program, and a program that vigil does
 not know can still start it in a way no rule sees. The built-in list catches the careless command, not a
-determined one: an independent review found a dozen ways around its first version, and there will be more. The wall is the sandbox: what must not touch the system belongs in `run`, and where web text was
+determined one: two rounds of an independent review each found ways around it, and there will be more. The wall is the sandbox: what must not touch the system belongs in `run`, and where web text was
 read vigil asks about every host command for that reason.
 
 ## Web access
