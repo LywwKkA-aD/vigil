@@ -5,13 +5,13 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from tests.test_session import call, collect, config
 from vigil.checks import NOTE, RUN_IT
-from vigil.compact import REQUEST, compact, split
+from vigil.compact import CLOSING, NOT_A_SUMMARY, REQUEST, compact, is_summary, split
 from vigil.model import make_model
 from vigil.sandbox import sandbox_available
 from vigil.session import Session
 
 pytestmark = pytest.mark.skipif(not sandbox_available(), reason="bwrap is not installed")
-SUMMARY = "The engineer asked for X. Done so far: created a.txt. Open: nothing."
+SUMMARY = "REQUEST:\nThe engineer asked for X.\nDONE:\ncreated a.txt\nFILES:\na.txt\nOPEN:\nnothing"
 
 
 def roles(request):
@@ -233,7 +233,7 @@ def test_the_list_of_written_files_names_only_the_30_most_recent():
 
 
 async def test_a_second_compaction_still_lists_the_files_of_the_first(mock_server, tmp_path):
-    srv = await mock_server([{"content": SUMMARY}, {"content": "second summary"}])
+    srv = await mock_server([{"content": SUMMARY}, {"content": SUMMARY.replace("asked for X", "second summary")}])
     first = [HumanMessage("make files"), *writes(("write_file", "/a.txt", True), ("write_file", "/b.txt", True)),
              AIMessage("z" * 6000), HumanMessage("next"), AIMessage("ok")]
     _, (update, _) = await compact_directly(srv, tmp_path, first)
@@ -370,7 +370,7 @@ def test_a_provider_that_fails_is_skipped_and_the_others_still_attach():
 
 async def test_the_request_is_attached_word_for_word_again_at_every_compaction_not_only_the_first(mock_server, tmp_path):
     # after the first compaction the request lives only in the summary's head; the second one must not lose its wording
-    srv = await mock_server([{"content": SUMMARY}, {"content": "a second summary that words the request differently"}])
+    srv = await mock_server([{"content": SUMMARY}, {"content": SUMMARY.replace("asked for X", "a second summary that words the request differently")}])
     request = "Harden the bastion. Nobody may log in with a password. Do not turn off UsePAM."
     first = [HumanMessage(request), AIMessage("a" * 6000), AIMessage("b" * 6000)]
     cfg, (update, _) = await compact_directly(srv, tmp_path, first)
@@ -397,3 +397,53 @@ async def test_a_request_too_long_for_its_share_of_the_context_is_cut_and_says_s
     head = update[1]
     assert "THE END" not in head.content and "the request goes on" in head.content
     assert head.additional_kwargs[REQUEST] == request                     # /retry still asks the whole request
+
+
+WORK_NOT_SUMMARY = "<tool_call>\n<function=run>\n<parameter=command>\ngrep -c Failed auth.log\n</parameter>\n</function>\n</tool_call>"
+LABELLED = "REQUEST:\nharden the bastion\nDONE:\nnone\nFILES:\nnone\nFACTS:\nport 22 is open (ss -tln)\nFAILED:\nnone\nOPEN:\nsshd_config"
+
+
+def test_a_summary_has_the_sections_it_was_asked_for_and_a_continued_step_is_not_one():
+    assert is_summary(LABELLED) and is_summary(SUMMARY_TEXT_IN_MARKDOWN)
+    assert is_summary("REQUEST:\nx\nDONE:\ny\nOPEN:\nz")                 # a short one that left sections out still counts
+    assert not is_summary(WORK_NOT_SUMMARY)
+    assert not is_summary("Let me systematically analyze the auth logs.\n\n" + WORK_NOT_SUMMARY)
+    assert not is_summary("Next I will read baseline.md and check the open ports.")
+    assert not is_summary(LABELLED + "\n\n" + WORK_NOT_SUMMARY)          # a summary never carries a tool call
+
+
+SUMMARY_TEXT_IN_MARKDOWN = "## REQUEST:\nx\n**DONE:**\ny\n**FILES:** none\n- FACTS: none\nFAILED: none\nOPEN: none"
+
+
+async def test_the_summary_request_says_after_the_record_that_a_summary_is_wanted_and_no_more_work(mock_server, tmp_path):
+    # the instructions stand 75 000 tokens before the end of a long record; the model went on with the work instead
+    srv = await mock_server([{"content": LABELLED}])
+    await compact_directly(srv, tmp_path, [HumanMessage("count the failed logins"), AIMessage("a" * 6000), AIMessage("b" * 6000)])
+    record = srv.requests[0]["messages"][-1]["content"]
+    assert record.endswith(CLOSING) and record.rindex("a" * 100) < record.index(CLOSING)
+    assert "Do not continue the work" in CLOSING and "REQUEST, DONE, FILES, FACTS, FAILED, OPEN" in CLOSING
+
+
+async def test_a_reply_that_goes_on_with_the_work_instead_of_summarising_is_asked_again(mock_server, tmp_path):
+    srv = await mock_server([{"content": WORK_NOT_SUMMARY}, {"content": LABELLED}])
+    _, (update, _) = await compact_directly(srv, tmp_path, [HumanMessage("count the failed logins"), AIMessage("a" * 6000),
+                                                           AIMessage("b" * 6000)])
+    head = update[1]
+    assert LABELLED in head.content and "<tool_call>" not in head.content
+    again = srv.requests[1]["messages"]
+    assert [m["role"] for m in again] == ["system", "user", "assistant", "user"]
+    assert again[1] == srv.requests[0]["messages"][1] and again[-1]["content"] == NOT_A_SUMMARY
+
+
+async def test_two_replies_that_are_not_summaries_leave_the_conversation_as_it_was(mock_server, tmp_path):
+    srv = await mock_server([{"content": "x" * 6000}, {"content": "y"}, {"content": WORK_NOT_SUMMARY},
+                             {"content": "Next I will read baseline.md."}])
+    cfg = config(tmp_path, srv.url, context_tokens=4000, max_tokens=400)
+    async with Session.open(cfg) as s:
+        await collect(s.send("one"))
+        await collect(s.send("two"))
+        with pytest.raises(RuntimeError, match="no usable summary"):
+            await s.compact()
+        assert [m.content[:3] for m in await s.messages()] == ["one", "xxx", "two", "y"]
+        assert not (cfg.state_dir / "artifacts" / s.id / "history").exists()
+    assert len(srv.requests) == 4

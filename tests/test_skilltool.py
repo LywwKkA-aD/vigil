@@ -152,7 +152,7 @@ def frame_with(tmp_path, *names, body=BODY):
 async def test_a_skill_loaded_in_the_replaced_part_is_attached_again_once_after_the_summary(mock_server, tmp_path):
     from vigil.compact import compact
     from vigil.model import make_model
-    srv = await mock_server([{"content": "SUMMARY"}])
+    srv = await mock_server([{"content": "REQUEST:\nSUMMARY\nDONE:\nnone\nOPEN:\nnone"}])
     frame = frame_with(tmp_path, "verify-code")
     cfg = config(tmp_path, srv.url, context_tokens=4000, max_tokens=400)
     update, _ = await compact(loaded_history(), make_model(cfg), cfg, "t", reattach=frame.reattach)
@@ -168,7 +168,7 @@ async def test_the_summariser_sees_a_placeholder_for_a_loaded_skill_and_the_hist
     from vigil.compact import compact
     from vigil.model import make_model
     from vigil.skilltool import PINNED, SKILLS
-    srv = await mock_server([{"content": "SUMMARY"}])
+    srv = await mock_server([{"content": "REQUEST:\nSUMMARY\nDONE:\nnone\nOPEN:\nnone"}])
     cfg = config(tmp_path, srv.url, context_tokens=4000, max_tokens=400)
     history = loaded_history()
     history.insert(1, HumanMessage("pinned\n<skill name=\"config-audit\">\nAUDIT STEPS\n</skill>",
@@ -189,7 +189,7 @@ async def test_after_a_compaction_a_reattached_skill_is_already_loaded_and_a_ski
     loud = "python3 -c \"print('x' * 4000)\""
     srv = await mock_server([load("verify-code"), load("huge", id="s2"), call("run", command=loud),
                              {**call("run", command=loud), "usage": {"prompt_tokens": 6500, "completion_tokens": 50}},
-                             {"content": "SUMMARY"},
+                             {"content": "REQUEST:\nSUMMARY\nDONE:\nnone\nOPEN:\nnone"},
                              {"tool_calls": [{"id": "s3", "name": "skill", "arguments": json.dumps({"name": "verify-code"})},
                                              {"id": "s4", "name": "skill", "arguments": json.dumps({"name": "huge"})}]},
                              {"content": "done"}])

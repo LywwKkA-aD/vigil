@@ -119,7 +119,8 @@ steps probing nor assumes tools that are absent. Only fixed sentences and versio
   comparison), so a later step does not re-derive an earlier one. Near the context limit the thinking of the oldest
   replies is dropped first, in one batch, without a model call.
 - **Compaction.** At `compact_at` (0.75) of `context_tokens` the older part of the conversation is replaced by a
-  summary with fixed sections (REQUEST, DONE, FILES, FACTS, FAILED, OPEN). vigil itself appends the list of files
+  summary with fixed sections (REQUEST, DONE, FILES, FACTS, FAILED, OPEN). A reply that is not such a summary (the
+  model went on with the work instead) is asked for once more and never used as one. vigil itself appends the list of files
   written so far, your latest request word for word when it is no longer in the kept part (at every compaction, up
   to 5 % of the context), and the text of skills in use. The full replaced text stays readable for the model under `/.vigil/history/`.
 - **Set-aside output.** Very long tool output and very large pasted text are stored per session
