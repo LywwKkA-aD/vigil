@@ -44,3 +44,14 @@ def test_one_file_can_be_asked_for_and_a_long_difference_is_cut_with_a_line_that
 def test_names_and_content_cannot_write_to_the_terminal():
     rows = text(lines([Change("a\x1b[31m.conf", "changed", b"one\n", b"two \x1b]0;title\x07\n", "")]))
     assert all("\x1b" not in row and "\x07" not in row for row in rows)
+
+
+def test_a_very_large_file_is_not_compared_line_by_line():
+    """Comparing two versions of a 100 000-line file took three minutes, with the terminal standing still."""
+    import time
+    before = b"".join(b"line %d of the old file\n" % n for n in range(100_000))
+    now = b"".join(b"LINE %d of the new file\n" % n if n % 3 else b"line %d of the old file\n" % n for n in range(100_000))
+    started = time.monotonic()
+    rows = text(lines([Change("big.log", "changed", before, now, "")]))
+    assert time.monotonic() - started < 2
+    assert rows == ["big.log (too large to compare here: 100000 lines before, 100000 lines now)"]

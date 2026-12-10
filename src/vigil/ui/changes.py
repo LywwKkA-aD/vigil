@@ -5,6 +5,7 @@ import difflib
 from vigil.ui.sanitize import sanitize
 
 MOST = 200                                 # lines of difference shown for all files together, unless one file is asked for
+LARGEST = 10_000                           # lines of both versions together that are still compared (about half a second)
 NOTHING = "the last request changed no files with the file tools (changes made by commands are not seen)"
 
 
@@ -23,6 +24,8 @@ def _one(change) -> tuple[str, list[tuple[str, str]]]:
     old, new = _text(before or b""), _text(now or b"")
     if old is None or new is None:
         return f"{name} (binary: {len(before or b'')} bytes before, {len(now or b'')} bytes now)", []
+    if len(old) + len(new) > LARGEST:
+        return f"{name} (too large to compare here: {len(old)} lines before, {len(new)} lines now)", []
     if change.note and now is not None:
         heading = f"{name} ({sanitize(change.note)}: the difference to the file as it is now)"
     elif change.note:

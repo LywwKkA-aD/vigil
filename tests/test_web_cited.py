@@ -80,6 +80,8 @@ async def test_an_id_that_is_no_source_of_the_session_goes_back_and_is_named_to_
     events, srv, web = await run(mock_server, tmp_path, script)
     assert len(srv.requests) == 4
     assert "[S9] is not a source of this session" in notes(srv)[-1]
+    # the real model cited a record as [S1] when its ID was [C1], and on "not a source" took the citation out
+    assert "Read for this request: [S1] " in notes(srv)[-1]
     assert of(events, "sources")[0]["unknown"] == ["S9"]
 
 
@@ -195,6 +197,7 @@ async def test_the_model_is_told_that_vigil_lists_the_sources_and_that_only_read
     system = srv.requests[0]["messages"][0]["content"]
     assert "vigil lists the pages behind the IDs" in system and "write no list of sources" in system
     assert "Cite a page only when you read it" in system
+    assert "the ID that the result or the page carries" in " ".join(system.split()) and "[C1]" in system
 
 
 def test_a_run_that_ends_without_an_answer_does_not_carry_its_sources_into_the_next():

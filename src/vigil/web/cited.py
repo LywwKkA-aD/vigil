@@ -75,7 +75,9 @@ class SourceCheck(AgentMiddleware):
         unmet, told = [], []
         for name in found["unknown"][:MOST]:
             unmet.append(f"[{name}] is cited and is not a source of this session")
-            told.append(f"- [{name}] is not a source of this session: take the citation out, or give the ID of the page you mean.")
+            told.append(f"- [{name}] is not a source of this session: give the ID of the page you mean, or take the citation out.")
+        if unmet and found["read"]:
+            told.append("  Read for this request: " + ", ".join(f"[{s['id']}] {s['title']}" for s in found["read"][:MOST]) + ".")
         # an answer a program reads (only JSON, only a code block) has no place for an ID
         if not cited(answer) and found["read"] and not answer.lstrip().startswith(("{", "[", "```")):
             read = ", ".join(f"[{s['id']}] {s['title']}" for s in found["read"][:MOST])
