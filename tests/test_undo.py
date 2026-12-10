@@ -446,3 +446,41 @@ async def test_a_session_whose_copies_were_removed_still_undoes_its_conversation
     async with Session.open(cfg, sid) as later:
         assert await later.undo_plan() == [] and await later.undo() is True
     assert (cfg.workspace / "new.txt").read_text() == "made\n"
+
+
+def test_the_changes_of_a_request_are_what_each_file_was_before_it_and_what_it_is_now(tmp_path, ws):
+    (ws / "app.conf").write_bytes(b"port = 22\n")
+    (ws / "same.conf").write_bytes(b"a = 1\n")
+    j = journal(tmp_path, ws)
+    j.begin("r1")
+    change(j, ws / "app.conf", b"port = 2222\n")
+    change(j, ws / "app.conf", b"port = 2223\n")                # edited twice: the state before the request counts
+    change(j, ws / "notes" / "new.md", b"made by the model\n")
+    change(j, ws / "same.conf", b"a = 2\n")
+    change(j, ws / "same.conf", b"a = 1\n")                     # written back as it was: no change
+    found = {c.path: c for c in j.changes("r1")}
+    assert set(found) == {"app.conf", "notes/new.md"}
+    assert (found["app.conf"].kind, found["app.conf"].before, found["app.conf"].now, found["app.conf"].note) == \
+        ("changed", b"port = 22\n", b"port = 2223\n", "")
+    assert (found["notes/new.md"].kind, found["notes/new.md"].before, found["notes/new.md"].now) == ("made", None, b"made by the model\n")
+    assert j.changes("another request") == []
+    assert (ws / "app.conf").read_bytes() == b"port = 2223\n" and actions(j.plan("r1")) == {"app.conf": "restore", "notes/new.md": "delete"}
+
+
+def test_changes_say_when_a_file_is_no_longer_what_the_model_left_or_has_no_copy(tmp_path, ws, monkeypatch):
+    (ws / "a.conf").write_bytes(b"one\n")
+    (ws / "b.conf").write_bytes(b"one\n")
+    (ws / "big.bin").write_bytes(b"x" * 64)
+    j = journal(tmp_path, ws)
+    j.begin("r1")
+    change(j, ws / "a.conf", b"two\n")
+    change(j, ws / "b.conf", b"two\n")
+    monkeypatch.setattr(undo, "CAP", 16)
+    change(j, ws / "big.bin", b"y" * 8)
+    monkeypatch.undo()
+    (ws / "a.conf").write_bytes(b"three, by the engineer\n")
+    (ws / "b.conf").unlink()
+    found = {c.path: c for c in j.changes("r1")}
+    assert found["a.conf"].now == b"three, by the engineer\n" and found["a.conf"].note == "changed after the model's last edit"
+    assert found["b.conf"].now is None and found["b.conf"].note == "removed after the model's last edit"
+    assert found["big.bin"].kind == "unkept" and found["big.bin"].before is None and "too large" in found["big.bin"].note

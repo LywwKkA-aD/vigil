@@ -6,17 +6,19 @@ which apply and keeps, in the result's additional_kwargs (never sent to the mode
 It must sit after RealPaths in the middleware list: it sees file paths as the file tools see them."""
 import hashlib
 import json
+import os
 import posixpath
 from pathlib import Path
 
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import ToolMessage
 
+from vigil import compressed
 from vigil.checks import _run_messages
 from vigil.config import Config
 from vigil.hints import hints
 from vigil.nearmiss import closest
-from vigil.outcome import clean, failed, ran_something
+from vigil.outcome import clean, exit_code, failed, ran_something
 from vigil.progress import progress_note
 from vigil.syntax import syntax_note
 from vigil.tested import copy_tested, tested_note
@@ -101,6 +103,35 @@ class Annotations(AgentMiddleware):
             return None
         return where[0].read_text(encoding="utf-8", errors="replace")
 
+    def _compressed(self, name, args: dict, result: ToolMessage, mark: dict, earlier: list[dict]) -> str | None:
+        """The note for a text tool that met compressed files; each file is named once in a conversation."""
+        if result.status == "error":
+            return None
+        told = {n for m in earlier for n in m.get("compressed", ())}
+        if name == "read_file" and isinstance(args.get("file_path"), str):
+            where = self.locate(args["file_path"])
+            what = compressed.kind(where[0]) if where and where[0].is_file() else None
+            if what is None or where[1] in told:
+                return None
+            mark["compressed"] = [where[1]]
+            inside = where[0].is_relative_to(self.workspace)
+            return compressed.read_note(virtual(args["file_path"]), str(where[0].relative_to(self.workspace)) if inside else where[1], what)
+        if name == "grep":
+            where = self.locate(args["path"]) if isinstance(args.get("path"), str) else (self.workspace, "")
+            if where is None or not where[0].is_dir() or not where[0].is_relative_to(self.workspace):
+                return None
+            pattern = args.get("glob") if isinstance(args.get("glob"), str) else None
+            names = [str(p.relative_to(self.workspace)) for p in compressed.under(where[0], pattern and os.path.basename(pattern))]
+        elif name == "run" and isinstance(args.get("command"), str) and exit_code(result.content) is not None:
+            names = compressed.in_command(args["command"], self.workspace)
+        else:
+            return None
+        names = [n for n in names if n not in told]
+        if not names:
+            return None
+        mark["compressed"] = names
+        return compressed.search_note(names) if name == "grep" else compressed.command_note(names)
+
     async def _notes(self, call: dict, result: ToolMessage, mark: dict, earlier: list[dict]) -> list[tuple[str, str]]:
         """(kind, text) of each note for this result, in the order they are appended."""
         name, args = call.get("name"), call.get("args") or {}
@@ -117,6 +148,8 @@ class Annotations(AgentMiddleware):
         if name == "run" and isinstance(args.get("command"), str):
             notes += [("hint", text) for text in hints(args["command"], result.content, self.workspace,
                                                          environment=self.environment)]
+        if found := self._compressed(name, args, result, mark, earlier):
+            notes.append(("compressed", found))
         if found := progress_note(earlier, mark):
             notes.append(found)
         if mark.get("clean") and (pending := _since_clean(earlier)):

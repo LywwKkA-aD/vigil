@@ -37,6 +37,7 @@ before it was killed. An approved host command shows that it is running until it
 | `/help` | the commands |
 | `/new`, `/resume [id]` | a new session; list or continue earlier sessions of this workspace (`vigil -c` continues the last) |
 | `/retry` | ask the last request again; after a step limit or a stop it continues the run instead of starting over |
+| `/diff`, `/diff <file>` | what the file tools changed in the last request, each file against what it was before (below) |
 | `/undo`, `/undo chat` | take back the last request and its answer, and put back the files it changed (below); `chat`: the conversation only |
 | `/compact` | replace the older part of the conversation with a summary now |
 | `/context` | how full the model's context is |
@@ -59,6 +60,10 @@ before it was killed. An approved host command shows that it is running until it
   version is kept.
 - What commands change (`run`, `run_host`) is not seen and not undone. Neither is anything outside the workspace.
 - `/undo` again goes back one more request. A request already replaced by a summary cannot be undone.
+- `/diff` shows the same files without touching them: each one against its content before the request (a new file
+  as added lines), 200 lines for all files together, `/diff <file>` one file whole. A file that somebody changed
+  after the model's last edit is compared as it is now, and the heading says so. What commands changed is not seen
+  here either: for that the workspace needs git.
 - The copies live in `state_dir/undo/<session id>/`, private to you; files over 20 MB are not copied. When a session
   opens, the copies of sessions in which nothing changed for more than 30 days are removed (`undo_keep_days = 30`;
   `0` keeps them for ever). Such a session can still be continued; its `/undo` then takes back the conversation
@@ -244,6 +249,15 @@ Or the [Brave Search API](https://brave.com/search/api/) with a key of your own,
 - **After web text was read, every `run_host` command is asked about**, also one you allowed for the session, and the
   question says so: a page may have asked for that command. This holds for the rest of the session, also when it is
   continued later without `--web`.
+- **The sources of an answer are listed by vigil, not by the model.** The model gives a source ID after a fact
+  (`[S3]`). Under the answer you get the pages that were really read for it, with title and address, taken from
+  vigil's own record of what it fetched: a page that was read and not cited is marked, a cited search result that
+  nobody opened is listed apart ("only the title and two lines of the search result were seen"), and an ID that is no
+  source of the session is named. An answer goes back to the model once when it cites an ID that does not exist, or
+  when pages were read and it names no source at all. `vigil run` prints the list after an answer that cites IDs;
+  after an answer without IDs (one a program reads) it goes to standard error, and `--json` holds it under `sources`.
+  What a page says is still the page's word, and what the model makes of it is the model's: the list tells you which
+  pages to open, not that the answer is right.
 - **The record.** Each session keeps its sources and one line per query that was tried (time, query, sources, whether
   it reached the search server) and per page (time, source, address, outcome) under `state_dir/web/<session id>/`,
   readable by you only. That folder holds no page text; what the model read is part of the session's own record, like
@@ -278,6 +292,10 @@ Or the [Brave Search API](https://brave.com/search/api/) with a key of your own,
   read-only path, a timeout, `/name` used for `./name`);
 - an `edit_file` whose text was not found gets the closest lines of the file;
 - the third identical call, and the third failing command in a row, get a note to change the approach;
+- a compressed file met by a tool that reads text gets one line with the way to read it: `read_file` on a rotated
+  log shows its bytes, the `grep` tool passes over it, and `grep -c pattern logs/*` counts 0 in it. A file counts by
+  its first bytes (gzip, bzip2, xz, zstd, lz4), not by its name; each file is named once, and a command that uses
+  `zcat`, `zgrep`, `tar` and the like is left alone;
 - files that were there when a command last passed are copied to `/.vigil/tested/`, and a later change to one is told
   once where the passing version is. Nothing is blocked or reverted.
 
@@ -303,6 +321,12 @@ again. A reply with no answer and no tool call (only thinking, or nothing at all
 is asked again by itself, up to two times in a row; after the third such reply vigil says so and `/retry` asks again. A tool call the model wrote as text instead of sending it is run when it is the whole
 reply and names a tool there is; when it cannot be run (a tool that does not exist, arguments that cannot be read),
 nothing is executed and the model is asked again. Such text is never shown as the answer.
+
+A model server with a limit on the thinking of one step ends a too long thinking itself, and the model may then hand
+in a plan or a status in the middle of the work. An answer that comes right after such a cut goes back to the model
+once or twice in a run ("the answer came right after the model server cut the thinking short"): the note says that
+this limit is not the step budget and asks for the next tool call if the request is not done. Off with
+`answer_checks = false`, like the other checks.
 
 ## Instruction files
 

@@ -72,6 +72,9 @@ class Sites:
 async def start(mock_server, tmp_path, script, request="go", *, searx=None, sites=None, allow=None, interactive=True, **cfg):
     srv = await mock_server(script)
     searx, sites = searx or Searx(), sites or Sites()
+    # the checks of the final answer are off: these tests are about the tools, and their scripts end with any answer
+    # (what an answer must cite is in test_web_cited.py)
+    cfg.setdefault("answer_checks", False)
     config = Config.load(None, workspace=tmp_path, base_url=srv.url, check_ran_code=False, web=True, searxng_url=SEARX, **cfg)
     web = Web(config, tmp_path / "web-session", client=searx.client, guard=GUARD, fetch_client=sites.client, resolver=sites.resolver)
     web.sites = sites

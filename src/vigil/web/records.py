@@ -26,6 +26,18 @@ NAMES = {"nvd": "NVD", "cve": "cve.org", "msrc": "MSRC"}
 ORDER = {"nvd": ("nvd", "cve"), "cve": ("cve", "nvd"), "msrc": ("msrc", "nvd", "cve")}     # who is asked when the first has nothing
 _MSRC_PAGE = re.compile(r"/update-guide(?:/[a-z]{2}-[a-z]{2})?/(?:vulnerability|advisory)/([^/]+)", re.IGNORECASE)
 _NVD_PAGE = re.compile(r"/vuln/detail/([^/]+)", re.IGNORECASE)
+
+
+def page_of(address: str) -> str | None:
+    """The page a person opens for the record that was read at this address of a site's JSON interface, or None."""
+    for site, template in APIS.items():
+        before, _, after = template.partition("{id}")
+        cve = address[len(before):len(address) - len(after) if after else None]
+        if address.startswith(before) and address.endswith(after) and _ID.fullmatch(cve):
+            return PAGES[site].format(id=cve.upper())
+    return None
+
+
 LINE = 300                 # characters of a one-line value
 TEXT = 6000                # characters of a description
 MOST = 40                  # lines of one list (references, products, configurations)

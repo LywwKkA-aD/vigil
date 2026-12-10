@@ -31,6 +31,7 @@ from vigil.remote import ACTIONS, RemoteError, Tunnel, models
 from vigil.sandbox import home_inside, sandbox_problem
 from vigil.session import Session
 from vigil.ui import approval, trusting
+from vigil.ui.changes import lines as change_lines
 from vigil.ui.commands import HELP, NOT_YET, parse
 from vigil.ui.keys import Keyboard, KeyParser, in_tmux, writer
 from vigil.ui.render import Renderer, Status, banner, status_line, toolbar
@@ -402,6 +403,14 @@ class App:
             else:
                 self._pinned = list(dict.fromkeys([*self._pinned, arg.lower()]))
                 self._say(f"{', '.join(self._pinned)}: attached to your next request")
+        elif name == "diff":
+            found = await self.session.changes()
+            if found is None:
+                self._say("there is no request to look at (one already replaced by a summary cannot be shown)")
+            else:
+                styles = {"head": self.look.strong, "add": self.look.add, "rem": self.look.rem, "warn": self.look.warn}
+                for text, kind in change_lines(found, only=arg or None):
+                    self.console.print(Text(text, style=styles.get(kind, self.look.dim)), markup=False, highlight=False, soft_wrap=True)
         elif name == "undo":
             await self._undo(arg)
             self.status.context_used = estimate(await self.session.messages())

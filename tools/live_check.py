@@ -1,10 +1,15 @@
 """A walk through the terminal program against the REAL model server (not part of the test suite: it needs the model).
 
-    uv run python tools/live_check.py [--base-url URL] [--pictures DIR]
+    uv run python tools/live_check.py [--base-url URL] [--pictures DIR] [--web] [--auto]
 
 It plays a short working session in a pseudo-terminal the way a person would: a request that needs tools, a cancel in
 the middle of an answer, an approval, /compact, leaving and continuing. Every step prints PASS or FAIL with the time it
-took; with --pictures the screen at each step is saved as SVG."""
+took; with --pictures the screen at each step is saved as SVG.
+
+--web adds a session started with `--web`: a vulnerability record read by its CVE ID, a search that is asked about, and
+a host command after web text was read (asked about, with the reason). It needs the Internet and a search service
+(`vigil web install`), and it sends one neutral query and one CVE ID out. --auto adds a session started with `--auto`:
+a harmless host command runs without a question, a deleting one is asked about."""
 import argparse
 import asyncio
 import os
@@ -34,11 +39,11 @@ async def step(name: str, action, pictures: Path | None, term: PtyTerminal) -> b
     RESULTS.append((name, ok, took, note))
     print(f"{'PASS' if ok else 'FAIL'}  {took:6.1f} s  {name}  {note}", flush=True)
     if pictures:
-        picture(term, "ember", f"vigil · live · {name}", pictures / f"live-{len(RESULTS):02d}-{name.replace(' ', '-')}.svg")
+        picture(term, "ember", f"vigil · live · {name}", pictures / f"live-{len(RESULTS):02d}-{name.replace(': ', '-').replace(' ', '-')}.svg")
     return ok
 
 
-async def main(base_url: str, pictures: Path | None) -> int:
+async def main(base_url: str, pictures: Path | None, web: bool = False, auto: bool = False) -> int:
     with tempfile.TemporaryDirectory() as tmp:
         ws = Path(tmp) / "work"
         ws.mkdir()
@@ -59,6 +64,15 @@ async def main(base_url: str, pictures: Path | None) -> int:
                     return
                 await asyncio.sleep(0.2)
             raise AssertionError("the input line did not come back")
+
+        async def after(marker: str, needle: str, timeout: float = 180):
+            """`needle` shows on the screen below the last `marker` (a piece of the request just typed)."""
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                if needle in term.text().split(marker)[-1]:
+                    return
+                await asyncio.sleep(0.2)
+            raise AssertionError(f"{needle!r} did not show after {marker!r} in {timeout:.0f} s")
 
         async def start():
             await term.wait_for("/help for commands", 30)
@@ -144,6 +158,78 @@ async def main(base_url: str, pictures: Path | None) -> int:
             await term.wait_exit(30)
         finally:
             term.close()
+        if web:
+            term = PtyTerminal([*argv, "--web"], env, str(ws), columns=110, rows=45)
+
+            async def web_start():
+                await term.wait_for("/help for commands", 60)
+                await term.wait_for("0K/131K", 60)
+
+            async def record():
+                term.send("Read CVE-2024-3094 with web_fetch. Which CVSS base score does NVD give it? Number only.\r")
+                await after("Number only.", "10.0", 300)            # not "10": the status bar may say 10K
+                await ready()
+                assert "y = yes" not in term.text().split("Number only.")[-1], "a record read by its CVE ID was asked about"
+
+            async def search():
+                term.send("Call web_search once with the query: OpenSSH release notes   Then name the site of result S1.\r")
+                await after("result S1.", "web_search asks to send this query", 180)
+                assert "OpenSSH release notes" in term.text().split("web_search asks")[-1], "the query is not shown"
+                term.send("y\r")
+                await ready()
+                assert "search is not available" not in term.text().split("result S1.")[-1], "the search service did not answer"
+
+            async def host_after_web():
+                term.send("Use the run_host tool to run exactly this command: echo web-$((40+2))   Then tell me its output.\r")
+                await after("tell me its output.", "OUTSIDE the sandbox", 180)
+                question = term.text().split("tell me its output.")[-1]
+                assert "web text is in this conversation" in question, "the question does not say why it is asked"
+                assert "a = always" not in question, "'always' is on offer after web text was read"
+                term.send("y\r")
+                await after("tell me its output.", "web-42", 120)
+                await ready()
+
+            try:
+                for name, action in (("web: start", web_start), ("web: record by CVE ID", record),
+                                     ("web: search is asked about", search),
+                                     ("web: host command after web text", host_after_web), ("web: leave", leave)):
+                    if not await step(name, action, pictures, term) and name in ("web: start", "web: leave"):
+                        break
+            finally:
+                term.close()
+
+        if auto:
+            (ws / "keep.txt").write_text("keep me\n")
+            term = PtyTerminal([*argv, "--auto"], env, str(ws), columns=110, rows=45)
+
+            async def auto_start():
+                await term.wait_for("auto mode:", 30)
+                await term.wait_for("0K/131K", 30)
+
+            async def unasked():
+                term.send("Use the run_host tool to run exactly this command: git status --short   Then reply: auto-done\r")
+                deadline = time.monotonic() + 180
+                while term.text().count("auto-done") < 2:
+                    assert "y = yes" not in term.text(), "a harmless command was asked about in the auto mode"
+                    assert time.monotonic() < deadline, "no answer in 180 s"
+                    await asyncio.sleep(0.2)
+                await ready()
+
+            async def asked():
+                term.send("Use the run_host tool to run exactly this command: rm -f keep.txt\r")
+                await after("rm -f keep.txt", "y = yes", 180)
+                assert "OUTSIDE the sandbox" in term.text()
+                term.send("n\r")
+                await ready()
+                assert (ws / "keep.txt").exists(), "the file is gone although the command was refused"
+
+            try:
+                for name, action in (("auto: start", auto_start), ("auto: harmless command runs unasked", unasked),
+                                     ("auto: deleting command is asked about", asked), ("auto: leave", leave)):
+                    if not await step(name, action, pictures, term) and name in ("auto: start", "auto: leave"):
+                        break
+            finally:
+                term.close()
     failed = [name for name, ok, _, _ in RESULTS if not ok]
     print("\n" + ("ALL PASSED" if not failed else "FAILED: " + ", ".join(failed)))
     return 1 if failed else 0
@@ -153,7 +239,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--base-url", default="http://127.0.0.1:8091/v1")
     parser.add_argument("--pictures", type=Path)
+    parser.add_argument("--web", action="store_true", help="also walk a --web session (needs the Internet)")
+    parser.add_argument("--auto", action="store_true", help="also walk an --auto session")
     args = parser.parse_args()
     if args.pictures:
         args.pictures.mkdir(parents=True, exist_ok=True)
-    sys.exit(asyncio.run(main(args.base_url, args.pictures)))
+    sys.exit(asyncio.run(main(args.base_url, args.pictures, args.web, args.auto)))

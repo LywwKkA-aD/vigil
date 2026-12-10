@@ -89,6 +89,9 @@ async def run_task(cfg: Config, text: str, skills=()) -> dict:
         # problems with the requested or written files that could no longer go back to the model: the answer stands,
         # and whoever reads the result is told
         "left": [str(item) for e in events if e["type"] == "check" and e.get("left") for item in e.get("unmet") or []],
+        # the web sources of the answer, as vigil knows them (see vigil.web.cited); None when the request used no web
+        "sources": next(({k: v for k, v in e.items() if k != "type"} for e in reversed(events) if e["type"] == "sources"), None)
+                   if answers and not errors else None,
     }
 
 

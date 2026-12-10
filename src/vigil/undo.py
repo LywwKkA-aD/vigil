@@ -35,6 +35,18 @@ class Step:
     copy: Path | None = None
 
 
+@dataclass(frozen=True)
+class Change:
+    """What a request's file tools did to one file, for /diff. `before`: its content before the request (None: it
+    did not exist, or no copy could be kept). `now`: its content at this moment (None: it is gone, or cannot be
+    read as a plain file)."""
+    path: str                   # relative to the workspace
+    kind: str                   # "changed" | "made" | "unkept"
+    before: bytes | None
+    now: bytes | None
+    note: str = ""
+
+
 def _fingerprint(target: Path) -> str | None:
     """sha256 of a regular file's bytes; "" for a missing file; None for anything else (a link, a folder, unreadable)."""
     try:
@@ -249,6 +261,48 @@ class Journal:
         with self._lock:
             found = self._open(request)
             return self._plan(*found) if found else []
+
+    def changes(self, request: str) -> list[Change]:
+        """What this request's file tools changed, file by file: nothing is written or put back."""
+        with self._lock:
+            found = self._open(request)
+            if not found:
+                return []
+            path, manifest = found
+            out = []
+            for entry in manifest["files"]:
+                kind, after, name = entry.get("kind"), entry.get("after"), entry["path"]
+                if not after or (kind == "file" and entry.get("sha256") == after):
+                    continue                                    # never written, or written back as it was
+                now, note = None, ""
+                if not self._plain(name):
+                    note = "a folder on its path is a link now"
+                else:
+                    seen = _fingerprint(self._workspace / name)
+                    if kind == "absent" and seen == "":
+                        continue                                # made and removed again: as before the request
+                    if seen is None:
+                        note = "it is a link or not a regular file now"
+                    elif seen == "":
+                        note = "removed after the model's last edit"
+                    else:
+                        try:
+                            with os.fdopen(os.open(self._workspace / name, _READ), "rb") as handle:
+                                now = handle.read(CAP + 1)[:CAP]
+                        except OSError:
+                            note = "it cannot be read now"
+                        if now is not None and seen != after:
+                            note = "changed after the model's last edit"
+                before = None
+                if kind == "file" and path is not None:
+                    try:
+                        before = _read_copy(path / "files" / entry["copy"], entry["sha256"])
+                    except OSError:
+                        kind, note = "unkept", "the kept copy cannot be read"
+                elif kind != "absent":
+                    kind, note = "unkept", entry.get("why", "no copy could be kept")
+                out.append(Change(name, {"file": "changed", "absent": "made"}.get(kind, "unkept"), before, now, note))
+            return out
 
     def apply(self, request: str) -> list[Step]:
         """Put back what may be put back. Each file on its own: one that fails is reported and the others still go."""

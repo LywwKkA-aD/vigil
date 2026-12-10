@@ -215,3 +215,76 @@ async def test_a_note_that_fails_leaves_the_tool_result_as_it_was(mock_server, t
     monkeypatch.setattr("vigil.annotate.syntax_note", broken)
     results, _ = await go(mock_server, tmp_path, [call("write_file", file_path="/a.py", content="def f(:\n")])
     assert results[0].content == "Updated file /a.py" and results[0].status == "success"
+
+
+def noted(result) -> bool:
+    """Whether a result carries one of vigil's notes about compressed files (`file` says "compressed" by itself)."""
+    return any(sign in result.content for sign in ("is compressed (", "are compressed: this command", "is compressed: this command",
+                                                   "Not searched, because"))
+
+
+def rotated_logs(tmp_path):
+    import bz2
+    import gzip
+    logs = tmp_path / "ws" / "logs"
+    logs.mkdir(parents=True)
+    line = b"Dec  1 10:00:00 bastion sshd[811]: Failed password for root from 203.0.113.9 port 4022 ssh2\n"
+    (logs / "auth.log").write_bytes(line)
+    (logs / "auth.log.1.gz").write_bytes(gzip.compress(line * 200))
+    (logs / "auth.log.2.bz2").write_bytes(bz2.compress(line * 200))
+    (logs / "notes.gz").write_text("a plain text file with a misleading name\n")
+
+
+async def test_a_compressed_file_read_as_text_is_named_with_the_way_to_read_it(mock_server, tmp_path):
+    rotated_logs(tmp_path)
+    results, srv = await go(mock_server, tmp_path, [call("read_file", file_path="/logs/auth.log.1.gz"),
+                                                    call("read_file", file_path="/logs/notes.gz"),
+                                                    call("read_file", file_path="/logs/auth.log")])
+    assert results[0].content.endswith("\n\n/logs/auth.log.1.gz is compressed (gzip): what stands above is not its text. Read it in "
+                                       "run: `zcat logs/auth.log.1.gz | head -50`.")
+    assert not noted(results[1]) and not noted(results[2])
+
+
+async def test_a_search_that_passed_over_compressed_files_says_which(mock_server, tmp_path):
+    rotated_logs(tmp_path)
+    results, srv = await go(mock_server, tmp_path, [call("grep", pattern="Failed password", path="/logs"),
+                                                    call("grep", pattern="Failed password", path="/logs", glob="*.txt")])
+    assert results[0].content.endswith("\n\nNot searched, because they are compressed: logs/auth.log.1.gz, logs/auth.log.2.bz2. "
+                                       "Search them in run: `zgrep -c PATTERN logs/auth.log.1.gz` (bzgrep, xzgrep, zstdgrep).")
+    assert not noted(results[1])                    # the search was for other files
+
+
+async def test_a_text_command_run_over_compressed_files_is_told_that_it_did_not_see_their_text(mock_server, tmp_path):
+    rotated_logs(tmp_path)
+    results, srv = await go(mock_server, tmp_path, [call("run", command="grep -c 'Failed password' logs/*"),
+                                                    call("run", command="grep -rc 'Failed password' logs | sort"),
+                                                    call("run", command="wc -l logs/auth.log.1.gz")])
+    note = ("\n\nlogs/auth.log.1.gz, logs/auth.log.2.bz2 are compressed: this command read their bytes, not their text, so "
+            "its counts and matches leave them out. Use zcat or zgrep (bzcat, xzcat, zstdcat): `zgrep -c PATTERN logs/auth.log.1.gz`.")
+    assert results[0].content.endswith(note)
+    assert not noted(results[1]) and not noted(results[2])       # the same files: told once
+
+
+async def test_commands_that_handle_compressed_files_themselves_get_no_note(mock_server, tmp_path):
+    rotated_logs(tmp_path)
+    results, srv = await go(mock_server, tmp_path, [
+        call("run", command="zgrep -c 'Failed password' logs/auth.log.1.gz"), call("run", command="ls -la logs/*"),
+        call("run", command="cat logs/auth.log.1.gz | gunzip | grep -c Failed"), call("run", command="file logs/*"),
+        call("run", command="grep -c Failed logs/auth.log"), call("run", command="grep -c Failed logs/notes.gz"),
+        call("run", command="sha256sum logs/*.gz"), call("run", command="grep -c Failed 'logs/unbalanced")])
+    assert not any(noted(r) for r in results)
+
+
+async def test_no_note_about_compressed_files_when_hints_are_off(mock_server, tmp_path):
+    rotated_logs(tmp_path)
+    results, srv = await go(mock_server, tmp_path, [call("read_file", file_path="/logs/auth.log.1.gz"),
+                                                    call("run", command="grep -c 'Failed password' logs/*")], hints="off")
+    assert not any(noted(r) for r in results)
+
+
+async def test_a_path_that_leaves_the_workspace_is_not_looked_into(mock_server, tmp_path):
+    import gzip
+    rotated_logs(tmp_path)
+    (tmp_path / "outside.gz").write_bytes(gzip.compress(b"x" * 100))
+    results, srv = await go(mock_server, tmp_path, [call("run", command="grep -c x ../outside.gz; true")])
+    assert not noted(results[0])

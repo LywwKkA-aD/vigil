@@ -486,6 +486,12 @@ class Session:
         # in a thread: it reads every file the request wrote (some may be large, or on a slow disk)
         return None if found is None else await detached(self.journal.plan, found[0][found[1]].id or "")
 
+    async def changes(self) -> list | None:
+        """What the last request's file tools changed, file by file (vigil.undo.Change); None: there is no request to
+        look at. Nothing is written."""
+        found = await self._undoable()
+        return None if found is None else await detached(self.journal.changes, found[0][found[1]].id or "")
+
     async def undo(self) -> bool:
         """Remove the last request and everything after it from the conversation; files stay as they are. False:
         there is nothing to undo."""
