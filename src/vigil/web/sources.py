@@ -9,6 +9,7 @@ from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
+MOST = 12                                  # sources named in one note or one list
 
 
 @dataclass(frozen=True)
@@ -71,3 +72,23 @@ class Sources:
             json.dump([asdict(s) for s in self._by_id.values()], out, ensure_ascii=False)
         os.chmod(fresh, 0o600)
         os.replace(fresh, self._path)
+
+
+def lines(event: dict) -> list[str]:
+    """The sources of an answer as the engineer reads them (a "sources" event, see vigil.web.cited), one text line
+    each; nothing when there is nothing to list."""
+    def row(source: dict, note: str = "") -> str:
+        return f"  [{source['id']}] {source['title']} — {source['url']}{note}"
+
+    out: list[str] = []
+    if event.get("read"):
+        out.append("Sources (read for this answer)")
+        out += [row(s, "" if s.get("cited") else " (not cited in the answer)") for s in event["read"][:MOST]]
+        if len(event["read"]) > MOST:
+            out.append(f"  … and {len(event['read']) - MOST} more")
+    if event.get("unread"):
+        out.append("Cited and not read (only the title and two lines of the search result were seen)")
+        out += [row(s) for s in event["unread"][:MOST]]
+    if event.get("unknown"):
+        out.append("Cited and not a source of this session: " + ", ".join(f"[{name}]" for name in event["unknown"][:MOST]))
+    return out

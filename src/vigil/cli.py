@@ -327,6 +327,8 @@ def _is_terminal(stream) -> bool:
 def _run(cfg: Config, args, stdin: str | None) -> int:
     from vigil.headless import run_task
     from vigil.ui.sanitize import sanitize
+    from vigil.web.cited import cited
+    from vigil.web.sources import lines as source_lines
     text, problem = _read_task(args.task, stdin)
     if problem:
         print(f"vigil: {problem}", file=sys.stderr)
@@ -350,6 +352,15 @@ def _run(cfg: Config, args, stdin: str | None) -> int:
             print(answer, flush=True)
         except BrokenPipeError:                              # | head -1: the reader has what it wanted
             quiet_stdout()
+    listed = source_lines(result.get("sources") or {}) if result["answer"] else []
+    if listed and cited(result["answer"]):                   # the IDs in the answer mean nothing without this list
+        try:
+            print("\n" + "\n".join(sanitize(line) if _is_terminal(sys.stdout) else line for line in listed), flush=True)
+        except BrokenPipeError:
+            quiet_stdout()
+    else:                                                    # an answer without IDs may be one a program reads: beside it
+        for line in listed:
+            print(f"vigil: note: {sanitize(line)}", file=sys.stderr)
     for item in result.get("left") or []:                     # the answer may say "done": the reader is told what is not
         print(f"vigil: note: {sanitize(item)}", file=sys.stderr)
     code = 0

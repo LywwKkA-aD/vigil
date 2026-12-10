@@ -21,6 +21,7 @@ from vigil.refusal import REFUSED_AGAIN, REJECTED
 from vigil.ui import blocks
 from vigil.ui.sanitize import reveal, sanitize
 from vigil.ui.theme import Look
+from vigil.web.sources import lines as source_lines
 from vigil.ui.theme import look as _look
 
 _FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
@@ -260,6 +261,7 @@ class Renderer:
         self._live: Live | None = None
         self._text = ""                 # the answer text that is streaming now
         self._shown = ""                # the last text block printed in full
+        self._sources: dict | None = None    # the sources of the answer that is being given, until it stands
         self._done = 0                  # characters of it (sanitized) printed for good, a whole number of blocks
         self._cut = blocks.Cut(0, False, None, False, {})     # where the printed part ends
         self._drawn_at = 0.0
@@ -352,6 +354,8 @@ class Renderer:
                 self._print(Text(f"◇ {len(event['items'])} requirements noted", style=self.look.dim))
         elif kind == "check":
             self._check(event)
+        elif kind == "sources":
+            self._sources = event                          # shown under the answer, once it stands
         elif kind == "compaction":
             self._settle()
             if event.get("error"):
@@ -366,6 +370,11 @@ class Renderer:
                 self._print(Text("◇ final answer:", style=self.look.dim))
                 self._text = event["text"]
                 self._end_text()
+            listed, self._sources = source_lines(self._sources or {}), None
+            if listed:                                         # written by vigil from what it fetched, not by the model
+                self._print(Text(""))
+                for line in listed:
+                    self._print(Text(sanitize(line), style=self.look.dim))
         elif kind == "thinking_trim":
             self._settle()
             self.status.context_used = event["after"]
@@ -379,6 +388,7 @@ class Renderer:
             self._print(Text("✘ " + sanitize(event["text"]), style=self.look.err))
         elif kind == "done":
             self._settle()
+            self._sources = None
             if event.get("reason") == "approval":
                 self._asked.update(self._calls)
                 while len(self._asked) > 256:
@@ -570,6 +580,10 @@ class Renderer:
                     else "— sent back to the model")
             self._print(Text(f"◇ check: {count} problem{'' if count == 1 else 's'} with the requested or written files "
                              + what, style=self.look.dim))
+            for item in unmet or []:
+                self._print(Text("  · " + sanitize(str(item)), style=self.look.dim))
+        elif event.get("kind") == "sources":
+            self._print(Text("◇ check: the sources of the answer do not hold — sent back to the model", style=self.look.dim))
             for item in unmet or []:
                 self._print(Text("  · " + sanitize(str(item)), style=self.look.dim))
         elif event.get("failed"):

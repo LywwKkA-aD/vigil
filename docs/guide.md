@@ -244,6 +244,15 @@ Or the [Brave Search API](https://brave.com/search/api/) with a key of your own,
 - **After web text was read, every `run_host` command is asked about**, also one you allowed for the session, and the
   question says so: a page may have asked for that command. This holds for the rest of the session, also when it is
   continued later without `--web`.
+- **The sources of an answer are listed by vigil, not by the model.** The model gives a source ID after a fact
+  (`[S3]`). Under the answer you get the pages that were really read for it, with title and address, taken from
+  vigil's own record of what it fetched: a page that was read and not cited is marked, a cited search result that
+  nobody opened is listed apart ("only the title and two lines of the search result were seen"), and an ID that is no
+  source of the session is named. An answer goes back to the model once when it cites an ID that does not exist, or
+  when pages were read and it names no source at all. `vigil run` prints the list after an answer that cites IDs;
+  after an answer without IDs (one a program reads) it goes to standard error, and `--json` holds it under `sources`.
+  What a page says is still the page's word, and what the model makes of it is the model's: the list tells you which
+  pages to open, not that the answer is right.
 - **The record.** Each session keeps its sources and one line per query that was tried (time, query, sources, whether
   it reached the search server) and per page (time, source, address, outcome) under `state_dir/web/<session id>/`,
   readable by you only. That folder holds no page text; what the model read is part of the session's own record, like

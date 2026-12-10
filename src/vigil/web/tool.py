@@ -89,6 +89,7 @@ class Web:
         self.problems: dict[str, str] = {}                            # and the pages that cannot be read
         self._request: str | None = None                              # the engineer's request that is being worked on
         self._searches, self._pages, self._failed = 0, set(), {}      # for it: queries tried, pages tried, sites that failed for now
+        self._shown: list[str] = []                                   # for it: the sources whose text the model was given
         self._locks: dict[str, asyncio.Lock] = {}
         try:
             self.never = (httpx.URL(cfg.searxng_url).host,)
@@ -109,6 +110,16 @@ class Web:
         latest = next((m.id or str(m.content) for m in reversed(messages) if is_request(m)), None)
         if latest is not None and latest != self._request:
             self._request, self._searches, self._pages, self._failed = latest, 0, set(), {}
+            self._shown = []
+
+    def read_now(self) -> list[str]:
+        """The IDs of the sources whose text the model was given for the request being worked on, in that order."""
+        return list(self._shown)
+
+    def was_read(self, name: str) -> bool:
+        """Whether the text of this source was ever fetched in this session (an earlier run of the program counts)."""
+        return name in self.pages or any(line.get("tool") == FETCH and line.get("status") == "ok" and line.get("source") == name
+                                         for line in self._lines())
 
     def search_limit(self) -> str | None:
         """The line for a query that is not sent because enough were, or None."""
@@ -265,6 +276,8 @@ def make_web_fetch(cfg: Config, web: Web) -> BaseTool:
         if problem := await web.page(found):
             return problem
         address, title, parts = web.pages[found.id]
+        if found.id not in web._shown:
+            web._shown.append(found.id)
         return render(found.id, address, title, parts, web.nonce, part, question if isinstance(question, str) else "")
 
     return web_fetch
