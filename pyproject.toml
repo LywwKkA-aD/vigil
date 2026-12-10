@@ -1,6 +1,6 @@
 [project]
 name = "vigil"
-version = "0.3.1"
+version = "0.3.2"
 description = "A terminal agent for DevSecOps work on a local model, built on LangChain / LangGraph"
 readme = "README.md"
 license = "MIT"
