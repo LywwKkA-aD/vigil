@@ -164,9 +164,31 @@ async def _tools_check(cfg: Config) -> Check:
                  f"to install: vigil tools install (runs: {toolbox.install_line(missing)})", required=False)
 
 
-async def _web_check(cfg: Config, client=None, managed=None) -> Check:
+async def _web_check(cfg: Config, client=None, managed=None, brave_client=None) -> Check:
+    """Whether each search service of web_search_via answers a neutral query. Web search is an extra: never a failure
+    of the whole check."""
+    checks = [await (_brave_check(cfg, brave_client) if service == "brave" else _searxng_check(cfg, client, managed))
+              for service in cfg.search_services()]
+    return Check("web search", all(check.ok for check in checks), "; ".join(check.detail for check in checks), required=False)
+
+
+async def _brave_check(cfg: Config, client=None) -> Check:
+    """Whether the key file is in order and Brave Search answers one test query with it (the query counts against
+    the plan of the key)."""
+    from vigil.web.search import SearchProblem, brave, brave_key
+    try:
+        results = await brave(brave_key(cfg), "wikipedia", timeout=cfg.web_search_timeout, client=client)
+    except ValueError as problem:
+        return Check("web search", False, f"Brave Search: {problem}", required=False)
+    except SearchProblem as problem:
+        return Check("web search", False, problem.why, required=False)
+    count = f"{len(results)} result{'s' if len(results) != 1 else ''}"
+    return Check("web search", bool(results), f"Brave Search answers ({count} for a test query)", required=False)
+
+
+async def _searxng_check(cfg: Config, client=None, managed=None) -> Check:
     """Whether the search server answers a neutral query: the engineer's own (searxng_url), else vigil's, which is
-    started for the question and left as it was. Web search is an extra: never a failure of the whole check."""
+    started for the question and left as it was."""
     from vigil.web.managed import Managed, ManagedProblem
     from vigil.web.search import SearchProblem, searx
     name, url, me, own = "web search", cfg.searxng_url, f"doctor-{os.getpid()}", ""

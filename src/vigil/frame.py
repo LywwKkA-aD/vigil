@@ -29,7 +29,7 @@ def make_frame(cfg: Config, *, interactive: bool = True) -> Frame:
     rules = Rules.of(cfg)
     # without a terminal a host command can only run when a rule or the auto mode lets it: what would be asked is refused
     return Frame(lookup=has_documents(index_path(cfg)), run_host=interactive or rules.mentions("run_host", ALLOW), prompt=cfg.prompt,
-                 thinking=cfg.send_thinking == "all", web=cfg.web and bool(cfg.searxng_url),
+                 thinking=cfg.send_thinking == "all", web=cfg.web and (bool(cfg.searxng_url) or "brave" in cfg.search_services()),
                  rules=rules.auto or rules.mentions("run_host"))
 
 

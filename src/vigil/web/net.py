@@ -152,8 +152,9 @@ class Robots:
 
 
 async def fetch(url: str, *, client: httpx.AsyncClient | None = None, resolver=None, robots: Robots | None = None,
-                never: tuple[str, ...] = (), timeout: float = TIMEOUT, max_bytes: int = MAX_BYTES) -> Page:
-    """The page at `url`. `never`: host names that are not pages (the search server). Raises FetchProblem."""
+                never: tuple[str, ...] = (), timeout: float = TIMEOUT, max_bytes: int = MAX_BYTES, follow: bool = True) -> Page:
+    """The page at `url`. `never`: host names that are not pages (the search server). `follow`: False for an address
+    whose answer counts only when that very site gives it (a vulnerability record). Raises FetchProblem."""
     own = client is None
     client = client or httpx.AsyncClient(trust_env=False)
     resolver = resolver or _lookup
@@ -190,6 +191,8 @@ async def fetch(url: str, *, client: httpx.AsyncClient | None = None, resolver=N
                                                   "Accept": "text/html,text/plain,application/json;q=0.9,*/*;q=0.1"}) as response:
                     client.cookies.clear()
                     if response.status_code in (301, 302, 303, 307, 308) and response.headers.get("location"):
+                        if not follow:
+                            raise FetchProblem("the site sends the request elsewhere, and a record is read from the site itself only")
                         address = urljoin(named, response.headers["location"])
                         continue
                     if response.status_code != 200:

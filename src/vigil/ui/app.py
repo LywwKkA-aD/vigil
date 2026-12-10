@@ -338,7 +338,7 @@ class App:
         step is approved, the graph is not resumed and the model is not asked again."""
         decisions: dict[str, dict] = {}
         for request in requests:
-            approval.show(self.console, request, self.cfg.workspace, self.look)
+            approval.show(self.console, request, self.cfg.workspace, self.look, self.cfg.search_services())
             decided = None
             while decided is None:
                 try:

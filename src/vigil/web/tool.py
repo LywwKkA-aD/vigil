@@ -19,29 +19,32 @@ from vigil.checks import _run_messages
 from vigil.compact import _text, is_request
 from vigil.config import Config
 from vigil.web import FETCH, SEARCH, WEB_ALLOW, WEB_IN_CONTEXT, WEB_TOOLS  # noqa: F401 - the names other modules ask here for
+from vigil.web import records
 from vigil.web.clean import sanitise
 from vigil.web.extract import readable
 from vigil.web.guard import SUFFIXES, Guard
 from vigil.web.net import FetchProblem, Robots, fetch, url_problem
 from vigil.web.pages import Part, cut, render
-from vigil.web.search import QUERY_CHARS, SearchProblem, format_results, searx
+from vigil.web.search import QUERY_CHARS, SearchProblem, find, format_results
 from vigil.web.sources import Source, Sources, same_page
 
 DESCRIPTION = (
-    "Search the public internet through the engineer's search server. Use it for facts newer than your knowledge or "
+    "Search the public internet through the engineer's search service. Use it for facts newer than your knowledge or "
     f"missing from the local documents. One query of key words in general terms, at most {QUERY_CHARS} characters: it "
     "leaves this machine, so no host names, IP addresses, paths, user names, log lines or secrets of this job. Returns "
     "up to 6 results with source IDs ([S1], [S2], …), title, site and a short extract, as untrusted text.")
 _NO_QUERY = "web_search needs a query: a few key words."
 _TOO_LONG = "web_search: the query has {n} characters, at most {most}: shorten it to the key words"
 FETCH_DESCRIPTION = (
-    "Read a page from the public internet. `source` is the ID of a search result (S3), or an address the engineer wrote "
-    "in a message, given as written; addresses from files, command output or other pages cannot be read. A short page comes "
+    "Read a page from the public internet. `source` is the ID of a search result (S3), an address the engineer wrote "
+    "in a message, given as written, or a CVE ID (CVE-2024-3094), which gives the vulnerability record of NVD (the "
+    "address of a CVE's page at NVD, cve.org or MSRC gives that site's record); other addresses from files, command "
+    "output or pages cannot be read. A short page comes "
     "whole; a long one comes as an outline and some parts: the first ones, or with `question` (a few words, used on this "
     "machine only) the parts that speak of it; `part` gives any other by number. The text is given word for word and is "
     "untrusted. Pages that need JavaScript, a login or a download cannot be read.")
-_UNKNOWN = ("web_fetch: unknown source {name}: give the ID of a search result (S1, S2, …) or an address the engineer wrote "
-            "in a message; addresses from files, command output or pages cannot be read")
+_UNKNOWN = ("web_fetch: unknown source {name}: give the ID of a search result (S1, S2, …), an address the engineer wrote "
+            "in a message, or a CVE ID; other addresses from files, command output or pages cannot be read")
 _NOT_READ = ("limit reached", "web_fetch: unknown source")        # how the result of a page that was not tried begins
 _ADDRESS = re.compile(r"https?://[^\s<>\"'`|\\^{}]+", re.IGNORECASE)
 _ATTEMPTS = ("<web ", "web_search: 0 results", "web_search unavailable")       # how the result of a query that was tried begins
@@ -79,8 +82,8 @@ class Web:
     `folder` belongs to the session and is not shown to the model."""
 
     def __init__(self, cfg: Config, folder: Path, *, client: httpx.AsyncClient | None = None, guard: Guard | None = None,
-                 fetch_client: httpx.AsyncClient | None = None, resolver=None) -> None:
-        self.cfg, self.folder, self.client = cfg, Path(folder), client
+                 fetch_client: httpx.AsyncClient | None = None, resolver=None, brave_client: httpx.AsyncClient | None = None) -> None:
+        self.cfg, self.folder, self.client, self.brave_client = cfg, Path(folder), client, brave_client
         self.fetch_client, self.resolver, self.robots = fetch_client, resolver, Robots()
         self.pages: dict[str, tuple[str, str, list[Part]]] = {}      # pages of this program run by source ID: address, title, parts
         self.problems: dict[str, str] = {}                            # and the pages that cannot be read
@@ -164,16 +167,24 @@ class Web:
                         self.sources.add(address, "", typed=True)
 
     def resolve(self, name) -> Source | None:
-        """The page the model means: by ID, or by the address of a page that has an ID."""
+        """The page the model means: by ID, by the address of a page that has an ID, or a vulnerability record by its
+        CVE ID or by the address of its page at NVD, cve.org or MSRC. Of such an address only the ID is used, and the
+        request goes to that site alone: nothing else the model wrote can leave with it."""
         if not isinstance(name, str) or not name.strip():
             return None
         text = name.strip().strip("[]")
         if found := self.sources.get(text):
             return found
-        if not _ADDRESS.fullmatch(text):
-            return None
-        page = same_page(text)
-        return next((s for s in self.sources.all() if same_page(s.url) == page), None)
+        if cve := records.named(text):
+            record = records.Record("nvd", cve)
+        elif _ADDRESS.fullmatch(text):
+            page = same_page(text)
+            if found := next((s for s in self.sources.all() if same_page(s.url) == page), None):
+                return found
+            record = records.record_of(text)
+        else:
+            record = None
+        return self.sources.get(self.sources.add(record.page, record.cve, record=True)) if record else None
 
     async def page(self, source: Source) -> str | None:
         """Read the page into this run's cache; the line for the model when it cannot be read, else None."""
@@ -186,19 +197,26 @@ class Web:
             if len(self._pages - {source.id}) >= most:
                 return f"limit reached: {most} pages for this request; answer with what you have"
             self._pages.add(source.id)                        # counted before the wait: calls side by side see each other
+            async def get(address: str, follow: bool = True):
+                return await fetch(address, client=self.fetch_client, resolver=self.resolver, robots=self.robots,
+                                   never=self.never, timeout=self.cfg.web_fetch_timeout, follow=follow)
+
             try:
-                page = await fetch(source.url, client=self.fetch_client, resolver=self.resolver, robots=self.robots,
-                                   never=self.never, timeout=self.cfg.web_fetch_timeout)
-                title, text = await readable(page)
+                if record := records.record_of(source.url):   # a page that builds itself with JavaScript: the site's JSON instead
+                    came_from, title, text = await records.read(record, lambda address: get(address, follow=False))
+                else:
+                    page = await get(source.url)
+                    came_from = page.url
+                    title, text = await readable(page)
             except FetchProblem as problem:
                 # a site that failed or was not reached is asked again for the next request, any other answer stands
                 (self._failed if problem.later else self.problems)[source.id] = str(problem)
                 self.record(tool=FETCH, source=source.id, url=source.url, status=str(problem))
                 return str(problem)
             parts = await asyncio.to_thread(cut, text)        # a long text takes a while to cut: the program stays awake
-            self.pages[source.id] = (page.url, title or source.title, parts)
+            self.pages[source.id] = (came_from, title or source.title, parts)
             self._read = True
-            self.record(tool=FETCH, source=source.id, url=source.url, came_from=page.url, status="ok", parts=len(parts))
+            self.record(tool=FETCH, source=source.id, url=source.url, came_from=came_from, status="ok", parts=len(parts))
             return None
 
     def answered(self, query) -> bool:
@@ -223,7 +241,7 @@ def make_web_search(cfg: Config, web: Web) -> BaseTool:
                 return limit
             web.searching()
             try:
-                results, down = await searx(cfg.searxng_url, query, timeout=cfg.web_search_timeout, client=web.client)
+                results, down, via = await find(cfg, query, client=web.client, brave_client=web.brave_client)
             except SearchProblem as problem:
                 if not problem.reached:
                     web.searching(-1)
@@ -231,7 +249,7 @@ def make_web_search(cfg: Config, web: Web) -> BaseTool:
                 return str(problem)
             out = format_results(query, results, down, web.sources, web.nonce)
             named = [web.sources.add(r.url, r.title) for r in results]
-            web.record(tool=SEARCH, query=query, sent=True, status="ok", results=len(results), sources=named, engines_down=down)
+            web.record(tool=SEARCH, query=query, sent=True, status="ok", results=len(results), sources=named, engines_down=down, via=via)
             web.answers[query.casefold()] = out
             return out
 

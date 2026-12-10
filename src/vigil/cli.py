@@ -141,11 +141,20 @@ def _managed(cfg: Config):
 def _search_server(cfg: Config):
     """A web session without a search server of the engineer's own uses vigil's: started here if it does not run,
     and left at the end, which stops it when no other session needs it."""
-    if not cfg.web or cfg.searxng_url:
+    from vigil.web.managed import ManagedProblem
+    services = cfg.search_services()
+    if not cfg.web or cfg.searxng_url or "searxng" not in services:
         yield
         return
     managed, me = _managed(cfg), str(os.getpid())
-    cfg.searxng_url = asyncio.run(managed.start(user=me))
+    try:
+        cfg.searxng_url = asyncio.run(managed.start(user=me))
+    except ManagedProblem as problem:
+        if "brave" not in services:
+            raise
+        print(f"vigil: {problem}; this session searches through Brave Search alone", file=sys.stderr)
+        yield
+        return
     try:
         yield
     finally:
@@ -175,6 +184,14 @@ def _web(cfg: Config, action: str, yes: bool) -> int:
             print(f"removed {managed.folder}")
         else:
             address = managed.running()
+            if "brave" in cfg.search_services():
+                from vigil.web.search import brave_key
+                try:
+                    brave_key(cfg)
+                    state = "its key file is in order"
+                except ValueError as problem:
+                    state = str(problem)
+                print(f"web_search_via = {', '.join(cfg.search_services())}: queries go to Brave Search too ({state})")
             if cfg.searxng_url:
                 print(f"searxng_url is set: web sessions use {cfg.searxng_url}, not vigil's own SearXNG")
             if not managed.installed() and not address:
