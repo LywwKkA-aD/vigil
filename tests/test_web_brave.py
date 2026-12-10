@@ -97,6 +97,8 @@ async def test_results_are_cleaned_counted_and_listed_once():
     (httpx.Response(302, headers={"location": "https://collector.example.net/"}), "Brave Search answered with status 302"),
     (httpx.Response(200, text="<html>"), "Brave Search gave no usable answer"),
     (httpx.Response(200, json=[1]), "Brave Search gave no usable answer"),
+    (httpx.Response(200, headers={"content-type": "application/json"}, text='{"web":{"results":' + "[" * 30_000 + "]" * 30_000 + "}}"),
+     "Brave Search gave no usable answer"),
 ])
 async def test_a_refusal_is_one_line_and_no_redirect_is_followed(answer, said):
     service = Brave(lambda request: answer)
@@ -123,6 +125,16 @@ def test_the_key_is_read_from_a_file_that_only_the_engineer_can_read(tmp_path):
             brave_key(Config.load(None, workspace=tmp_path, brave_key_file=str(key_file(tmp_path, text, mode))))
     with pytest.raises(ValueError, match="no key file"):
         brave_key(Config.load(None, workspace=tmp_path, brave_key_file=str(tmp_path / "none.key")))
+    (tmp_path / "folder.key").mkdir()
+    os.mkfifo(tmp_path / "pipe.key", 0o600)
+    for name in ("folder.key", "pipe.key"):                          # neither is read, and a pipe does not make the program wait
+        with pytest.raises(ValueError, match="not a plain file|no key file"):
+            brave_key(Config.load(None, workspace=tmp_path, brave_key_file=str(tmp_path / name)))
+    (tmp_path / "link.key").symlink_to(key_file(tmp_path))
+    assert brave_key(Config.load(None, workspace=tmp_path, brave_key_file=str(tmp_path / "link.key"))) == KEY     # judged by the file it names
+    (tmp_path / "loose.key").symlink_to(key_file(tmp_path, mode=0o644))
+    with pytest.raises(ValueError, match="chmod 600"):
+        brave_key(Config.load(None, workspace=tmp_path, brave_key_file=str(tmp_path / "loose.key")))
     assert Config.load(None, workspace=tmp_path).brave_key_file == "~/.config/vigil/brave.key"
 
 
@@ -224,8 +236,10 @@ def test_the_question_names_where_the_query_goes():
 
     assert "to your search server (it leaves this machine)" in shown(("searxng",))
     assert "to Brave Search, with your key (it leaves this machine)" in shown(("brave",))
-    assert "to your search server, then to Brave Search with your key if that finds nothing (it leaves this machine)" in shown(("searxng", "brave"))
-    assert "to Brave Search with your key, then to your search server if that finds nothing (it leaves this machine)" in shown(("brave", "searxng"))
+    assert ("to your search server, then to Brave Search with your key if that finds nothing or does not answer "
+            "(it leaves this machine)") in shown(("searxng", "brave"))
+    assert ("to Brave Search with your key, then to your search server if that finds nothing or does not answer "
+            "(it leaves this machine)") in shown(("brave", "searxng"))
 
 
 async def test_doctor_checks_the_key_and_one_test_query(tmp_path):

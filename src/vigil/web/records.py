@@ -2,7 +2,10 @@
 MSRC build themselves with JavaScript, so there is no text in them to read; each of these sites gives the same record
 as JSON to programs. A page address of one of them, or a bare CVE ID, is turned into the address of that record: built
 here from the site's fixed address and the ID alone, so nothing else that stood in the address is sent. The answer is
-written out as plain text, every value cleaned and cut to a sane length: it is untrusted text like any page."""
+written out as plain text, every value cleaned and cut to a sane length before anything else is done with it: it is
+untrusted text like any page. Text of several lines (a description) is set as a quotation, line by line, so that
+nothing in it can pass for a heading or a part of the record itself."""
+import asyncio
 import html
 import json
 import re
@@ -26,6 +29,8 @@ _NVD_PAGE = re.compile(r"/vuln/detail/([^/]+)", re.IGNORECASE)
 LINE = 300                 # characters of a one-line value
 TEXT = 6000                # characters of a description
 MOST = 40                  # lines of one list (references, products, configurations)
+ITEMS = 2000               # entries of one list in the answer that are looked at
+_KINDS = frozenset({"faq", "mitigation", "workaround", "acknowledgement", "acknowledgements", "executive summary", "description"})
 
 
 @dataclass(frozen=True)
@@ -87,24 +92,34 @@ def _line(value, most: int = LINE) -> str:
 
 
 def _text(value, most: int = TEXT) -> str:
-    """A value as cleaned text of several lines. A line that would read as a heading of the record is set in."""
+    """A value as cleaned text of several lines, set as a quotation: every line starts with "> ", so no line of it
+    reads as a heading, a rule or the start of a code block of the record. Cut to length first: what follows looks
+    at every line."""
     if not isinstance(value, str):
         return ""
-    text = "\n".join(line.rstrip() for line in sanitise(value).strip().splitlines())
-    text = re.sub(r"\n{3,}", "\n\n", re.sub(r"(?m)^(\s*)(#+\s)", r"\1 \2", text))
-    return text if len(text) <= most else text[:most - 1] + "…"
+    cut = len(value) > most
+    lines, blank = [], True
+    for line in sanitise(value[:most]).strip().splitlines():
+        line = line.rstrip()
+        if line or not blank:                            # one empty line between paragraphs at most
+            lines.append("> " + line if line else ">")
+        blank = not line
+    while lines and lines[-1] == ">":
+        lines.pop()
+    return "\n".join(lines) + ("…" if cut and lines else "")
 
 
 def _plain(value, most: int = TEXT) -> str:
-    """The text of a small piece of HTML."""
+    """The text of a small piece of HTML, as a quotation."""
     if not isinstance(value, str):
         return ""
-    text = re.sub(r"(?i)<\s*(?:br|/p|/li|/div|/h[1-6]|/tr)\b[^>]*>", "\n", value)
-    return _text(html.unescape(re.sub(r"<[^>]*>", "", text)), most)
+    text = re.sub(r"(?i)<\s{0,5}(?:br|/p|/li|/div|/h[1-6]|/tr)\b[^>]{0,200}>", "\n", value[:most * 4])
+    return _text(html.unescape(re.sub(r"<[^>]{0,200}>", "", text)), most)
 
 
 def _list(value) -> list:
-    return value if isinstance(value, list) else []
+    """A list of the answer, its first entries: nothing here looks at more of them."""
+    return value[:ITEMS] if isinstance(value, list) else []
 
 
 def _dict(value) -> dict:
@@ -138,12 +153,14 @@ def _english(entries) -> str:
 
 def _references(entries) -> list[str]:
     """One line for each address, with what the record says it is; an address named twice is listed once."""
-    found: dict[str, list[str]] = {}
+    found: dict[str, dict[str, None]] = {}
     for entry in _list(entries):
         entry = _dict(entry)
         if url := _line(entry.get("url")):
-            tags = found.setdefault(url, [])
-            tags += [t for t in (_line(tag, 40) for tag in _list(entry.get("tags"))) if t and not t.startswith("x_") and t not in tags]
+            tags = found.setdefault(url, {})
+            for tag in _list(entry.get("tags"))[:20]:
+                if (tag := _line(tag, 40)) and not tag.startswith("x_"):
+                    tags[tag] = None
     return _rows([f"- {url}" + (f" ({_line(', '.join(tags), 120)})" if tags else "") for url, tags in found.items()])
 
 
@@ -170,18 +187,22 @@ def _nvd(data, cve: str) -> str | None:
     out += _section("Severity", scores or ["Not scored in this record."])
     if added := _day(record.get("cisaExploitAdd")):
         due = _day(record.get("cisaActionDue"))
+        name, action = _line(record.get("cisaVulnerabilityName")), _line(record.get("cisaRequiredAction"), 600)
         out += _section("Known exploited (CISA KEV)", [
-            _sentence(f"Added {added}", f"Action due {due}" if due else ""), _line(record.get("cisaVulnerabilityName")),
-            _line(record.get("cisaRequiredAction"), 600)])
-    weak = []
+            _sentence(f"Added {added}", f"Action due {due}" if due else ""), f"Name: {name}" if name else "",
+            f"Required action: {action}" if action else ""])
+    else:                                                 # said in so many words: its absence would have to be noticed
+        out += _section("Known exploited (CISA KEV)", [
+            "Not listed: this record carries no entry of CISA's Known Exploited Vulnerabilities catalogue, which NVD adds "
+            "to the record of every CVE in it."])
+    weak: dict[str, None] = {}
     for entry in _list(record.get("weaknesses")):
         entry = _dict(entry)
         for described in _list(entry.get("description")):
             if value := _line(_dict(described).get("value"), 80):
-                line = f"- {value}" + (f" ({by})" if (by := _line(entry.get("source"), 80)) else "")
-                weak += [line] if line not in weak else []
-    out += _section("Weaknesses", _rows(weak))
-    matched: dict[tuple[bool, str], list[str]] = {}               # ranges of one product share a line
+                weak[f"- {value}" + (f" ({by})" if (by := _line(entry.get("source"), 80)) else "")] = None
+    out += _section("Weaknesses", _rows(list(weak)))
+    matched: dict[tuple[bool, str], dict[str, None]] = {}         # ranges of one product share a line
     for configuration in _list(record.get("configurations")):
         for node in _list(_dict(configuration).get("nodes")):
             for match in _list(_dict(node).get("cpeMatch")):
@@ -191,9 +212,10 @@ def _nvd(data, cve: str) -> str | None:
                 span = ", ".join(f"{word} {value}" for word, key in (
                     ("from", "versionStartIncluding"), ("after", "versionStartExcluding"), ("before", "versionEndExcluding"),
                     ("up to", "versionEndIncluding")) if (value := _line(match.get(key), 60)))
-                spans = matched.setdefault((match.get("vulnerable") is False, criteria), [])
-                spans += [span] if span and span not in spans else []
-    listed = [f"- {criteria}" + (" " + "; ".join(spans[:20]) if spans else "")
+                spans = matched.setdefault((match.get("vulnerable") is False, criteria), {})
+                if span:
+                    spans[span] = None
+    listed = [f"- {criteria}" + (" " + "; ".join(list(spans)[:20]) if spans else "")
               + (" (not vulnerable itself: what the vulnerable part runs on)" if platform else "")
               for (platform, criteria), spans in sorted(matched.items(), key=lambda item: item[0][0])]
     out += _section("Affected, as NVD matches it (CPE)", _rows(listed, 120))
@@ -240,13 +262,13 @@ def _cve(data, cve: str) -> str | None:
     out += _section("Rejected", [_english(cna.get("rejectedReasons"))])
     out += _section("Description", [_english(cna.get("descriptions"))])
     out += _section("Severity", _metrics(cna.get("metrics")))
-    weak = []
+    weak: dict[str, None] = {}
     for problem in _list(cna.get("problemTypes")):
         for described in _list(_dict(problem).get("descriptions")):
             described = _dict(described)
-            name = ": ".join(p for p in (_line(described.get("cweId"), 20), _line(described.get("description"), 200)) if p)
-            weak += [f"- {name}"] if name and f"- {name}" not in weak else []
-    out += _section("Weaknesses", _rows(weak))
+            if name := ": ".join(p for p in (_line(described.get("cweId"), 20), _line(described.get("description"), 200)) if p):
+                weak[f"- {name}"] = None
+    out += _section("Weaknesses", _rows(list(weak)))
     affected = []
     for entry in _list(cna.get("affected")):
         entry = _dict(entry)
@@ -284,8 +306,9 @@ def _msrc(data, cve: str, products) -> str | None:
     title = _line(data.get("cveTitle"), 200)
     released, revised = _day(data.get("releaseDate")), _day(data.get("latestRevisionDate"))
     score, temporal = _line(data.get("baseScore"), 10), _line(data.get("temporalScore"), 10)
-    rated = ", ".join(p for p in (f"CVSS {score}" + (f" (temporal {temporal})" if temporal else "") if score else "",
-                                  _line(data.get("vectorString"), 160)) if p)
+    vector = _line(data.get("vectorString"), 160)
+    rated = ", ".join(p for p in (f"CVSS {score}" + (f" (temporal {temporal})" if temporal else ""), vector) if p) if score else \
+        f"Vector: {vector}" if vector else ""
     required = data.get("customerActionRequired")
     out = [f"# {cve}: {title} (MSRC record)" if title else f"# {cve}: MSRC record",
            "Read through the JSON interface of the Microsoft Security Response Center (api.msrc.microsoft.com), not from its web page.",
@@ -305,7 +328,8 @@ def _msrc(data, cve: str, products) -> str | None:
     for article in _list(data.get("articles"))[:20]:
         article = _dict(article)
         if text := _plain(article.get("description"), 3000):
-            out += _section(_line(article.get("articleType"), 40) or "Note", [text])
+            kind = _line(article.get("articleType"), 40)
+            out += _section(kind if kind.lower() in _KINDS else "Note", [text])       # a heading is never the answer's own words
     if products is None:
         out += _section("Affected products", ["The list of affected products could not be read for now."])
     else:
@@ -328,7 +352,7 @@ def _msrc(data, cve: str, products) -> str | None:
     revisions = []
     for revision in _list(data.get("revisions"))[:20]:
         revision = _dict(revision)
-        said = " ".join(_plain(revision.get("description"), 300).split())
+        said = " ".join(line.removeprefix(">").strip() for line in _plain(revision.get("description"), 300).splitlines()).strip()
         when, number = _day(revision.get("revisionDate")), _line(revision.get("version"), 10)
         revisions += [f"- {number} ({when}): {said}"] if said else []
     out += _section("Revisions", revisions)
@@ -345,20 +369,22 @@ def _parsed(text: str):
 async def read(record: Record, get) -> tuple[str, str, str]:
     """(the address the text came from, a title, the record as text). `get(address)` downloads one address and gives
     its Page, or raises FetchProblem. The site the address names is asked first, then the others that keep the same
-    record. Raises FetchProblem when none of them has it."""
+    record. Raises FetchProblem when none of them has it. The answer is taken apart in a thread of its own: the
+    program stays awake while that lasts."""
     tried, later = [], False
     for site in ORDER[record.site]:
         address = APIS[site].format(id=record.cve)
         try:
-            data = _parsed((await get(address)).text)
+            page = await get(address)
+            data = await asyncio.to_thread(_parsed, page.text)
             if site == "msrc":
                 try:
-                    products = _parsed((await get(MSRC_PRODUCTS.format(id=record.cve))).text)
+                    products = await asyncio.to_thread(_parsed, (await get(MSRC_PRODUCTS.format(id=record.cve))).text)
                 except FetchProblem:
                     products = None
-                text = _msrc(data, record.cve, products)
+                text = await asyncio.to_thread(_msrc, data, record.cve, products)
             else:
-                text = (_nvd if site == "nvd" else _cve)(data, record.cve)
+                text = await asyncio.to_thread(_nvd if site == "nvd" else _cve, data, record.cve)
         except FetchProblem as problem:
             why = str(problem).removeprefix("web_fetch: ")
             tried.append(f"{NAMES[site]}: " + ("no record" if why.endswith("status 404") else why))
@@ -370,5 +396,5 @@ async def read(record: Record, get) -> tuple[str, str, str]:
         if tried:
             head, _, rest = text.partition("\n")
             text = f"{head}\nAsked first, without a result: {'; '.join(tried)}. This is the record as {NAMES[site]} keeps it.\n{rest}"
-        return address, f"{record.cve} ({NAMES[site]} record)", text
+        return page.url, f"{record.cve} ({NAMES[site]} record)", text
     raise FetchProblem(f"no record of {record.cve} could be read ({'; '.join(tried)})", later=later)

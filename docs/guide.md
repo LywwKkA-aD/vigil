@@ -193,7 +193,8 @@ Or the [Brave Search API](https://brave.com/search/api/) with a key of your own,
 
 - **What leaves the machine.** A query goes to the SearXNG and from there to the search engines it uses, from your
   network address (or to Brave Search, when you named it). A page is asked for from its own site, from your network
-  address, with no cookie, no login and no referrer. No other service is used and no proxy setting is read.
+  address, with no cookie, no login and no referrer. A vulnerability record is asked for from the JSON interface of
+  the site that publishes it (see below). No other service is used and no proxy setting is read.
 - **Which pages can be read.** Only a page that has an ID: a search result (`S3`) or an address you wrote in a message
   (the model gives the address as you wrote it; it shows as `U1`, `U2`, …). The model cannot read an address it composed or one it found in a file, in
   command output or on a page: such an address can carry data away in its own text. Paste it into your message if you
@@ -203,10 +204,12 @@ Or the [Brave Search API](https://brave.com/search/api/) with a key of your own,
   (`services.nvd.nist.gov`, `cveawg.mitre.org`, `api.msrc.microsoft.com`) and writes it out as text: description,
   scores with their vectors, CISA's known-exploited entry, weaknesses, affected products and versions, fixes,
   references. This happens when a search result or an address you wrote is such a page, and the model may also name a
-  CVE ID by itself (`web_fetch(source="CVE-2024-3094")`, shown as `C1`, `C2`, …), which reads the NVD record. That is
-  the one request the model can cause without a search you saw first: it holds the CVE ID and nothing else, built
-  from the site's fixed address, and goes to NVD (or to cve.org when NVD has no record or does not answer; an MSRC
-  record falls back the same way). Of a record address the model wrote, only the ID is used. A record counts as a
+  CVE ID by itself (`web_fetch(source="CVE-2024-3094")`, shown as `C1`, `C2`, …), which reads the NVD record. These
+  are the only requests the model can cause without a search you saw first. Each holds the CVE ID and nothing else,
+  is built from the site's fixed address, and goes to NVD, or to cve.org when NVD has no record or does not answer;
+  an MSRC record is two requests to MSRC and falls back to NVD and cve.org the same way. Of a record address the
+  model wrote, only the ID is used. A record is taken from the site itself only: an answer that points elsewhere is
+  not followed. Descriptions are shown as quoted lines (`> …`), so their text cannot pass for a part of the record. A record counts as a
   page: against the limit of pages, and as web text in the conversation. NVD allows a program without a key about
   five requests in thirty seconds; beyond that it refuses for a while, and the record of cve.org is given instead.
 - **Only public web servers are reached.** Before any connection every address the name resolves to is checked, and

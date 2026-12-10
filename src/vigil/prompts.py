@@ -57,7 +57,7 @@ _LOOKUP = """\
   the engineer's own documents).
 """
 _WEB_TOOL = """\
-- web_search: search the public internet through the engineer's own search server. Results are numbered [S1], [S2], …
+- web_search: search the public internet through the engineer's search service. Results are numbered [S1], [S2], …
 - web_fetch: read the page of a search result by its ID, or of an address the engineer wrote; a CVE ID
   (web_fetch(source="CVE-2024-3094")) gives the vulnerability record of NVD.
 """

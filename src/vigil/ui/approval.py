@@ -61,8 +61,8 @@ def _exact(text: str, look: Look) -> list[tuple[str, Style, bool]]:
 
 
 _WHERE = {("searxng",): "to your search server", ("brave",): "to Brave Search, with your key",
-          ("searxng", "brave"): "to your search server, then to Brave Search with your key if that finds nothing",
-          ("brave", "searxng"): "to Brave Search with your key, then to your search server if that finds nothing"}
+          ("searxng", "brave"): "to your search server, then to Brave Search with your key if that finds nothing or does not answer",
+          ("brave", "searxng"): "to Brave Search with your key, then to your search server if that finds nothing or does not answer"}
 
 
 def _rows(request: dict, workspace, look: Look, via: tuple = ("searxng",)) -> list[tuple[str, Style, bool]]:

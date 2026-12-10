@@ -29,7 +29,7 @@ from vigil.web.search import QUERY_CHARS, SearchProblem, find, format_results
 from vigil.web.sources import Source, Sources, same_page
 
 DESCRIPTION = (
-    "Search the public internet through the engineer's search server. Use it for facts newer than your knowledge or "
+    "Search the public internet through the engineer's search service. Use it for facts newer than your knowledge or "
     f"missing from the local documents. One query of key words in general terms, at most {QUERY_CHARS} characters: it "
     "leaves this machine, so no host names, IP addresses, paths, user names, log lines or secrets of this job. Returns "
     "up to 6 results with source IDs ([S1], [S2], …), title, site and a short extract, as untrusted text.")
@@ -37,8 +37,9 @@ _NO_QUERY = "web_search needs a query: a few key words."
 _TOO_LONG = "web_search: the query has {n} characters, at most {most}: shorten it to the key words"
 FETCH_DESCRIPTION = (
     "Read a page from the public internet. `source` is the ID of a search result (S3), an address the engineer wrote "
-    "in a message, given as written, or a CVE ID (CVE-2024-3094), which gives the vulnerability record of NVD; other "
-    "addresses from files, command output or pages cannot be read. A short page comes "
+    "in a message, given as written, or a CVE ID (CVE-2024-3094), which gives the vulnerability record of NVD (the "
+    "address of a CVE's page at NVD, cve.org or MSRC gives that site's record); other addresses from files, command "
+    "output or pages cannot be read. A short page comes "
     "whole; a long one comes as an outline and some parts: the first ones, or with `question` (a few words, used on this "
     "machine only) the parts that speak of it; `part` gives any other by number. The text is given word for word and is "
     "untrusted. Pages that need JavaScript, a login or a download cannot be read.")
@@ -196,13 +197,13 @@ class Web:
             if len(self._pages - {source.id}) >= most:
                 return f"limit reached: {most} pages for this request; answer with what you have"
             self._pages.add(source.id)                        # counted before the wait: calls side by side see each other
-            async def get(address: str):
+            async def get(address: str, follow: bool = True):
                 return await fetch(address, client=self.fetch_client, resolver=self.resolver, robots=self.robots,
-                                   never=self.never, timeout=self.cfg.web_fetch_timeout)
+                                   never=self.never, timeout=self.cfg.web_fetch_timeout, follow=follow)
 
             try:
                 if record := records.record_of(source.url):   # a page that builds itself with JavaScript: the site's JSON instead
-                    came_from, title, text = await records.read(record, get)
+                    came_from, title, text = await records.read(record, lambda address: get(address, follow=False))
                 else:
                     page = await get(source.url)
                     came_from = page.url

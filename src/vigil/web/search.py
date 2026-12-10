@@ -83,7 +83,7 @@ async def searx(base_url: str, query: str, *, timeout: float, client: httpx.Asyn
         raise SearchProblem(f"web_search unavailable: the search server answered with status {response.status_code}; {_GO_ON}", reached=True)
     try:
         data = response.json()
-    except ValueError:
+    except (ValueError, RecursionError):               # not JSON, or nested deeper than anything a search answers with
         data = None
     if not isinstance(data, dict):
         raise SearchProblem(f"web_search unavailable: the search server gave no usable answer; {_GO_ON}", reached=True)
@@ -117,16 +117,24 @@ def brave_key(cfg) -> str:
     """The key of the engineer's Brave Search API subscription, from its file. Raises ValueError with the line for the
     engineer: the file is missing, can be read by other users, or does not hold one key."""
     path = Path(cfg.brave_key_file).expanduser()
+    missing = f"no key file at {path} (brave_key_file): write the key of your Brave Search API subscription there"
+    try:                                               # opened once and judged by what was opened: nothing can be swapped in between
+        opened = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        raise ValueError(missing) from None
     try:
-        mode = os.stat(path).st_mode
-        if not stat.S_ISREG(mode):
-            raise ValueError(f"no key file at {path} (brave_key_file): write the key of your Brave Search API subscription there")
-        if mode & 0o077:
+        state = os.fstat(opened)
+        if not stat.S_ISREG(state.st_mode):
+            raise ValueError(f"{path} (brave_key_file) is not a plain file")
+        if state.st_uid != os.geteuid():
+            raise ValueError(f"the key file {path} belongs to another user")
+        if state.st_mode & 0o077:
             raise ValueError(f"the key file {path} can be read by other users: chmod 600 {path}")
-        with open(path, encoding="utf-8") as file:
-            text = file.read(2000).strip()
-    except (OSError, UnicodeDecodeError):
-        raise ValueError(f"no key file at {path} (brave_key_file): write the key of your Brave Search API subscription there") from None
+        text = os.read(opened, 2000).decode("utf-8", "replace").strip()
+    except OSError:
+        raise ValueError(missing) from None
+    finally:
+        os.close(opened)
     if not text:
         raise ValueError(f"the key file {path} is empty")
     if len(text) > 500 or not text.isascii() or not text.isprintable() or any(c.isspace() for c in text):
@@ -161,7 +169,7 @@ async def brave(key: str, query: str, *, timeout: float, client: httpx.AsyncClie
         raise unavailable(f"Brave Search answered with status {response.status_code}", reached=True)
     try:
         data = response.json()
-    except ValueError:
+    except (ValueError, RecursionError):               # not JSON, or nested deeper than anything a search answers with
         data = None
     if not isinstance(data, dict):
         raise unavailable("Brave Search gave no usable answer", reached=True)

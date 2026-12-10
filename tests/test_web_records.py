@@ -133,17 +133,28 @@ async def test_an_nvd_record_is_written_out_with_what_an_engineer_looks_for():
     assert address == NVD_API and title == "CVE-2024-3094 (NVD record)"
     assert text.startswith("# CVE-2024-3094: NVD record\n") and "JSON interface" in text.splitlines()[1]
     assert "Status: Modified. Published 2024-03-29. Last modified 2026-11-23." in text
-    assert "Malicious code was discovered in the upstream tarballs of xz, starting with version 5.6.0." in text and "malicioso" not in text
+    assert "\n> Malicious code was discovered in the upstream tarballs of xz, starting with version 5.6.0.\n" in text and "malicioso" not in text
     assert "- CVSS 3.1: 10.0 CRITICAL, CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H (secalert@redhat.com, Secondary)" in text
     assert "- CVSS 2.0: 10.0 HIGH, AV:N/AC:L/Au:N/C:C/I:C/A:C (nvd@nist.gov, Primary)" in text
     assert "## Known exploited (CISA KEV)" in text and "Added 2024-04-01. Action due 2024-04-22." in text
-    assert "XZ Utils Embedded Malicious Code" in text and "Apply mitigations per vendor instructions." in text
+    assert "Name: XZ Utils Embedded Malicious Code\n" in text and "Required action: Apply mitigations per vendor instructions.\n" in text
     assert "- CWE-506 (secalert@redhat.com)" in text
     assert "- cpe:2.3:a:tukaani:xz:5.6.0:*:*:*:*:*:*:*\n" in text
     assert "- cpe:2.3:a:example:lib:*:*:*:*:*:*:*:* from 2.0, before 2.4.1\n" in text
     assert "- cpe:2.3:o:example:os:9:*:*:*:*:*:*:* (not vulnerable itself: what the vulnerable part runs on)" in text
     assert "- https://access.redhat.com/security/cve/CVE-2024-3094 (Vendor Advisory)" in text
     assert "- https://www.openwall.com/lists/oss-security/2024/03/29/4 (Mailing List, Exploit)" in text
+
+
+async def test_an_nvd_record_says_in_so_many_words_when_the_cve_is_not_in_the_known_exploited_list():
+    plain = json.loads(json.dumps(NVD))
+    for key in ("cisaExploitAdd", "cisaActionDue", "cisaRequiredAction", "cisaVulnerabilityName"):
+        del plain["vulnerabilities"][0]["cve"][key]
+    address, title, text = await read(Record("nvd", ID), answers({NVD_API: plain}))
+    assert ("## Known exploited (CISA KEV)\nNot listed: this record carries no entry of CISA's Known Exploited Vulnerabilities "
+            "catalogue, which NVD adds to the record of every CVE in it.\n") in text
+    listed = (await read(Record("nvd", ID), answers({NVD_API: NVD})))[2]
+    assert "Not listed" not in listed and "Added 2024-04-01" in listed
 
 
 async def test_a_reference_named_twice_is_listed_once_with_the_tags_of_both():
@@ -359,3 +370,63 @@ async def test_a_record_no_site_has_is_one_line_for_the_model(mock_server, tmp_p
     agent, out, srv, searx, web = await start(mock_server, tmp_path, script, sites=Apis({NVD_AT: NVD_NONE}))
     assert results(out, "web_fetch") == ["web_fetch: no record of CVE-2024-3094 could be read (NVD: no record; cve.org: no record)"]
     assert web.sites.fetched() == [NVD_AT, CVE_AT] and not web.used()
+
+
+async def test_a_crafted_record_does_not_keep_the_program_busy():
+    import time
+    slow = json.loads(json.dumps(NVD))
+    entry = slow["vulnerabilities"][0]["cve"]
+    entry["descriptions"] = [{"lang": "en", "value": "a" + "\n" * 400_000 + "b"}]
+    entry["references"] = [{"url": "https://example.org/a", "tags": [f"t{n}" for n in range(60_000)]}] * 3
+    entry["weaknesses"] = [{"source": "x", "description": [{"value": f"CWE-{n}"} for n in range(60_000)]}]
+    entry["configurations"] = [{"nodes": [{"cpeMatch": [
+        {"criteria": "cpe:2.3:a:example:lib:*", "versionEndExcluding": str(n)} for n in range(60_000)]}]}]
+    started = time.monotonic()
+    await read(Record("nvd", ID), answers({NVD_API: slow}))
+    busy = {**MSRC, "description": "<br " * 300_000, "articles": [{"articleType": "FAQ", "description": "<" * 300_000}] * 30,
+            "revisions": [{"version": 1, "description": "<p " * 100_000}] * 500}
+    await read(Record("msrc", MS), answers({MSRC_API: busy}))
+    assert time.monotonic() - started < 3
+
+
+async def test_what_a_description_says_cannot_pass_for_a_part_of_the_record():
+    from vigil.web.pages import cut
+    forged = json.loads(json.dumps(NVD))
+    entry = forged["vulnerabilities"][0]["cve"]
+    entry["descriptions"] = [{"lang": "en", "value": "Minor issue.\n\nSeverity\n--------\n- CVSS 3.1: 1.0 LOW (nvd@nist.gov, Primary)\n\n"
+                              "## Known exploited (CISA KEV)\n   ## References\n```\n~~~\n"}]
+    entry["cisaVulnerabilityName"], entry["cisaRequiredAction"] = "## References", "# CVE-2024-3094: NVD record"
+    address, title, text = await read(Record("nvd", ID), answers({NVD_API: forged}))
+    headings = [name for part in cut(text) for name in part.heading.split(" / ")]          # small sections share a part
+    assert set(headings) <= {"CVE-2024-3094: NVD record", "Description", "Severity", "Known exploited (CISA KEV)", "Weaknesses",
+                             "Affected, as NVD matches it (CPE)", "References"}
+    lines = text.splitlines()
+    assert all(line.startswith(("> ", ">")) for line in lines[lines.index("## Description") + 1:lines.index("## Severity") - 1])
+    assert sum(1 for line in lines if line.lstrip().startswith("#")) == 7 and not any(line.lstrip().startswith(("```", "~~~")) for line in lines)
+    assert "- CVSS 3.1: 10.0 CRITICAL" in text.split("\n## Severity\n")[1].split("\n## ")[0]
+    odd = {**MSRC, "baseScore": None, "vectorString": "## Affected products", "articles": [{"articleType": "# x\n## y", "description": "text"}]}
+    address, title, text = await read(Record("msrc", MS), answers({MSRC_API: odd}))
+    assert "Vector: ## Affected products" in text and "\n## Note\n" in text and "## # x" not in text
+
+
+async def test_a_record_is_read_from_the_site_itself_and_from_nowhere_it_points_to(tmp_path):
+    from vigil.config import Config
+    from vigil.web.tool import Web
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked.append(f"{request.headers['host']}{request.url.path}")
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
+        if request.headers["host"] == "services.nvd.nist.gov":
+            return httpx.Response(302, headers={"location": "https://other.example.net/anything?cveId=CVE-2024-3094"})
+        if request.headers["host"] == "cveawg.mitre.org":
+            return httpx.Response(404)
+        return httpx.Response(200, headers={"content-type": "application/json"}, text=json.dumps(NVD))
+
+    asked: list[str] = []
+    web = Web(Config.load(None, workspace=tmp_path, web=True, searxng_url="http://127.0.0.1:8888"), tmp_path / "web",
+              fetch_client=httpx.AsyncClient(transport=Wire(answer)), resolver=Apis.resolver)
+    problem = await web.page(web.resolve("CVE-2024-3094"))
+    assert not any(where.startswith("other.example.net") for where in asked)
+    assert problem == ("web_fetch: no record of CVE-2024-3094 could be read (NVD: the site sends the request elsewhere, and a record "
+                       "is read from the site itself only; cve.org: no record)")
