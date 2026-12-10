@@ -1,5 +1,5 @@
 """Short IDs for web pages, counted through a whole session: S1, S2, … for search results, U1, … for addresses the
-engineer typed. The model names pages by ID only, so it can ask only for pages that a search or the engineer named,
+engineer typed, C1, … for vulnerability records asked for by their CVE ID. The model names pages by ID only, so it can ask only for pages that a search or the engineer named,
 and an answer's citations can be checked. The list is kept with the session, so the IDs in an earlier part of the
 conversation still mean the same pages after the program was closed."""
 import json
@@ -44,9 +44,9 @@ class Sources:
             except (OSError, ValueError, TypeError, KeyError):
                 self._by_id = {}                    # no list yet, or a damaged one: the session starts counting again
 
-    def add(self, url: str, title: str, *, typed: bool = False) -> str:
+    def add(self, url: str, title: str, *, typed: bool = False, record: bool = False) -> str:
         """The ID of this page, a new one unless the page has one already (of the same kind)."""
-        letter, page = "U" if typed else "S", same_page(url)
+        letter, page = "C" if record else "U" if typed else "S", same_page(url)
         for source in self._by_id.values():
             if source.id[0] == letter and same_page(source.url) == page:
                 return source.id

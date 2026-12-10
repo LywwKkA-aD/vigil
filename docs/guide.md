@@ -177,13 +177,38 @@ Searching needs a [SearXNG](https://docs.searxng.org/), a search server that ask
 - **Yours.** Set `searxng_url` to a SearXNG you run, with `json` under `search.formats` in its settings. vigil's own
   is then not used.
 
+Or the [Brave Search API](https://brave.com/search/api/) with a key of your own, in place of SearXNG or next to it:
+
+- `web_search_via = "brave"` asks Brave alone (no SearXNG is needed or started); `"searxng,brave"` asks SearXNG first
+  and Brave when SearXNG found nothing or did not answer; `"brave,searxng"` the other way round. The default is
+  `"searxng"`.
+- The key is one line in `~/.config/vigil/brave.key` (`brave_key_file`), readable by you alone (`chmod 600`); a file
+  others can read is not used. The key is sent to `api.search.brave.com` in a header of the search request and
+  appears nowhere else: not in the conversation, not in the session's record, not in an error line.
+- With Brave a query goes to one company, tied to your key, and counts against the plan of that key; `vigil doctor`
+  spends one test query on it. The question before a query says where it will go. Everything else on this page holds
+  for both services: the approval, the check for private-looking content, the limits, the record.
+- This service is checked against a stand-in in the tests and against the real address without a key (which it
+  refuses, as it should); it has not been run with a real key yet.
+
 - **What leaves the machine.** A query goes to the SearXNG and from there to the search engines it uses, from your
-  network address. A page is asked for from its own site, from your network address, with no cookie, no login and no
-  referrer. No third-party service is used and no proxy setting is read.
+  network address (or to Brave Search, when you named it). A page is asked for from its own site, from your network
+  address, with no cookie, no login and no referrer. No other service is used and no proxy setting is read.
 - **Which pages can be read.** Only a page that has an ID: a search result (`S3`) or an address you wrote in a message
   (the model gives the address as you wrote it; it shows as `U1`, `U2`, …). The model cannot read an address it composed or one it found in a file, in
   command output or on a page: such an address can carry data away in its own text. Paste it into your message if you
   want it read.
+- **Vulnerability records.** The pages of NVD, cve.org and the Microsoft Security Response Center build themselves
+  with JavaScript, so vigil reads the same record from the JSON interface each of these sites offers to programs
+  (`services.nvd.nist.gov`, `cveawg.mitre.org`, `api.msrc.microsoft.com`) and writes it out as text: description,
+  scores with their vectors, CISA's known-exploited entry, weaknesses, affected products and versions, fixes,
+  references. This happens when a search result or an address you wrote is such a page, and the model may also name a
+  CVE ID by itself (`web_fetch(source="CVE-2024-3094")`, shown as `C1`, `C2`, …), which reads the NVD record. That is
+  the one request the model can cause without a search you saw first: it holds the CVE ID and nothing else, built
+  from the site's fixed address, and goes to NVD (or to cve.org when NVD has no record or does not answer; an MSRC
+  record falls back the same way). Of a record address the model wrote, only the ID is used. A record counts as a
+  page: against the limit of pages, and as web text in the conversation. NVD allows a program without a key about
+  five requests in thirty seconds; beyond that it refuses for a while, and the record of cve.org is given instead.
 - **Only public web servers are reached.** Before any connection every address the name resolves to is checked, and
   the connection goes to that checked address: this machine, private networks, link-local and cloud metadata addresses
   are refused (`web_fetch: blocked (private address)`), also when a redirect points there. Redirects are followed by
@@ -195,7 +220,8 @@ Searching needs a [SearXNG](https://docs.searxng.org/), a search server that ask
   about 4,000 tokens of its parts, word for word: the first parts, or with a `question` the parts that speak of it
   (the question is used on this machine only), and any other part by number without a second download.
 - **What cannot be read.** Pages over 5 MB, files that are not text (PDF, archives, images), pages behind a login, and
-  pages that build themselves with JavaScript (`web_fetch: page needs JavaScript`): vigil runs no browser.
+  pages that build themselves with JavaScript (`web_fetch: page needs JavaScript`), except the vulnerability records
+  above: vigil runs no browser.
 - **Every query is shown first** (`web_confirm = "ask"`): y sends it, n refuses it, a sends this session's queries
   without asking, and a typed note goes to the model. With `web_confirm = "session"` queries go out unasked; a run
   without a terminal needs this setting, since nobody can answer there.

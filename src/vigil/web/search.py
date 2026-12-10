@@ -1,9 +1,13 @@
+"""One search: a single JSON request to the configured SearXNG, or to the Brave Search API with the engineer's key, and
+nothing else. The client follows no redirect, reads no proxy setting and sends no cookie, so a query (and the key) can
+reach only that one server. Results come back as a few short lines, cleaned (vigil.web.clean), numbered with the
+session's source IDs and fenced as untrusted text. Every failure is one plain line for the model."""
 import asyncio
-"""One search: a single JSON request to the configured SearXNG and nothing else. The client follows no redirect, reads
-no proxy setting and sends no cookie, so a query can reach only that one server. Results come back as a few short
-lines, cleaned (vigil.web.clean), numbered with the session's source IDs and fenced as untrusted text. Every failure
-is one plain line for the model."""
+import html
+import os
 import re
+import stat
+from pathlib import Path
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -18,6 +22,9 @@ SNIPPET_CHARS = 240
 QUERY_CHARS = 200
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _GO_ON = "continue without web and say so"
+_START = "web_search unavailable: "
+BRAVE_URL = "https://api.search.brave.com/res/v1/web/search"
+_TAG = re.compile(r"<[^>]{0,200}>")
 
 
 class SearchProblem(Exception):
@@ -27,6 +34,15 @@ class SearchProblem(Exception):
     def __init__(self, text: str, *, reached: bool = False) -> None:
         super().__init__(text)
         self.reached = reached
+
+    @property
+    def why(self) -> str:
+        """The reason alone, without the words every such line starts and ends with."""
+        return str(self).removeprefix(_START).removesuffix("; " + _GO_ON)
+
+
+def unavailable(why: str, *, reached: bool = False) -> SearchProblem:
+    return SearchProblem(f"{_START}{why}; {_GO_ON}", reached=reached)
 
 
 @dataclass(frozen=True)
@@ -54,7 +70,7 @@ async def searx(base_url: str, query: str, *, timeout: float, client: httpx.Asyn
             response = await client.get(base_url.rstrip("/") + "/search", params={"q": query, "format": "json"},
                                         headers={"Accept": "application/json"}, timeout=timeout, follow_redirects=False)
     except (httpx.HTTPError, TimeoutError):
-        raise SearchProblem(f"web_search unavailable: search server not reachable ({timeout:g} s); {_GO_ON}") from None
+        raise unavailable(f"search server not reachable ({timeout:g} s)") from None
     finally:
         if own:
             await client.aclose()
@@ -95,6 +111,113 @@ async def searx(base_url: str, query: str, *, timeout: float, client: httpx.Asyn
     down = [_line(entry[0] if isinstance(entry, (list, tuple)) and entry else entry, 40)
             for entry in (silent if isinstance(silent, list) else [])]
     return results, [name for name in dict.fromkeys(down) if name]
+
+
+def brave_key(cfg) -> str:
+    """The key of the engineer's Brave Search API subscription, from its file. Raises ValueError with the line for the
+    engineer: the file is missing, can be read by other users, or does not hold one key."""
+    path = Path(cfg.brave_key_file).expanduser()
+    try:
+        mode = os.stat(path).st_mode
+        if not stat.S_ISREG(mode):
+            raise ValueError(f"no key file at {path} (brave_key_file): write the key of your Brave Search API subscription there")
+        if mode & 0o077:
+            raise ValueError(f"the key file {path} can be read by other users: chmod 600 {path}")
+        with open(path, encoding="utf-8") as file:
+            text = file.read(2000).strip()
+    except (OSError, UnicodeDecodeError):
+        raise ValueError(f"no key file at {path} (brave_key_file): write the key of your Brave Search API subscription there") from None
+    if not text:
+        raise ValueError(f"the key file {path} is empty")
+    if len(text) > 500 or not text.isascii() or not text.isprintable() or any(c.isspace() for c in text):
+        raise ValueError(f"the key file {path} must hold the key and nothing else, on one line")
+    return text
+
+
+async def brave(key: str, query: str, *, timeout: float, client: httpx.AsyncClient | None = None,
+                most: int = MAX_RESULTS) -> list[Result]:
+    """Results of the Brave Search API for one query. Raises SearchProblem with the line for the model. The key
+    travels in a header of this one request and appears in no line this function gives back."""
+    own = client is None
+    client = client or httpx.AsyncClient(trust_env=False)
+    try:
+        async with asyncio.timeout(timeout):
+            response = await client.get(BRAVE_URL, params={"q": query, "count": str(most), "text_decorations": "false",
+                                                           "result_filter": "web"},
+                                        headers={"Accept": "application/json", "X-Subscription-Token": key},
+                                        timeout=timeout, follow_redirects=False)
+    except (httpx.HTTPError, TimeoutError):
+        raise unavailable(f"Brave Search not reachable ({timeout:g} s)") from None
+    finally:
+        if own:
+            await client.aclose()
+    if response.status_code in (401, 403):
+        raise unavailable("Brave Search refused the key", reached=True)
+    if response.status_code == 422:
+        raise unavailable("Brave Search refused the request", reached=True)
+    if response.status_code == 429:
+        raise unavailable("Brave Search limits requests (the rate or the quota of the key's plan)", reached=True)
+    if response.status_code != 200:
+        raise unavailable(f"Brave Search answered with status {response.status_code}", reached=True)
+    try:
+        data = response.json()
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        raise unavailable("Brave Search gave no usable answer", reached=True)
+    web = data.get("web")
+    found = web.get("results") if isinstance(web, dict) else None
+    results, pages = [], set()
+    for item in found if isinstance(found, list) else []:
+        url = item.get("url") if isinstance(item, dict) else None
+        if not isinstance(url, str):
+            continue
+        try:
+            parts = urlsplit(url.strip())
+            host = (parts.hostname or "").lower()
+        except ValueError:
+            continue
+        if parts.scheme.lower() not in ("http", "https") or not host or same_page(url) in pages:
+            continue
+        pages.add(same_page(url))
+        aged, said = item.get("page_age"), item.get("description")
+        date = aged[:10] if isinstance(aged, str) and _DATE.fullmatch(aged[:10]) else ""
+        snippet = html.unescape(_TAG.sub("", said)) if isinstance(said, str) else ""       # the service marks the words it matched
+        title = html.unescape(_TAG.sub("", item["title"])) if isinstance(item.get("title"), str) else ""
+        results.append(Result(_line(title, TITLE_CHARS) or host, url.strip(), _line(host, TITLE_CHARS), _line(snippet, SNIPPET_CHARS), date))
+        if len(results) == most:
+            break
+    return results
+
+
+async def find(cfg, query: str, *, client: httpx.AsyncClient | None = None,
+               brave_client: httpx.AsyncClient | None = None) -> tuple[list[Result], list[str], str]:
+    """(results, engines of SearXNG that did not answer, the service that answered). The services of web_search_via
+    are asked in their order: the next one when the one before found nothing or could not be asked. Raises
+    SearchProblem with every service's reason when none answered."""
+    problems, reached, last = [], False, None
+    for service in cfg.search_services():
+        try:
+            if service == "brave":
+                try:
+                    key = brave_key(cfg)
+                except ValueError:
+                    raise unavailable("Brave Search has no usable key (`vigil doctor` says why)") from None
+                results, down = await brave(key, query, timeout=cfg.web_search_timeout, client=brave_client), []
+            elif not cfg.searxng_url:
+                raise unavailable("no search server is set up (`vigil web install`, or searxng_url)")
+            else:
+                results, down = await searx(cfg.searxng_url, query, timeout=cfg.web_search_timeout, client=client)
+        except SearchProblem as problem:
+            problems.append(problem.why)
+            reached = reached or problem.reached
+            continue
+        reached, last = True, (results, down, service)
+        if results:
+            return last
+    if last is not None:
+        return last                                    # every service that answered found nothing
+    raise unavailable("; ".join(problems), reached=reached)
 
 
 def format_results(query: str, results: list[Result], down: list[str], sources: Sources, nonce: str) -> str:

@@ -17,6 +17,7 @@ HINTS = ("on", "off")
 SKILLS = ("builtin", "all", "off")
 SKILL_HINTS = ("off", "on")
 WEB_CONFIRM = ("ask", "session")
+SEARCH_SERVICES = ("searxng", "brave")
 _TRUE, _FALSE = {"true", "yes", "on", "1"}, {"false", "no", "off", "0"}
 
 
@@ -86,7 +87,11 @@ class Config:
     skill_hints: str = "off"         # on: a request whose words match a skill's description strongly gets one line
                                      # naming at most two skills (names only); off until it has been measured
     web: bool = False                # this session may search the web (`vigil --web`)
-    searxng_url: str = ""            # the engineer's SearXNG, the only address a search query is sent to
+    searxng_url: str = ""            # the engineer's SearXNG; empty: vigil's own (`vigil web install`)
+    web_search_via: str = "searxng"  # who is asked a query: searxng, brave (the Brave Search API with your key), or both
+                                     # in the order to ask them ("searxng,brave"): the next one when the one before
+                                     # found nothing or did not answer
+    brave_key_file: str = "~/.config/vigil/brave.key"     # one line: the key of your Brave Search API subscription
     web_confirm: str = "ask"         # ask: every query is shown before it is sent; session: queries go out unasked,
                                      # except those that look private (they are always shown)
     web_search_timeout: int = 8      # seconds the search server may take
@@ -95,6 +100,10 @@ class Config:
     web_fetch_timeout: int = 20      # seconds one page may take, redirects included
     web_pages_per_request: int = 5   # pages web_fetch downloads for one request; parts of a page already read are free
     web_internal_suffixes: str = ""  # more endings of internal host names, joined by ",", e.g. ".corp.example,.prod"
+
+    def search_services(self) -> tuple[str, ...]:
+        """The search services of web_search_via, in the order they are asked."""
+        return tuple(name.strip().lower() for name in self.web_search_via.split(","))
 
     @classmethod
     def load(cls, path: Path | None = None, **overrides) -> "Config":
@@ -171,6 +180,10 @@ class Config:
             raise ValueError(f"hints must be one of {', '.join(HINTS)}, got {cfg.hints!r}")
         if cfg.skills not in SKILLS:
             raise ValueError(f"skills must be one of {', '.join(SKILLS)}, got {cfg.skills!r}")
+        named = [name.strip().lower() for name in cfg.web_search_via.split(",")]
+        if not named or len(set(named)) != len(named) or any(name not in SEARCH_SERVICES for name in named):
+            raise ValueError(f"web_search_via must name {' or '.join(SEARCH_SERVICES)}, or both in the order to ask them "
+                             f"(\"searxng,brave\"), got {cfg.web_search_via!r}")
         if cfg.web_confirm not in WEB_CONFIRM:
             raise ValueError(f"web_confirm must be one of {', '.join(WEB_CONFIRM)}, got {cfg.web_confirm!r}")
         if cfg.web_search_timeout < 1 or cfg.web_searches_per_request < 1 or cfg.web_searches_per_session < 1:

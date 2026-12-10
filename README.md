@@ -190,6 +190,8 @@ skills = "all"                   # all | builtin | off
 # web access (off unless a session is started with --web)
 web = false                      # true: every session may search the web and read pages
 searxng_url = ""                 # empty: vigil's own SearXNG (`vigil web install`); or the address of yours
+web_search_via = "searxng"       # searxng | brave | "searxng,brave" | "brave,searxng": who is asked, in this order
+brave_key_file = "~/.config/vigil/brave.key"   # the key of your Brave Search API subscription, one line, chmod 600
 web_confirm = "ask"              # ask | session: show every query first, or only those that look private
 
 # rules: "tool" or "tool: pattern" for run_host, run, write_file, edit_file, web_search; deny beats ask beats allow

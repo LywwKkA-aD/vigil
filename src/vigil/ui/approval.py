@@ -60,7 +60,12 @@ def _exact(text: str, look: Look) -> list[tuple[str, Style, bool]]:
     return rows + [("    " + line, look.strong, True) for line in text.splitlines() or [""]]
 
 
-def _rows(request: dict, workspace, look: Look) -> list[tuple[str, Style, bool]]:
+_WHERE = {("searxng",): "to your search server", ("brave",): "to Brave Search, with your key",
+          ("searxng", "brave"): "to your search server, then to Brave Search with your key if that finds nothing",
+          ("brave", "searxng"): "to Brave Search with your key, then to your search server if that finds nothing"}
+
+
+def _rows(request: dict, workspace, look: Look, via: tuple = ("searxng",)) -> list[tuple[str, Style, bool]]:
     """What the question shows, line by line: the text, its style, and whether the terminal wraps it (a long line
     of a command or a change is printed whole)."""
     name, args = request["name"], request["args"] if isinstance(request["args"], dict) else {}
@@ -77,7 +82,8 @@ def _rows(request: dict, workspace, look: Look) -> list[tuple[str, Style, bool]]
     if name == "run":
         return [("⚠ run asks to run this in the sandbox:", look.warn, False), *_exact(str(args.get("command", "")), look), *because]
     if name == SEARCH:
-        return [("⚠ web_search asks to send this query to your search server (it leaves this machine):", look.warn, False),
+        where = _WHERE.get(tuple(via), _WHERE[("searxng",)])
+        return [(f"⚠ web_search asks to send this query {where} (it leaves this machine):", look.warn, False),
                 *_exact(str(args.get("query", "")), look),
                 *because,
                 *([(f"  ! it seems to hold {reason}", look.err + look.strong, False)] if reason and not ruled else [])]
@@ -128,9 +134,10 @@ def _framed(console: Console, rows: list[tuple[str, Style, bool]], look: Look) -
     return lines
 
 
-def show(console: Console, request: dict, workspace, look: Look | None = None) -> None:
+def show(console: Console, request: dict, workspace, look: Look | None = None, via: tuple = ("searxng",)) -> None:
+    """`via`: the search services a query is sent to, in their order (Config.search_services)."""
     look = look or _look()
-    rows = _rows(request, workspace, look)
+    rows = _rows(request, workspace, look, via)
     try:
         lines = _framed(console, rows, look) if console.width >= 6 else None
     except Exception:  # noqa: BLE001 - the box is a nicety: the question is asked in plain lines then

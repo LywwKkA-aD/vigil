@@ -80,3 +80,18 @@ async def test_doctor_tries_vigils_own_server_and_leaves_it_as_it_was(tmp_path, 
     assert not check.required and "vigil web install" in check.detail                       # nothing installed
     check = await _web_check(cfg, managed=vigil.cli._managed(cfg))
     assert "vigil's own SearXNG" in check.detail and "0 results" in check.detail and own.running() is None
+
+
+def test_status_names_brave_and_the_state_of_its_key_file_without_showing_the_key(tmp_path, capsys):
+    key = tmp_path / "brave.key"
+    key.write_text("BSA-test-key-0123456789\n")
+    key.chmod(0o644)
+    arguments = ["web", *where(tmp_path), "--set", "web_search_via=searxng,brave", "--set", f"brave_key_file={key}"]
+    assert main(arguments) == 0
+    out = capsys.readouterr().out
+    assert "web_search_via = searxng, brave: queries go to Brave Search too" in out and "chmod 600" in out
+    key.chmod(0o600)
+    assert main(arguments) == 0
+    out = capsys.readouterr().out
+    assert "its key file is in order" in out and "BSA-test-key" not in out
+    assert main(["web", *where(tmp_path)]) == 0 and "Brave" not in capsys.readouterr().out
