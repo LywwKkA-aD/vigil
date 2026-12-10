@@ -20,6 +20,7 @@ from vigil.budget import StepBudget
 from vigil.checks import RanCodeCheck, RequirementCheck, _run_messages
 from vigil.compact import Compaction, ThinkingSent
 from vigil.config import Config
+from vigil.cutshort import ThinkingCut
 from vigil.deliverables import DeliverableCheck, LeftOver, still_missing
 from vigil.envsheet import HEADING as ENVIRONMENT
 from vigil.files import WorkspaceFiles
@@ -302,6 +303,8 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
         *([RequirementCheck(model, cfg.run_limit)] if cfg.check_requirements else []),
         # last in the list, so first to look: a mechanical find is cheaper than the grader's model call
         *([DeliverableCheck(cfg, cfg.run_limit)] if cfg.answer_checks else []),
+        # looks before the other checks: an answer that only ends a cut thinking is not yet the answer to check
+        *([ThinkingCut(cfg.run_limit)] if cfg.answer_checks else []),
         # after the checks in the list, so before them in the order the hooks run: a reply with no answer and no
         # tool call is asked again before any check takes it for the answer
         EmptyReply(cfg.run_limit),

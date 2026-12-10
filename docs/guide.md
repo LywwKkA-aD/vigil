@@ -304,6 +304,12 @@ is asked again by itself, up to two times in a row; after the third such reply v
 reply and names a tool there is; when it cannot be run (a tool that does not exist, arguments that cannot be read),
 nothing is executed and the model is asked again. Such text is never shown as the answer.
 
+A model server with a limit on the thinking of one step ends a too long thinking itself, and the model may then hand
+in a plan or a status in the middle of the work. An answer that comes right after such a cut goes back to the model
+once or twice in a run ("the answer came right after the model server cut the thinking short"): the note says that
+this limit is not the step budget and asks for the next tool call if the request is not done. Off with
+`answer_checks = false`, like the other checks.
+
 ## Instruction files
 
 Standing instructions, read once when a session starts:
