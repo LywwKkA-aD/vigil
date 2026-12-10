@@ -37,6 +37,7 @@ before it was killed. An approved host command shows that it is running until it
 | `/help` | the commands |
 | `/new`, `/resume [id]` | a new session; list or continue earlier sessions of this workspace (`vigil -c` continues the last) |
 | `/retry` | ask the last request again; after a step limit or a stop it continues the run instead of starting over |
+| `/diff`, `/diff <file>` | what the file tools changed in the last request, each file against what it was before (below) |
 | `/undo`, `/undo chat` | take back the last request and its answer, and put back the files it changed (below); `chat`: the conversation only |
 | `/compact` | replace the older part of the conversation with a summary now |
 | `/context` | how full the model's context is |
@@ -59,6 +60,10 @@ before it was killed. An approved host command shows that it is running until it
   version is kept.
 - What commands change (`run`, `run_host`) is not seen and not undone. Neither is anything outside the workspace.
 - `/undo` again goes back one more request. A request already replaced by a summary cannot be undone.
+- `/diff` shows the same files without touching them: each one against its content before the request (a new file
+  as added lines), 200 lines for all files together, `/diff <file>` one file whole. A file that somebody changed
+  after the model's last edit is compared as it is now, and the heading says so. What commands changed is not seen
+  here either: for that the workspace needs git.
 - The copies live in `state_dir/undo/<session id>/`, private to you; files over 20 MB are not copied. When a session
   opens, the copies of sessions in which nothing changed for more than 30 days are removed (`undo_keep_days = 30`;
   `0` keeps them for ever). Such a session can still be continued; its `/undo` then takes back the conversation

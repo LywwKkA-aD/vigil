@@ -317,3 +317,25 @@ async def test_skills_in_the_terminal_list_pin_and_trust(mock_server, tmp_path, 
     await term.wait_for("no longer trusted")
     term.send("/quit\r")
     assert await term.wait_exit() == 0
+
+
+async def test_slash_diff_shows_what_the_last_request_changed(mock_server, tmp_path, launch):
+    (tmp_path / "ws" / "app.conf").write_text("port = 22\nuser = app\n")
+    srv = await mock_server([call("edit_file", file_path="/app.conf", old_string="port = 22", new_string="port = 2222"),
+                             {"content": "The port is changed."}])
+    term = launch(srv.url)
+    await term.wait_for("0K/131K")
+    term.send("/diff\r")
+    await term.wait_for("there is no request to look at")
+    await input_line(term)
+    term.send("change the port\r")
+    await term.wait_for("The port is changed.")
+    await input_line(term)
+    term.send("/diff\r")
+    screen = await term.wait_for("+ port = 2222")
+    assert "app.conf" in screen and "- port = 22" in screen and (tmp_path / "ws" / "app.conf").read_text() == "port = 2222\nuser = app\n"
+    await input_line(term)
+    term.send("/diff nothing.txt\r")
+    await term.wait_for("nothing.txt is not among the files the last request changed: app.conf")
+    term.send("/quit\r")
+    assert await term.wait_exit() == 0

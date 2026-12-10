@@ -140,6 +140,7 @@ At an approval question Esc, Ctrl-C or Ctrl-D stop the run and nothing that wait
 | `/help` | the commands |
 | `/new`, `/resume [id]` | a new session; list or continue earlier sessions of this workspace |
 | `/retry` | ask the last request again; after a step limit or a stop it continues the run |
+| `/diff`, `/diff <file>` | what the file tools changed in the last request: each file against what it was before; nothing is written |
 | `/undo`, `/undo chat` | take back the last request and its answer; files its file tools changed are put back after you say yes, and only while they are what the model left |
 | `/compact` | replace the older part of the conversation with a summary now |
 | `/context` | how full the model's context is |

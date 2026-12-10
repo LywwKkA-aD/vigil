@@ -498,3 +498,16 @@ async def test_a_session_log_with_lines_that_are_not_records_does_not_break_the_
     listed = {entry["id"]: entry for entry in Session.listing(cfg)}
     assert listed[good]["first_request"] == "the real request"
     assert "20200101-000000-aaaa" not in listed and listed["20200101-000001-bbbb"]["first_request"] == ""
+
+
+async def test_the_changes_of_the_last_request_can_be_looked_at_without_touching_anything(mock_server, tmp_path):
+    (tmp_path / "ws").mkdir(exist_ok=True)
+    (tmp_path / "ws" / "app.conf").write_text("port = 22\n")
+    srv = await mock_server([call("edit_file", file_path="/app.conf", old_string="22", new_string="2222"),
+                             call("write_file", file_path="/new.md", content="made\n"), {"content": "done"}])
+    async with Session.open(config(tmp_path, srv.url)) as s:
+        assert await s.changes() is None                                  # no request yet
+        await collect(s.send("change the port"))
+        found = {c.path: (c.kind, c.before, c.now) for c in await s.changes()}
+        assert found == {"app.conf": ("changed", b"port = 22\n", b"port = 2222\n"), "new.md": ("made", None, b"made\n")}
+        assert [step.action for step in await s.undo_plan()] == ["restore", "delete"]      # still there to undo
