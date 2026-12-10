@@ -167,7 +167,7 @@ async def main(base_url: str, pictures: Path | None, web: bool = False, auto: bo
 
             async def record():
                 term.send("Read CVE-2024-3094 with web_fetch. Which CVSS base score does NVD give it? Number only.\r")
-                await after("Number only.", "10", 300)
+                await after("Number only.", "10.0", 300)            # not "10": the status bar may say 10K
                 await ready()
                 assert "y = yes" not in term.text().split("Number only.")[-1], "a record read by its CVE ID was asked about"
 
