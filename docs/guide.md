@@ -287,6 +287,10 @@ Or the [Brave Search API](https://brave.com/search/api/) with a key of your own,
   read-only path, a timeout, `/name` used for `./name`);
 - an `edit_file` whose text was not found gets the closest lines of the file;
 - the third identical call, and the third failing command in a row, get a note to change the approach;
+- a compressed file met by a tool that reads text gets one line with the way to read it: `read_file` on a rotated
+  log shows its bytes, the `grep` tool passes over it, and `grep -c pattern logs/*` counts 0 in it. A file counts by
+  its first bytes (gzip, bzip2, xz, zstd, lz4), not by its name; each file is named once, and a command that uses
+  `zcat`, `zgrep`, `tar` and the like is left alone;
 - files that were there when a command last passed are copied to `/.vigil/tested/`, and a later change to one is told
   once where the passing version is. Nothing is blocked or reverted.
 
