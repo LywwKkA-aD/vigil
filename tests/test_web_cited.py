@@ -207,3 +207,21 @@ def test_a_run_that_ends_without_an_answer_does_not_carry_its_sources_into_the_n
     out, _ = render([event, {"type": "done", "reason": "cancelled"},
                      {"type": "text_delta", "text": "Done."}, {"type": "answer", "text": "Done."}, {"type": "done", "reason": "answer"}])
     assert "Sources" not in out
+
+
+def test_a_record_that_came_from_another_site_than_asked_is_listed_as_what_was_read(tmp_path):
+    """On the real model NVD did not answer, the record of cve.org was read in its place, and the block for the
+    engineer still named NVD's page."""
+    from langchain_core.messages import ToolMessage
+    from vigil.web import records
+    from vigil.web.cited import account
+    config = Config.load(None, workspace=tmp_path, web=True, searxng_url=SEARX)
+    web = Web(config, tmp_path / "web-session", guard=GUARD)
+    name = web.sources.add("https://nvd.nist.gov/vuln/detail/CVE-2024-3094", "CVE-2024-3094", record=True)
+    web.pages[name] = ("https://cveawg.mitre.org/api/cve/CVE-2024-3094", "CVE-2024-3094 (cve.org record)", [])
+    web._shown = [name]
+    found = account("It is 10.0 [C1].", [ToolMessage("…", name="web_fetch", tool_call_id="1")], web)
+    assert found["read"] == [{"id": "C1", "title": "CVE-2024-3094 (cve.org record)",
+                              "url": "https://www.cve.org/CVERecord?id=CVE-2024-3094", "cited": True}]
+    assert records.page_of("https://services.nvd.nist.gov/rest/json/cves/2.0?cveId=CVE-2024-3094") == "https://nvd.nist.gov/vuln/detail/CVE-2024-3094"
+    assert records.page_of("https://example.org/api/cve/CVE-2024-3094") is None

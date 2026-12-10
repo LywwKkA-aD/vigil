@@ -12,7 +12,7 @@ from langchain.agents.middleware import AgentMiddleware, hook_config
 from langchain_core.messages import HumanMessage, ToolMessage
 
 from vigil.checks import NOTE, _is_final, _notes, _run_messages, _text, steps_left
-from vigil.web import WEB_TOOLS
+from vigil.web import WEB_TOOLS, records
 from vigil.web.sources import MOST, lines  # noqa: F401 (lines: also for those who import this module)
 
 KIND = "sources"
@@ -40,7 +40,12 @@ def account(answer: str, run: list, web) -> dict | None:
 
     def entry(name: str) -> dict:
         source = web.sources.get(name)
-        return {"id": source.id, "title": source.title, "url": source.url, "cited": source.id in ids}
+        title, url = source.title, source.url
+        if source.id in web.pages:                  # what was read: a record can come from another site than the one asked
+            came_from, read_title, _ = web.pages[source.id]
+            if page := records.page_of(came_from):
+                title, url = read_title or title, page
+        return {"id": source.id, "title": title, "url": url, "cited": source.id in ids}
 
     now = web.read_now()
     earlier = [name for name in known if name not in now and web.was_read(name)]
