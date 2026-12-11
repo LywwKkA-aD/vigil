@@ -362,8 +362,10 @@ class Renderer:
                 self._print(Text("■ the context could not be compacted: " + sanitize(str(event["error"])), style=self.look.warn))
             else:
                 self.status.context_used = event["after"]
-                self._print(Text(f"◇ context compacted: {event['before'] // 1000}K → {event['after'] // 1000}K tokens · "
-                                 f"the earlier part is in {sanitize(str(event['file']))}", style=self.look.dim))
+                how = {"none": " without a summary", "cut": " with a summary that was cut off"}.get(event.get("summary"), "")
+                self._print(Text(f"◇ context compacted{how}: {event['before'] // 1000}K → {event['after'] // 1000}K tokens · "
+                                 f"the earlier part is in {sanitize(str(event['file']))}",
+                                 style=self.look.warn if how else self.look.dim))
         elif kind == "answer":
             self._settle()
             if event["text"].strip() != self._shown.strip():   # a check changed the reply after it streamed

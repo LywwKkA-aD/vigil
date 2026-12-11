@@ -280,6 +280,11 @@ Or the [Brave Search API](https://brave.com/search/api/) with a key of your own,
   model went on with the work instead) is asked for once more and never used as one. vigil itself appends the list of files
   written so far, your latest request word for word when it is no longer in the kept part (at every compaction, up
   to 5 % of the context), and the text of skills in use. The full replaced text stays readable for the model under `/.vigil/history/`.
+  When no summary can be made, the conversation stays as it is and compaction is tried again some steps later. When
+  the next request would not fit at all by then, the older part is replaced without a summary (or with one that was
+  cut off at the token limit, as far as it goes) and the model is told to read the end of the saved text first: a run
+  does not end because a summary could not be written. The line in the terminal says `compacted without a summary`,
+  and the session log keeps the start of the reply that was no summary.
 - **Set-aside output.** Very long tool output and very large pasted text are stored per session
   (`state_dir/artifacts/<session id>/`, `/.vigil/` for the model) and the model gets a preview with the path.
 
