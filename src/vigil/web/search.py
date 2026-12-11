@@ -162,6 +162,14 @@ async def brave(key: str, query: str, *, timeout: float, client: httpx.AsyncClie
     if response.status_code in (401, 403):
         raise unavailable("Brave Search refused the key", reached=True)
     if response.status_code == 422:
+        # the real service answers a wrong key with 422 and this code, not with 401 (asked 2026-12-11)
+        try:
+            error = response.json().get("error")
+            code = error.get("code") if isinstance(error, dict) else None
+        except (ValueError, RecursionError, AttributeError):
+            code = None
+        if isinstance(code, str) and code.startswith("SUBSCRIPTION_TOKEN"):
+            raise unavailable("Brave Search refused the key", reached=True)
         raise unavailable("Brave Search refused the request", reached=True)
     if response.status_code == 429:
         raise unavailable("Brave Search limits requests (the rate or the quota of the key's plan)", reached=True)

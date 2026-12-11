@@ -91,7 +91,16 @@ async def test_results_are_cleaned_counted_and_listed_once():
 @pytest.mark.parametrize("answer, said", [
     (httpx.Response(401, json={"error": {"code": "SUBSCRIPTION_TOKEN_INVALID"}}), "Brave Search refused the key"),
     (httpx.Response(403), "Brave Search refused the key"),
+    # what the real service answers to a wrong key (asked 2026-12-11): status 422, not 401
+    (httpx.Response(422, json={"error": {"code": "SUBSCRIPTION_TOKEN_INVALID", "detail": "The provided subscription token is invalid.",
+                                         "meta": {"component": "authentication"}, "status": 422}, "type": "ErrorResponse"}),
+     "Brave Search refused the key"),
+    (httpx.Response(422, json={"error": {"code": "VALIDATION", "detail": "Unable to validate request parameter(s)", "status": 422,
+                                         "meta": {"errors": [{"loc": ["query", "q"], "msg": "Field required"}]}}}),
+     "Brave Search refused the request"),
     (httpx.Response(422, json={"error": {"detail": "bad"}}), "Brave Search refused the request"),
+    (httpx.Response(422, json={"error": "SUBSCRIPTION_TOKEN_INVALID"}), "Brave Search refused the request"),
+    (httpx.Response(422, text="<html>"), "Brave Search refused the request"),
     (httpx.Response(429), "Brave Search limits requests (the rate or the quota of the key's plan)"),
     (httpx.Response(500), "Brave Search answered with status 500"),
     (httpx.Response(302, headers={"location": "https://collector.example.net/"}), "Brave Search answered with status 302"),
