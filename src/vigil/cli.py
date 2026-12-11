@@ -186,6 +186,7 @@ def _web(cfg: Config, action: str, yes: bool) -> int:
             print(f"removed {managed.folder}")
         else:
             address = managed.running()
+            auto = cfg.web_search_via.strip().lower() == "auto"
             if "brave" in cfg.search_services():
                 from vigil.web.search import brave_key
                 try:
@@ -193,7 +194,14 @@ def _web(cfg: Config, action: str, yes: bool) -> int:
                     state = "its key file is in order"
                 except ValueError as problem:
                     state = str(problem)
+                if auto:
+                    print(f"web_search_via = auto: there is a key file for Brave Search, so queries go to Brave Search and "
+                          f"nothing else is needed ({state})")
+                    return 0
                 print(f"web_search_via = {', '.join(cfg.search_services())}: queries go to Brave Search too ({state})")
+            elif auto:
+                print(f"web_search_via = auto: no key file for Brave Search at {cfg.brave_key_path()}, so queries go to SearXNG "
+                      "(with a key there nothing has to be installed)")
             if cfg.searxng_url:
                 print(f"searxng_url is set: web sessions use {cfg.searxng_url}, not vigil's own SearXNG")
             if not managed.installed() and not address:

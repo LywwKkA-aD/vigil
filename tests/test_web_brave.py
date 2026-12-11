@@ -1,6 +1,7 @@
 """A second search service: the Brave Search API with the engineer's own key, in place of SearXNG or next to it."""
 import json
 import os
+from pathlib import Path
 
 import httpx
 import pytest
@@ -59,7 +60,44 @@ def test_the_search_services_and_their_order_are_a_setting(tmp_path, value, expe
     assert Config.load(None, workspace=tmp_path, web_search_via=value).search_services() == expected
 
 
-@pytest.mark.parametrize("value", ["", "google", "brave,brave", "searxng;brave", "brave,"])
+def test_by_default_brave_is_asked_when_its_key_file_is_there_and_searxng_when_it_is_not(tmp_path, monkeypatch):
+    # with a key nothing has to be installed: Brave alone, and vigil's own SearXNG is not started for the session
+    from vigil import cli
+    assert Config.load(None, workspace=tmp_path).web_search_via == "auto"
+    assert Config.load(None, workspace=tmp_path, web_search_via=" Auto ").search_services() == ("searxng",)
+    there = Config.load(None, workspace=tmp_path, web=True, brave_key_file=str(key_file(tmp_path)), data_dir=tmp_path / "data")
+    assert there.search_services() == ("brave",) and make_frame(there).web
+    with cli._search_server(there):
+        assert there.searxng_url == "" and not (tmp_path / "data" / "searxng").exists()
+    absent = Config.load(None, workspace=tmp_path, web=True, brave_key_file=str(tmp_path / "none.key"))
+    assert absent.search_services() == ("searxng",) and not make_frame(absent).web
+    # a key file that is there and cannot be used is not passed over in silence: Brave is asked and says why not
+    loose = Config.load(None, workspace=tmp_path, brave_key_file=str(key_file(tmp_path, mode=0o644)))
+    assert loose.search_services() == ("brave",)
+
+
+def test_the_choice_is_made_once_for_a_session(tmp_path):
+    key = tmp_path / "later.key"
+    config = Config.load(None, workspace=tmp_path, brave_key_file=str(key))
+    assert config.search_services() == ("searxng",)
+    key_file(tmp_path).rename(key)
+    assert config.search_services() == ("searxng",) and Config.load(None, workspace=tmp_path, brave_key_file=str(key)).search_services() == ("brave",)
+
+
+def test_the_default_key_file_is_in_the_settings_folder_wherever_that_is(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    config = Config.load(None, workspace=tmp_path)
+    assert config.brave_key_file == "~/.config/vigil/brave.key" and config.brave_key_path() == tmp_path / "xdg" / "vigil" / "brave.key"
+    (tmp_path / "xdg" / "vigil").mkdir(parents=True)
+    key_file(tmp_path).rename(tmp_path / "xdg" / "vigil" / "brave.key")
+    fresh = Config.load(None, workspace=tmp_path)
+    assert fresh.search_services() == ("brave",) and brave_key(fresh) == KEY
+    monkeypatch.delenv("XDG_CONFIG_HOME")
+    assert Config.load(None, workspace=tmp_path).brave_key_path() == Path.home() / ".config" / "vigil" / "brave.key"
+    assert Config.load(None, workspace=tmp_path, brave_key_file="~/keys/b.key").brave_key_path() == Path.home() / "keys" / "b.key"
+
+
+@pytest.mark.parametrize("value", ["", "google", "brave,brave", "searxng;brave", "brave,", "auto,brave", "searxng,auto"])
 def test_a_search_service_that_does_not_exist_is_refused_at_the_start(tmp_path, value):
     with pytest.raises(ValueError, match="web_search_via"):
         Config.load(None, workspace=tmp_path, web_search_via=value)

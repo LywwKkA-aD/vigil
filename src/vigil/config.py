@@ -19,6 +19,7 @@ SKILLS = ("builtin", "all", "off")
 SKILL_HINTS = ("off", "on")
 WEB_CONFIRM = ("ask", "session")
 SEARCH_SERVICES = ("searxng", "brave")
+BRAVE_KEY_FILE = "~/.config/vigil/brave.key"
 _TRUE, _FALSE = {"true", "yes", "on", "1"}, {"false", "no", "off", "0"}
 
 
@@ -94,10 +95,11 @@ class Config:
                                      # naming at most two skills (names only); off until it has been measured
     web: bool = False                # this session may search the web (`vigil --web`)
     searxng_url: str = ""            # the engineer's SearXNG; empty: vigil's own (`vigil web install`)
-    web_search_via: str = "searxng"  # who is asked a query: searxng, brave (the Brave Search API with your key), or both
-                                     # in the order to ask them ("searxng,brave"): the next one when the one before
-                                     # found nothing or did not answer
-    brave_key_file: str = "~/.config/vigil/brave.key"     # one line: the key of your Brave Search API subscription
+    web_search_via: str = "auto"     # who is asked a query: auto (Brave when its key file is there, else SearXNG),
+                                     # searxng, brave (the Brave Search API with your key), or both in the order to ask
+                                     # them ("searxng,brave"): the next one when the one before found nothing or did
+                                     # not answer
+    brave_key_file: str = BRAVE_KEY_FILE                  # one line: the key of your Brave Search API subscription
     web_confirm: str = "ask"         # ask: every query is shown before it is sent; session: queries go out unasked,
                                      # except those that look private (they are always shown)
     web_search_timeout: int = 8      # seconds the search server may take
@@ -108,8 +110,23 @@ class Config:
     web_internal_suffixes: str = ""  # more endings of internal host names, joined by ",", e.g. ".corp.example,.prod"
 
     def search_services(self) -> tuple[str, ...]:
-        """The search services of web_search_via, in the order they are asked."""
-        return tuple(name.strip().lower() for name in self.web_search_via.split(","))
+        """The search services of web_search_via, in the order they are asked. "auto" is decided once, at the first
+        question: Brave when its key file is there (nothing has to be installed then, and a key file that cannot be
+        used is said so, not passed over), else SearXNG."""
+        named = tuple(name.strip().lower() for name in self.web_search_via.split(","))
+        if named != ("auto",):
+            return named
+        chosen = getattr(self, "_auto_search", None)
+        if chosen is None:
+            path = self.brave_key_path()
+            chosen = self._auto_search = ("brave",) if path.exists() or path.is_symlink() else ("searxng",)
+        return chosen
+
+    def brave_key_path(self) -> Path:
+        """Where the Brave key is read from. The default is in the settings folder, which XDG_CONFIG_HOME may move."""
+        if self.brave_key_file == BRAVE_KEY_FILE:
+            return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "vigil" / "brave.key"
+        return Path(self.brave_key_file).expanduser()
 
     @classmethod
     def load(cls, path: Path | None = None, **overrides) -> "Config":
@@ -189,9 +206,9 @@ class Config:
         if cfg.skills not in SKILLS:
             raise ValueError(f"skills must be one of {', '.join(SKILLS)}, got {cfg.skills!r}")
         named = [name.strip().lower() for name in cfg.web_search_via.split(",")]
-        if not named or len(set(named)) != len(named) or any(name not in SEARCH_SERVICES for name in named):
-            raise ValueError(f"web_search_via must name {' or '.join(SEARCH_SERVICES)}, or both in the order to ask them "
-                             f"(\"searxng,brave\"), got {cfg.web_search_via!r}")
+        if named != ["auto"] and (not named or len(set(named)) != len(named) or any(name not in SEARCH_SERVICES for name in named)):
+            raise ValueError(f"web_search_via must be auto, or name {' or '.join(SEARCH_SERVICES)}, or both in the order to "
+                             f"ask them (\"searxng,brave\"), got {cfg.web_search_via!r}")
         if cfg.web_confirm not in WEB_CONFIRM:
             raise ValueError(f"web_confirm must be one of {', '.join(WEB_CONFIRM)}, got {cfg.web_confirm!r}")
         if cfg.web_search_timeout < 1 or cfg.web_searches_per_request < 1 or cfg.web_searches_per_session < 1:

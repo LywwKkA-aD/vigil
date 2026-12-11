@@ -184,31 +184,41 @@ read vigil asks about every host command for that reason.
 Off unless you ask for it. A session started with `vigil --web` (or `web = true` in the settings) offers the model
 `web_search` and `web_fetch`. Without `--web` the model sees neither tool nor a word about the web.
 
-Searching needs a [SearXNG](https://docs.searxng.org/), a search server that asks the public search engines for you:
+Searching needs a search service. There are two, and `web_search_via = "auto"` (the default) takes Brave when its
+key file is there and SearXNG when it is not:
 
-- **vigil's own.** `vigil web install` downloads SearXNG at a pinned commit from its repository and its packages from
-  PyPI into vigil's data folder: about 130 MB, no root, no compiler, no container. After that every `vigil --web`
-  session starts it on `127.0.0.1` at a free port and stops it when the last such session ends. `vigil web` shows its
-  state; `vigil web start` and `vigil web stop` run it by hand; `vigil web remove` deletes it. Its settings file
-  (`settings.yml` in that folder) is written once and is yours to edit, the list of search engines above all: search
-  engines turn automated visitors away from time to time, and `vigil doctor` names the engines that did not answer.
-  SearXNG is a separate program under its own licence (AGPL-3.0); vigil runs it unchanged.
-- **Yours.** Set `searxng_url` to a SearXNG you run, with `json` under `search.formats` in its settings. vigil's own
-  is then not used.
+- **Brave Search, with a key of your own: nothing to install.** Write the key of a
+  [Brave Search API](https://brave.com/search/api/) subscription into `~/.config/vigil/brave.key` (one line,
+  `chmod 600`) and `vigil --web` works. Details below.
+- **SearXNG: no account, about 130 MB to install.** A [SearXNG](https://docs.searxng.org/) is a search server that
+  asks the public search engines for you:
+  - **vigil's own.** `vigil web install` downloads SearXNG at a pinned commit from its repository and its packages from
+    PyPI into vigil's data folder: about 130 MB, no root, no compiler, no container. After that every `vigil --web`
+    session starts it on `127.0.0.1` at a free port and stops it when the last such session ends. `vigil web` shows its
+    state; `vigil web start` and `vigil web stop` run it by hand; `vigil web remove` deletes it. Its settings file
+    (`settings.yml` in that folder) is written once and is yours to edit, the list of search engines above all: search
+    engines turn automated visitors away from time to time, and `vigil doctor` names the engines that did not answer.
+    SearXNG is a separate program under its own licence (AGPL-3.0); vigil runs it unchanged.
+  - **Yours.** Set `searxng_url` to a SearXNG you run, with `json` under `search.formats` in its settings. vigil's own
+    is then not used.
 
-Or the [Brave Search API](https://brave.com/search/api/) with a key of your own, in place of SearXNG or next to it:
+More on the [Brave Search API](https://brave.com/search/api/):
 
-- `web_search_via = "brave"` asks Brave alone (no SearXNG is needed or started); `"searxng,brave"` asks SearXNG first
-  and Brave when SearXNG found nothing or did not answer; `"brave,searxng"` the other way round. The default is
-  `"searxng"`.
-- The key is one line in `~/.config/vigil/brave.key` (`brave_key_file`), readable by you alone (`chmod 600`); a file
-  others can read is not used. The key is sent to `api.search.brave.com` in a header of the search request and
-  appears nowhere else: not in the conversation, not in the session's record, not in an error line.
+- `web_search_via = "auto"` asks Brave alone when the key file is there (no SearXNG is needed or started) and SearXNG
+  when it is not; which one it took is decided when the session starts, and `vigil web` says it. To fix the choice:
+  `"brave"`, `"searxng"`, or both in the order to ask them, `"searxng,brave"` (Brave when SearXNG found nothing or
+  did not answer) or `"brave,searxng"`.
+- The key is one line in `~/.config/vigil/brave.key` (`brave_key_file`; the default follows `XDG_CONFIG_HOME`),
+  readable by you alone (`chmod 600`). A key file that is there and cannot be used (others can read it, it is empty)
+  is not passed over: the search says so and `vigil doctor` says why. The key is sent to `api.search.brave.com` in a
+  header of the search request and appears nowhere else: not in the conversation, not in the session's record, not
+  in an error line.
 - With Brave a query goes to one company, tied to your key, and counts against the plan of that key; `vigil doctor`
   spends one test query on it. The question before a query says where it will go. Everything else on this page holds
   for both services: the approval, the check for private-looking content, the limits, the record.
-- This service is checked against a stand-in in the tests and against the real address without a key (which it
-  refuses, as it should); it has not been run with a real key yet.
+- This service is checked against a stand-in in the tests. On 2026-12-11 it was run against the real address: with
+  a real key (a search, the check of `vigil doctor`, a whole answer of the model with the page read and the sources
+  listed) and with a wrong one, which the service refuses with status 422 and vigil reports as a refused key.
 
 - **What leaves the machine.** A query goes to the SearXNG and from there to the search engines it uses, from your
   network address (or to Brave Search, when you named it). A page is asked for from its own site, from your network

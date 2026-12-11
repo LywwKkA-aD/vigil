@@ -116,7 +116,7 @@ async def searx(base_url: str, query: str, *, timeout: float, client: httpx.Asyn
 def brave_key(cfg) -> str:
     """The key of the engineer's Brave Search API subscription, from its file. Raises ValueError with the line for the
     engineer: the file is missing, can be read by other users, or does not hold one key."""
-    path = Path(cfg.brave_key_file).expanduser()
+    path = cfg.brave_key_path()
     missing = f"no key file at {path} (brave_key_file): write the key of your Brave Search API subscription there"
     try:                                               # opened once and judged by what was opened: nothing can be swapped in between
         opened = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)

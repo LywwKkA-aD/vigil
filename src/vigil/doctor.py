@@ -195,8 +195,9 @@ async def _searxng_check(cfg: Config, client=None, managed=None) -> Check:
     if not url:
         managed = managed or Managed(Path(cfg.data_dir) / "searxng")
         if not managed.installed() and managed.command is None:
-            return Check(name, True, "not set up: `vigil web install` installs vigil's own SearXNG (about 130 MB, no root), "
-                                     "or set searxng_url to yours (the guide, Web access)", required=False)
+            return Check(name, True, f"not set up: write the key of a Brave Search API subscription into {cfg.brave_key_path()} "
+                                     "(nothing to install then), or `vigil web install` installs vigil's own SearXNG (about "
+                                     "130 MB, no root), or set searxng_url to yours (the guide, Web access)", required=False)
         try:
             url, own = await managed.start(user=me), "vigil's own SearXNG at "
         except ManagedProblem as problem:

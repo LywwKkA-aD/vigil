@@ -81,7 +81,7 @@ Each of these is described with its settings in the [user guide](docs/guide.md);
 | A systemd user session | for the sandbox's memory limit (`sandbox_memory_mb`) |
 
 > [!NOTE]
-> vigil is not on PyPI; you run it from a clone with uv. Web access for the model is off unless you start a session with `--web`; `vigil web install` sets up the search server it needs ([guide](docs/guide.md#web-access)).
+> vigil is not on PyPI; you run it from a clone with uv. Web access for the model is off unless you start a session with `--web`; it needs a search service: a Brave Search API key of yours in `~/.config/vigil/brave.key` (nothing to install), or vigil's own SearXNG from `vigil web install` ([guide](docs/guide.md#web-access)).
 
 ## Install and first run
 
@@ -193,7 +193,7 @@ skills = "all"                   # all | builtin | off
 # web access (off unless a session is started with --web)
 web = false                      # true: every session may search the web and read pages
 searxng_url = ""                 # empty: vigil's own SearXNG (`vigil web install`); or the address of yours
-web_search_via = "searxng"       # searxng | brave | "searxng,brave" | "brave,searxng": who is asked, in this order
+web_search_via = "auto"          # auto (Brave when its key file is there, else SearXNG) | searxng | brave | "searxng,brave" | "brave,searxng"
 brave_key_file = "~/.config/vigil/brave.key"   # the key of your Brave Search API subscription, one line, chmod 600
 web_confirm = "ask"              # ask | session: show every query first, or only those that look private
 
