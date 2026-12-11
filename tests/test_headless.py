@@ -85,6 +85,19 @@ def test_the_version_is_printed_without_a_settings_file_a_model_or_a_terminal(tm
     assert code == 0 and capsys.readouterr().out.strip() == "vigil " + version("vigil")
 
 
+def test_a_source_tree_without_package_metadata_still_starts(monkeypatch, capsys):
+    from importlib.metadata import PackageNotFoundError
+
+    from vigil import cli
+
+    def missing(name):
+        raise PackageNotFoundError(name)
+
+    monkeypatch.setattr(cli, "version", missing)
+    assert cli._parser().parse_args(["doctor"]).command == "doctor"
+    assert main(["--version"]) == 0 and capsys.readouterr().out.strip() == "vigil (version unknown)"
+
+
 def test_module_entry_point_shows_help():
     done = subprocess.run([sys.executable, "-m", "vigil", "--help"], capture_output=True, text=True, timeout=60)
     assert done.returncode == 0 and "run" in done.stdout and "doctor" in done.stdout

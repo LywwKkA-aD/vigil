@@ -6,7 +6,7 @@ import contextlib
 import json
 import os
 import sys
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from vigil.config import Config, default_config_path, parse_overrides
@@ -28,13 +28,20 @@ def _common(inner: bool) -> argparse.ArgumentParser:
     return common
 
 
+def _version() -> str:
+    try:
+        return version("vigil")
+    except PackageNotFoundError:           # run from a source tree that was never installed
+        return "(version unknown)"
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="vigil", parents=[_common(False)],
                                      description="A terminal agent for DevSecOps work on a local model.")
     parser.add_argument("-c", "--continue", dest="continue_last", action="store_true",
                         help="continue the last session of this workspace")
     parser.add_argument("--resume", metavar="ID", help="continue the session with this id")
-    parser.add_argument("--version", action="version", version="vigil " + version("vigil"))
+    parser.add_argument("--version", action="version", version="vigil " + _version())
     sub = parser.add_subparsers(dest="command")
     run = sub.add_parser("run", parents=[_common(True)], help="run one request to its end without a terminal")
     run.add_argument("--task", required=True, metavar="FILE", help="file with the request, or - for standard input")
