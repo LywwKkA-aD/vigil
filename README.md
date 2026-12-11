@@ -185,6 +185,7 @@ tool_dirs = "auto"               # auto (Homebrew) | off | absolute directories 
 # help for the model
 hints = "on"                     # on | off: short facts appended to tool results
 answer_checks = true             # format guard and deliverable check on the final answer
+thinking_cut_mark = ""           # the sentence a server other than Strata ends a thinking with when it cuts it short
 check_requirements = false       # a second look at the answer, two short side requests to the model
 instructions = "all"             # all | user | off: instruction files
 skills = "all"                   # all | builtin | off

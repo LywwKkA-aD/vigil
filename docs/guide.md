@@ -331,7 +331,9 @@ A model server with a limit on the thinking of one step ends a too long thinking
 in a plan or a status in the middle of the work. An answer that comes right after such a cut goes back to the model
 once or twice in a run ("the answer came right after the model server cut the thinking short"): the note says that
 this limit is not the step budget and asks for the next tool call if the request is not done. Off with
-`answer_checks = false`, like the other checks.
+`answer_checks = false`, like the other checks. vigil knows the sentence Strata ends such a thinking with; for
+another server put its sentence into `thinking_cut_mark` (it is compared with the end of the thinking, spaces and
+line breaks aside).
 
 ## Instruction files
 

@@ -307,7 +307,7 @@ def build_agent(cfg: Config, checkpointer, *, model: LocalChat | None = None,
         *([DeliverableCheck(cfg, cfg.run_limit)] if cfg.answer_checks else []),
         *([SourceCheck(web, cfg.run_limit)] if web is not None and cfg.answer_checks else []),
         # looks before the other checks: an answer that only ends a cut thinking is not yet the answer to check
-        *([ThinkingCut(cfg.run_limit)] if cfg.answer_checks else []),
+        *([ThinkingCut(cfg.run_limit, cfg.thinking_cut_mark)] if cfg.answer_checks else []),
         # after the checks in the list, so before them in the order the hooks run: a reply with no answer and no
         # tool call is asked again before any check takes it for the answer
         EmptyReply(cfg.run_limit),
