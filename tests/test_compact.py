@@ -627,10 +627,30 @@ async def test_a_summary_request_that_the_server_failed_does_not_cost_the_older_
     assert len(srv.requests[-1]["messages"]) == len(srv.requests[1]["messages"]) + 2
 
 
-async def test_a_summary_request_that_the_server_refuses_as_too_long_lets_the_older_part_go_without_one(mock_server, tmp_path):
+@pytest.mark.parametrize("status", [400, 413])
+async def test_a_summary_request_that_the_server_refuses_as_too_long_lets_the_older_part_go_without_one(mock_server, tmp_path, status):
     srv, _, _, events, messages = await long_run(
         mock_server, tmp_path, call("run", command=LOUD), {**call("run", command=LOUD), "usage": NO_ROOM},
-        {"status": 400, "error": "request exceeds the available context size"}, {"content": "all done"})
+        {"status": status, "error": "request exceeds the available context size"}, {"content": "all done"})
     failed, done = [e for e in events if e["type"] == "compaction"]
     assert failed["error"].startswith("the summary request failed") and done["summary"] == "none"
     assert messages[-1].content == "all done"
+
+
+async def test_on_request_the_older_part_is_replaced_without_a_summary_and_without_asking_the_model(mock_server, tmp_path):
+    # the way out when /compact was advised after a refused request and the model then writes no summary
+    srv = await mock_server([{"content": "x" * 6000}, {"content": "y"}, {"content": WORK_NOT_SUMMARY},
+                             {"content": "Next I will read baseline.md."}])
+    cfg = config(tmp_path, srv.url, context_tokens=4000, max_tokens=400)
+    async with Session.open(cfg) as s:
+        await collect(s.send("one"))
+        await collect(s.send("two"))
+        with pytest.raises(RuntimeError, match="no usable summary"):
+            await s.compact()
+        info = await s.compact(summary=False)
+        assert info["summary"] == "none" and info["after"] < info["before"]
+        head = (await s.messages())[0]
+        assert "no summary of it could be written" in head.content and info["file"] in head.content
+        assert (cfg.state_dir / "artifacts" / s.id / "history").exists()
+    assert len(srv.requests) == 4
+

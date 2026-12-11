@@ -282,7 +282,7 @@ async def _summary(replaced: list[AnyMessage], model, cfg: Config) -> str:
             second = True
     except Exception as problem:       # noqa: BLE001 - whatever went wrong, the conversation stays as it is
         failed = RequestFailed(f"the summary request failed: {type(problem).__name__}: {problem}")
-        failed.refused = getattr(problem, "status_code", None) == 400
+        failed.refused = getattr(problem, "status_code", None) in (400, 413)
         raise failed from problem
     said = _text(reply.content).strip()
     summary = without_trailing_calls(said)

@@ -39,7 +39,7 @@ before it was killed. An approved host command shows that it is running until it
 | `/retry` | ask the last request again; after a step limit or a stop it continues the run instead of starting over |
 | `/diff`, `/diff <file>` | what the file tools changed in the last request, each file against what it was before (below) |
 | `/undo`, `/undo chat` | take back the last request and its answer, and put back the files it changed (below); `chat`: the conversation only |
-| `/compact` | replace the older part of the conversation with a summary now |
+| `/compact`, `/compact drop` | replace the older part of the conversation with a summary now; `drop`: with the path of its saved text alone, when no summary can be written |
 | `/context` | how full the model's context is |
 | `/effort off\|high\|xhigh`, `/thinking on\|off` | reasoning effort; show or hide the model's thinking |
 | `/trust`, `/untrust` | read and trust the workspace's instruction files and skills |
@@ -308,7 +308,8 @@ More on the [Brave Search API](https://brave.com/search/api/):
   the next request would not fit at all by then, the older part is replaced without a summary (or with one that was
   cut off at the token limit, as far as it goes) and the model is told to read the end of the saved text first: a run
   does not end because a summary could not be written. The line in the terminal says `compacted without a summary`,
-  and the session log keeps the start of the reply that was no summary.
+  and the session log keeps the start of the reply that was no summary. `/compact drop` does the same by hand, with
+  no model call: the way on when `/compact` answered that no summary could be written.
 - **Set-aside output.** Very long tool output and very large pasted text are stored per session
   (`state_dir/artifacts/<session id>/`, `/.vigil/` for the model) and the model gets a preview with the path.
 

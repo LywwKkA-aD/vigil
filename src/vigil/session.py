@@ -26,7 +26,7 @@ from vigil.agent import build_agent
 from vigil.budget import CONTINUE, LIMIT
 from vigil.frame import Frame, make_frame, probed_frame
 from vigil.checks import NOTE
-from vigil.compact import REQUEST, SUMMARY, compact, is_request
+from vigil.compact import REQUEST, SUMMARY, compact, is_request, replace_without_summary
 from vigil.config import Config
 from vigil.reattach import is_reattached
 from vigil.events import approval_event, stream_events
@@ -455,16 +455,21 @@ class Session:
     def allow_command(self, command: str) -> None:
         self.allow.add((command, str(self.cfg.workspace)))
 
-    async def compact(self) -> dict | None:
-        """Replace the older part of the conversation by a summary now. None: there is nothing to replace."""
+    async def compact(self, summary: bool = True) -> dict | None:
+        """Replace the older part of the conversation by a summary now. None: there is nothing to replace.
+        `summary=False`: by the path of its saved text alone, with no model call (the way on when the model writes
+        no summary and the conversation no longer fits)."""
         if await self.pending():
             raise RuntimeError("an approval is waiting; /retry asks it again (or send a new request, which drops it)")
         try:
             await self._tunnel.ensure()                 # as before a request: a dropped connection is opened again
         except RemoteError as problem:
             raise RuntimeError(str(problem)) from problem
-        done = await compact(await self.messages(), self._model or make_model(self.cfg), self.cfg, self.id,
-                             self.frame.reattach)
+        if summary:
+            done = await compact(await self.messages(), self._model or make_model(self.cfg), self.cfg, self.id,
+                                 self.frame.reattach)
+        else:
+            done = replace_without_summary(await self.messages(), self.cfg, self.id, self.frame.reattach)
         if done is None:
             return None
         update, info = done

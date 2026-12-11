@@ -26,7 +26,7 @@ from prompt_toolkit.styles import DynamicStyle
 from rich.console import Console
 from rich.text import Text
 
-from vigil.compact import estimate
+from vigil.compact import NoSummary, RequestFailed, estimate
 from vigil import persona
 from vigil.config import EFFORTS, THEMES, Config
 from vigil.remote import ACTIONS, RemoteError, Tunnel, models
@@ -435,12 +435,18 @@ class App:
                     self.console.print(Text(sanitize(text)))
                     if code:
                         self._say(f"the command ended with exit code {code}", "warn")
+        elif name == "compact" and arg not in ("", "drop"):
+            self._say("usage: /compact, or /compact drop (the older part goes without a summary)")
         elif name == "compact":
-            self._say("summarising the older part of the conversation… (Esc stops)")
+            if not arg:
+                self._say("summarising the older part of the conversation… (Esc stops)")
             try:
-                done = await self._stoppable(self.session.compact())
+                done = await self._stoppable(self.session.compact(summary=not arg))
             except _Stopped:
                 self._say("not compacted: stopped", "warn")
+            except (NoSummary, RequestFailed) as problem:
+                self._say(f"not compacted: {sanitize(str(problem))}. /compact drop replaces the older part by the path of "
+                          "its saved text, with no summary", "warn")
             except RuntimeError as problem:
                 self._say(f"not compacted: {sanitize(str(problem))}", "warn")
             else:

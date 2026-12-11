@@ -339,3 +339,22 @@ async def test_slash_diff_shows_what_the_last_request_changed(mock_server, tmp_p
     await term.wait_for("nothing.txt is not among the files the last request changed: app.conf")
     term.send("/quit\r")
     assert await term.wait_exit() == 0
+
+
+async def test_compact_names_the_way_on_when_no_summary_could_be_written_and_drop_takes_it(mock_server, tmp_path, launch):
+    srv = await mock_server([{"content": "x" * 6000}, {"content": "y"}, {"content": "Next I will read baseline.md."},
+                             {"content": "And then the inventory."}])
+    term = launch(srv.url, "--set", "context_tokens=4000", "--set", "max_tokens=400")
+    await term.wait_for("0K/4K")
+    for request in ("one", "two"):
+        term.send(request + "\r")
+        await input_line(term)
+    term.send("/compact\r")
+    screen = await term.wait_for("no usable summary")
+    await input_line(term)
+    assert "/compact drop" in term.text()
+    term.send("/compact drop\r")
+    await term.wait_for("context compacted without a summary")
+    assert len(srv.requests) == 4
+    term.send("/compact nonsense\r")
+    await term.wait_for("usage: /compact, or /compact drop")

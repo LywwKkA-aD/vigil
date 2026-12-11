@@ -10,7 +10,7 @@ HELP = """\
 /diff [file]             what the file tools changed in the last request: each file against what it was before
 /retry                   continue a stopped answer, or ask the last request again
 /context                 how full the context is
-/compact                 replace the older part of the conversation by a summary (happens by itself when the context fills up)
+/compact [drop]          replace the older part of the conversation by a summary (happens by itself when the context fills up); drop: without a summary, when none can be written
 /model start|stop|status  the model servers (your models_command, here or on the remote machine)
 /theme [name]            colours: ember, ember-light or terminal
 /trust [off]             read this workspace's AGENTS.md and .vigil/skills/ and trust them from the next session; off withdraws it
