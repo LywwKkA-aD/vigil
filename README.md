@@ -116,6 +116,7 @@ uv run vigil --workspace DIR -c                 # another directory, continue it
 uv run vigil run --task FILE --json out.json    # one request, no terminal
 uv run vigil --auto                             # the auto mode: asks only about what your rules or the built-in list name
 uv run vigil doctor                             # is this machine ready?
+uv run vigil --version                          # which version is installed here
 uv run vigil rules [check TOOL TEXT]            # your rules in the order they are tried; what a call would get
 uv run vigil tools [install]                    # command-line tools the sandbox has; install the missing (Homebrew)
 uv run vigil skills                             # the skills a session here would offer, and why others not

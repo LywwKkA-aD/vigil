@@ -79,6 +79,12 @@ async def test_cli_refuses_an_unknown_setting(tmp_path, capsys):
     assert code == 2 and "nonsense" in capsys.readouterr().err
 
 
+def test_the_version_is_printed_without_a_settings_file_a_model_or_a_terminal(tmp_path, capsys):
+    from importlib.metadata import version
+    code = main(["--version", "--config", str(tmp_path / "no-such.toml")])
+    assert code == 0 and capsys.readouterr().out.strip() == "vigil " + version("vigil")
+
+
 def test_module_entry_point_shows_help():
     done = subprocess.run([sys.executable, "-m", "vigil", "--help"], capture_output=True, text=True, timeout=60)
     assert done.returncode == 0 and "run" in done.stdout and "doctor" in done.stdout

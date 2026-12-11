@@ -6,6 +6,7 @@ import contextlib
 import json
 import os
 import sys
+from importlib.metadata import version
 from pathlib import Path
 
 from vigil.config import Config, default_config_path, parse_overrides
@@ -33,6 +34,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("-c", "--continue", dest="continue_last", action="store_true",
                         help="continue the last session of this workspace")
     parser.add_argument("--resume", metavar="ID", help="continue the session with this id")
+    parser.add_argument("--version", action="version", version="vigil " + version("vigil"))
     sub = parser.add_subparsers(dest="command")
     run = sub.add_parser("run", parents=[_common(True)], help="run one request to its end without a terminal")
     run.add_argument("--task", required=True, metavar="FILE", help="file with the request, or - for standard input")
