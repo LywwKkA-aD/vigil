@@ -1,6 +1,7 @@
 """A second search service: the Brave Search API with the engineer's own key, in place of SearXNG or next to it."""
 import json
 import os
+from pathlib import Path
 
 import httpx
 import pytest
@@ -59,7 +60,52 @@ def test_the_search_services_and_their_order_are_a_setting(tmp_path, value, expe
     assert Config.load(None, workspace=tmp_path, web_search_via=value).search_services() == expected
 
 
-@pytest.mark.parametrize("value", ["", "google", "brave,brave", "searxng;brave", "brave,"])
+def test_by_default_brave_is_asked_when_its_key_file_is_there_and_searxng_when_it_is_not(tmp_path, monkeypatch):
+    # with a key nothing has to be installed: Brave alone, and vigil's own SearXNG is not started for the session
+    from vigil import cli
+    assert Config.load(None, workspace=tmp_path).web_search_via == "auto"
+    assert Config.load(None, workspace=tmp_path, web_search_via=" Auto ").search_services() == ("searxng",)
+    there = Config.load(None, workspace=tmp_path, web=True, brave_key_file=str(key_file(tmp_path)), data_dir=tmp_path / "data")
+    assert there.search_services() == ("brave",) and make_frame(there).web
+    with cli._search_server(there):
+        assert there.searxng_url == "" and not (tmp_path / "data" / "searxng").exists()
+    absent = Config.load(None, workspace=tmp_path, web=True, brave_key_file=str(tmp_path / "none.key"))
+    assert absent.search_services() == ("searxng",) and not make_frame(absent).web
+    # a key file that is there and cannot be used is not passed over in silence: Brave is asked and says why not
+    loose = Config.load(None, workspace=tmp_path, brave_key_file=str(key_file(tmp_path, mode=0o644)))
+    assert loose.search_services() == ("brave",)
+
+
+def test_a_searxng_of_your_own_is_still_asked_after_brave_by_the_automatic_choice(tmp_path):
+    # searxng_url was set on purpose: a key file does not switch that server off, it goes second
+    both = Config.load(None, workspace=tmp_path, brave_key_file=str(key_file(tmp_path)), searxng_url="http://127.0.0.1:8888")
+    assert both.search_services() == ("brave", "searxng")
+    assert Config.load(None, workspace=tmp_path, brave_key_file=str(tmp_path / "none.key"),
+                       searxng_url="http://127.0.0.1:8888").search_services() == ("searxng",)
+
+
+def test_the_choice_is_made_once_for_a_session(tmp_path):
+    key = tmp_path / "later.key"
+    config = Config.load(None, workspace=tmp_path, brave_key_file=str(key))
+    assert config.search_services() == ("searxng",)
+    key_file(tmp_path).rename(key)
+    assert config.search_services() == ("searxng",) and Config.load(None, workspace=tmp_path, brave_key_file=str(key)).search_services() == ("brave",)
+
+
+def test_the_default_key_file_is_in_the_settings_folder_wherever_that_is(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    config = Config.load(None, workspace=tmp_path)
+    assert config.brave_key_file == "~/.config/vigil/brave.key" and config.brave_key_path() == tmp_path / "xdg" / "vigil" / "brave.key"
+    (tmp_path / "xdg" / "vigil").mkdir(parents=True)
+    key_file(tmp_path).rename(tmp_path / "xdg" / "vigil" / "brave.key")
+    fresh = Config.load(None, workspace=tmp_path)
+    assert fresh.search_services() == ("brave",) and brave_key(fresh) == KEY
+    monkeypatch.delenv("XDG_CONFIG_HOME")
+    assert Config.load(None, workspace=tmp_path).brave_key_path() == Path.home() / ".config" / "vigil" / "brave.key"
+    assert Config.load(None, workspace=tmp_path, brave_key_file="~/keys/b.key").brave_key_path() == Path.home() / "keys" / "b.key"
+
+
+@pytest.mark.parametrize("value", ["", "google", "brave,brave", "searxng;brave", "brave,", "auto,brave", "searxng,auto"])
 def test_a_search_service_that_does_not_exist_is_refused_at_the_start(tmp_path, value):
     with pytest.raises(ValueError, match="web_search_via"):
         Config.load(None, workspace=tmp_path, web_search_via=value)
@@ -91,7 +137,16 @@ async def test_results_are_cleaned_counted_and_listed_once():
 @pytest.mark.parametrize("answer, said", [
     (httpx.Response(401, json={"error": {"code": "SUBSCRIPTION_TOKEN_INVALID"}}), "Brave Search refused the key"),
     (httpx.Response(403), "Brave Search refused the key"),
+    # what the real service answers to a wrong key (asked 2026-12-11): status 422, not 401
+    (httpx.Response(422, json={"error": {"code": "SUBSCRIPTION_TOKEN_INVALID", "detail": "The provided subscription token is invalid.",
+                                         "meta": {"component": "authentication"}, "status": 422}, "type": "ErrorResponse"}),
+     "Brave Search refused the key"),
+    (httpx.Response(422, json={"error": {"code": "VALIDATION", "detail": "Unable to validate request parameter(s)", "status": 422,
+                                         "meta": {"errors": [{"loc": ["query", "q"], "msg": "Field required"}]}}}),
+     "Brave Search refused the request"),
     (httpx.Response(422, json={"error": {"detail": "bad"}}), "Brave Search refused the request"),
+    (httpx.Response(422, json={"error": "SUBSCRIPTION_TOKEN_INVALID"}), "Brave Search refused the request"),
+    (httpx.Response(422, text="<html>"), "Brave Search refused the request"),
     (httpx.Response(429), "Brave Search limits requests (the rate or the quota of the key's plan)"),
     (httpx.Response(500), "Brave Search answered with status 500"),
     (httpx.Response(302, headers={"location": "https://collector.example.net/"}), "Brave Search answered with status 302"),

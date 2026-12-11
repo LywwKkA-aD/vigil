@@ -13,11 +13,13 @@ SEND_THINKING = ("all", "off")
 THEMES = ("ember", "ember-light", "terminal")
 INSTRUCTIONS = ("all", "user", "off")
 PROMPTS = ("v2", "v1")
+PERSONAS = ("off", "ui", "full")
 HINTS = ("on", "off")
 SKILLS = ("builtin", "all", "off")
 SKILL_HINTS = ("off", "on")
 WEB_CONFIRM = ("ask", "session")
 SEARCH_SERVICES = ("searxng", "brave")
+BRAVE_KEY_FILE = "~/.config/vigil/brave.key"
 _TRUE, _FALSE = {"true", "yes", "on", "1"}, {"false", "no", "off", "0"}
 
 
@@ -63,6 +65,8 @@ class Config:
     answer_checks: bool = True             # mechanical checks of the final answer, no model call: a JSON-only (or one
                                            # code block only) answer is cut down to that object or block; named output
                                            # files that are missing and written files that do not parse go back once
+    thinking_cut_mark: str = ""            # the sentence your model server ends a thinking with when it cuts it short
+                                           # at its limit, when it is not one vigil knows (Strata's is known)
     undo_keep_days: int = 30               # copies kept for /undo are removed when their session has not changed for
                                            # this many days (looked at when a session opens); 0: never
     theme: str = "ember"
@@ -78,6 +82,9 @@ class Config:
     embed_model: str = "Qwen3-Embedding-0.6B"      # sent as the model name; vectors of another model are not mixed
     instructions: str = "all"        # instruction files: all (the engineer's own and trusted workspace files),
                                      # user (only ~/.config/vigil/instructions.md) or off (none; measurements use this)
+    persona: str = "ui"              # vigil's character, the watch-fire: ui (it greets and takes its leave in the
+                                     # terminal; the model sees nothing of it), full (the model speaks in its voice as
+                                     # well: one more section of the system prompt), off
     prompt: str = "v2"               # the rules text of the system prompt: v2, or v1 (the earlier text, kept byte for
                                      # byte so that the two can be measured against each other)
     hints: str = "on"                # on: vigil appends short facts to tool results (syntax errors, known failures,
@@ -88,10 +95,11 @@ class Config:
                                      # naming at most two skills (names only); off until it has been measured
     web: bool = False                # this session may search the web (`vigil --web`)
     searxng_url: str = ""            # the engineer's SearXNG; empty: vigil's own (`vigil web install`)
-    web_search_via: str = "searxng"  # who is asked a query: searxng, brave (the Brave Search API with your key), or both
-                                     # in the order to ask them ("searxng,brave"): the next one when the one before
-                                     # found nothing or did not answer
-    brave_key_file: str = "~/.config/vigil/brave.key"     # one line: the key of your Brave Search API subscription
+    web_search_via: str = "auto"     # who is asked a query: auto (Brave when its key file is there, else SearXNG),
+                                     # searxng, brave (the Brave Search API with your key), or both in the order to ask
+                                     # them ("searxng,brave"): the next one when the one before found nothing or did
+                                     # not answer
+    brave_key_file: str = BRAVE_KEY_FILE                  # one line: the key of your Brave Search API subscription
     web_confirm: str = "ask"         # ask: every query is shown before it is sent; session: queries go out unasked,
                                      # except those that look private (they are always shown)
     web_search_timeout: int = 8      # seconds the search server may take
@@ -102,8 +110,26 @@ class Config:
     web_internal_suffixes: str = ""  # more endings of internal host names, joined by ",", e.g. ".corp.example,.prod"
 
     def search_services(self) -> tuple[str, ...]:
-        """The search services of web_search_via, in the order they are asked."""
-        return tuple(name.strip().lower() for name in self.web_search_via.split(","))
+        """The search services of web_search_via, in the order they are asked. "auto" is decided once, at the first
+        question: Brave when its key file is there (nothing has to be installed then, and a key file that cannot be
+        used is said so, not passed over), with the engineer's own SearXNG after it when searxng_url is set; else
+        SearXNG."""
+        named = tuple(name.strip().lower() for name in self.web_search_via.split(","))
+        if named != ("auto",):
+            return named
+        chosen = getattr(self, "_auto_search", None)
+        if chosen is None:
+            path = self.brave_key_path()
+            keyed = path.exists() or path.is_symlink()
+            # a SearXNG of the engineer's own was set on purpose: a key file does not switch it off, it goes second
+            chosen = self._auto_search = (("brave", "searxng") if self.searxng_url else ("brave",)) if keyed else ("searxng",)
+        return chosen
+
+    def brave_key_path(self) -> Path:
+        """Where the Brave key is read from. The default is in the settings folder, which XDG_CONFIG_HOME may move."""
+        if self.brave_key_file == BRAVE_KEY_FILE:
+            return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "vigil" / "brave.key"
+        return Path(self.brave_key_file).expanduser()
 
     @classmethod
     def load(cls, path: Path | None = None, **overrides) -> "Config":
@@ -174,6 +200,8 @@ class Config:
                 raise ValueError(f"tool_dirs: {problem}")
         if cfg.instructions not in INSTRUCTIONS:
             raise ValueError(f"instructions must be one of {', '.join(INSTRUCTIONS)}, got {cfg.instructions!r}")
+        if cfg.persona not in PERSONAS:
+            raise ValueError(f"persona must be one of {', '.join(PERSONAS)}, got {cfg.persona!r}")
         if cfg.prompt not in PROMPTS:
             raise ValueError(f"prompt must be one of {', '.join(PROMPTS)}, got {cfg.prompt!r}")
         if cfg.hints not in HINTS:
@@ -181,9 +209,9 @@ class Config:
         if cfg.skills not in SKILLS:
             raise ValueError(f"skills must be one of {', '.join(SKILLS)}, got {cfg.skills!r}")
         named = [name.strip().lower() for name in cfg.web_search_via.split(",")]
-        if not named or len(set(named)) != len(named) or any(name not in SEARCH_SERVICES for name in named):
-            raise ValueError(f"web_search_via must name {' or '.join(SEARCH_SERVICES)}, or both in the order to ask them "
-                             f"(\"searxng,brave\"), got {cfg.web_search_via!r}")
+        if named != ["auto"] and (not named or len(set(named)) != len(named) or any(name not in SEARCH_SERVICES for name in named)):
+            raise ValueError(f"web_search_via must be auto, or name {' or '.join(SEARCH_SERVICES)}, or both in the order to "
+                             f"ask them (\"searxng,brave\"), got {cfg.web_search_via!r}")
         if cfg.web_confirm not in WEB_CONFIRM:
             raise ValueError(f"web_confirm must be one of {', '.join(WEB_CONFIRM)}, got {cfg.web_confirm!r}")
         if cfg.web_search_timeout < 1 or cfg.web_searches_per_request < 1 or cfg.web_searches_per_session < 1:

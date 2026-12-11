@@ -6,6 +6,7 @@ import contextlib
 import json
 import os
 import sys
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from vigil.config import Config, default_config_path, parse_overrides
@@ -27,12 +28,20 @@ def _common(inner: bool) -> argparse.ArgumentParser:
     return common
 
 
+def _version() -> str:
+    try:
+        return version("vigil")
+    except PackageNotFoundError:           # run from a source tree that was never installed
+        return "(version unknown)"
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="vigil", parents=[_common(False)],
                                      description="A terminal agent for DevSecOps work on a local model.")
     parser.add_argument("-c", "--continue", dest="continue_last", action="store_true",
                         help="continue the last session of this workspace")
     parser.add_argument("--resume", metavar="ID", help="continue the session with this id")
+    parser.add_argument("--version", action="version", version="vigil " + _version())
     sub = parser.add_subparsers(dest="command")
     run = sub.add_parser("run", parents=[_common(True)], help="run one request to its end without a terminal")
     run.add_argument("--task", required=True, metavar="FILE", help="file with the request, or - for standard input")
@@ -184,6 +193,7 @@ def _web(cfg: Config, action: str, yes: bool) -> int:
             print(f"removed {managed.folder}")
         else:
             address = managed.running()
+            auto = cfg.web_search_via.strip().lower() == "auto"
             if "brave" in cfg.search_services():
                 from vigil.web.search import brave_key
                 try:
@@ -191,7 +201,18 @@ def _web(cfg: Config, action: str, yes: bool) -> int:
                     state = "its key file is in order"
                 except ValueError as problem:
                     state = str(problem)
+                if auto and cfg.searxng_url:
+                    print(f"web_search_via = auto: there is a key file for Brave Search, so queries go to Brave Search first, "
+                          f"then to your SearXNG at {cfg.searxng_url} ({state})")
+                    return 0
+                if auto:
+                    print(f"web_search_via = auto: there is a key file for Brave Search, so queries go to Brave Search and "
+                          f"nothing else is needed ({state})")
+                    return 0
                 print(f"web_search_via = {', '.join(cfg.search_services())}: queries go to Brave Search too ({state})")
+            elif auto:
+                print(f"web_search_via = auto: no key file for Brave Search at {cfg.brave_key_path()}, so queries go to SearXNG "
+                      "(with a key there nothing has to be installed)")
             if cfg.searxng_url:
                 print(f"searxng_url is set: web sessions use {cfg.searxng_url}, not vigil's own SearXNG")
             if not managed.installed() and not address:

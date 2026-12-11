@@ -122,15 +122,18 @@ def _clip(text: str, room: int) -> str:
     return text if cell_len(text) <= room else set_cell_size(text, max(0, room - 1)) + "…"
 
 
-def banner(look: Look, s: Status, workspace, version: str, width: int = 80, colour: bool = True) -> Group:
+def banner(look: Look, s: Status, workspace, version: str, width: int = 80, colour: bool = True,
+           greeting: str | None = None) -> Group:
     """What the program shows when it starts: the logo's fire beside the name and version, the model, the
-    workspace. Without the fire (only its lines of text) in a narrow window or a terminal without colour."""
+    workspace, and under them what the fire says (`greeting`, vigil.persona). Without the fire (only its lines of
+    text) in a narrow window or a terminal without colour."""
     model, effort, context = sanitize(s.model), sanitize(str(s.effort)), f"{s.context_max // 1000}K context"
     lines = [Text.assemble(("vigil", look.strong), (f"  {version}", look.dim)),
              Text.assemble(model, (f"   {effort}   {context}", look.dim)),
              Text.assemble(_short(workspace), ("   /help for commands", look.dim))]
+    said = [Text(greeting, style=look.dim)] if greeting else []
     if not colour or width < HEADER_FIRE_WIDTH:
-        return Group(*lines)
+        return Group(*lines, *said)
     try:
         room = width - 14                                   # "  ", nine cells of fire, "   "
         help_ = "   /help for commands"
@@ -138,10 +141,10 @@ def banner(look: Look, s: Status, workspace, version: str, width: int = 80, colo
                  Text.assemble(_clip(model, room - cell_len(f"   {effort}   {context}")), (f"   {effort}   {context}", look.dim)),
                  Text.assemble(_short(workspace, max(8, room - cell_len(help_))), (help_, look.dim))]
         rows = [Text.assemble("  ", fire, "   ", text, no_wrap=True, overflow="ellipsis")
-                for fire, text in zip(_fire(look), [Text(), *lines, Text()])]
+                for fire, text in zip(_fire(look), [Text(), *lines, Text(_clip(greeting, room), style=look.dim) if greeting else Text()])]
         return Group(Text(""), *rows, Text(""))
     except Exception:  # noqa: BLE001 - a header that cannot be drawn is its lines of text
-        return Group(*lines)
+        return Group(*lines, *said)
 
 
 class _Busy:
@@ -362,8 +365,10 @@ class Renderer:
                 self._print(Text("■ the context could not be compacted: " + sanitize(str(event["error"])), style=self.look.warn))
             else:
                 self.status.context_used = event["after"]
-                self._print(Text(f"◇ context compacted: {event['before'] // 1000}K → {event['after'] // 1000}K tokens · "
-                                 f"the earlier part is in {sanitize(str(event['file']))}", style=self.look.dim))
+                how = {"none": " without a summary", "cut": " with a summary that was cut off"}.get(event.get("summary"), "")
+                self._print(Text(f"◇ context compacted{how}: {event['before'] // 1000}K → {event['after'] // 1000}K tokens · "
+                                 f"the earlier part is in {sanitize(str(event['file']))}",
+                                 style=self.look.warn if how else self.look.dim))
         elif kind == "answer":
             self._settle()
             if event["text"].strip() != self._shown.strip():   # a check changed the reply after it streamed

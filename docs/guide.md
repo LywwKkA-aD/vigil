@@ -39,13 +39,27 @@ before it was killed. An approved host command shows that it is running until it
 | `/retry` | ask the last request again; after a step limit or a stop it continues the run instead of starting over |
 | `/diff`, `/diff <file>` | what the file tools changed in the last request, each file against what it was before (below) |
 | `/undo`, `/undo chat` | take back the last request and its answer, and put back the files it changed (below); `chat`: the conversation only |
-| `/compact` | replace the older part of the conversation with a summary now |
+| `/compact`, `/compact drop` | replace the older part of the conversation with a summary now; `drop`: with the path of its saved text alone, when no summary can be written |
 | `/context` | how full the model's context is |
 | `/effort off\|high\|xhigh`, `/thinking on\|off` | reasoning effort; show or hide the model's thinking |
 | `/trust`, `/untrust` | read and trust the workspace's instruction files and skills |
 | `/skills`, `/skill <name>` | list the skills; attach one to the next request |
 | `/model start\|stop\|status` | the model servers (your `models_command`) |
 | `/theme <name>`, `/quit` | |
+
+### The watch-fire
+
+vigil has a character: the fire of its logo, kept burning through the night watch. `persona` says how much of it
+you get:
+
+- `persona = "ui"` (default): the program greets under its header when it starts, by the hour of the day, and
+  takes its leave when it ends. The model sees nothing of this and answers as before. Errors, approval questions
+  and checks are never in character.
+- `persona = "full"`: the model speaks in that voice as well, from one more section of the system prompt: dry,
+  brief, a little gruff about careless configuration; one short remark per answer, and none in files, commands,
+  code, JSON or an answer whose form you fixed. A voice changes how a model behaves, so this is a choice and not
+  the default; compare for yourself with `--set persona=full`.
+- `persona = "off"`: neither.
 
 ### Undo
 
@@ -170,31 +184,42 @@ read vigil asks about every host command for that reason.
 Off unless you ask for it. A session started with `vigil --web` (or `web = true` in the settings) offers the model
 `web_search` and `web_fetch`. Without `--web` the model sees neither tool nor a word about the web.
 
-Searching needs a [SearXNG](https://docs.searxng.org/), a search server that asks the public search engines for you:
+Searching needs a search service. There are two, and `web_search_via = "auto"` (the default) takes Brave when its
+key file is there and SearXNG when it is not:
 
-- **vigil's own.** `vigil web install` downloads SearXNG at a pinned commit from its repository and its packages from
-  PyPI into vigil's data folder: about 130 MB, no root, no compiler, no container. After that every `vigil --web`
-  session starts it on `127.0.0.1` at a free port and stops it when the last such session ends. `vigil web` shows its
-  state; `vigil web start` and `vigil web stop` run it by hand; `vigil web remove` deletes it. Its settings file
-  (`settings.yml` in that folder) is written once and is yours to edit, the list of search engines above all: search
-  engines turn automated visitors away from time to time, and `vigil doctor` names the engines that did not answer.
-  SearXNG is a separate program under its own licence (AGPL-3.0); vigil runs it unchanged.
-- **Yours.** Set `searxng_url` to a SearXNG you run, with `json` under `search.formats` in its settings. vigil's own
-  is then not used.
+- **Brave Search, with a key of your own: nothing to install.** Write the key of a
+  [Brave Search API](https://brave.com/search/api/) subscription into `~/.config/vigil/brave.key` (one line,
+  `chmod 600`) and `vigil --web` works. Details below.
+- **SearXNG: no account, about 130 MB to install.** A [SearXNG](https://docs.searxng.org/) is a search server that
+  asks the public search engines for you:
+  - **vigil's own.** `vigil web install` downloads SearXNG at a pinned commit from its repository and its packages from
+    PyPI into vigil's data folder: about 130 MB, no root, no compiler, no container. After that every `vigil --web`
+    session starts it on `127.0.0.1` at a free port and stops it when the last such session ends. `vigil web` shows its
+    state; `vigil web start` and `vigil web stop` run it by hand; `vigil web remove` deletes it. Its settings file
+    (`settings.yml` in that folder) is written once and is yours to edit, the list of search engines above all: search
+    engines turn automated visitors away from time to time, and `vigil doctor` names the engines that did not answer.
+    SearXNG is a separate program under its own licence (AGPL-3.0); vigil runs it unchanged.
+  - **Yours.** Set `searxng_url` to a SearXNG you run, with `json` under `search.formats` in its settings. vigil's own
+    is then not used.
 
-Or the [Brave Search API](https://brave.com/search/api/) with a key of your own, in place of SearXNG or next to it:
+More on the [Brave Search API](https://brave.com/search/api/):
 
-- `web_search_via = "brave"` asks Brave alone (no SearXNG is needed or started); `"searxng,brave"` asks SearXNG first
-  and Brave when SearXNG found nothing or did not answer; `"brave,searxng"` the other way round. The default is
-  `"searxng"`.
-- The key is one line in `~/.config/vigil/brave.key` (`brave_key_file`), readable by you alone (`chmod 600`); a file
-  others can read is not used. The key is sent to `api.search.brave.com` in a header of the search request and
-  appears nowhere else: not in the conversation, not in the session's record, not in an error line.
+- `web_search_via = "auto"` asks Brave alone when the key file is there (no SearXNG is needed or started) and SearXNG
+  when it is not; with a SearXNG of your own in `searxng_url`, that one is asked after Brave. Which one it took is
+  decided when the session starts, and `vigil web` says it. To fix the choice:
+  `"brave"`, `"searxng"`, or both in the order to ask them, `"searxng,brave"` (Brave when SearXNG found nothing or
+  did not answer) or `"brave,searxng"`.
+- The key is one line in `~/.config/vigil/brave.key` (`brave_key_file`; the default follows `XDG_CONFIG_HOME`),
+  readable by you alone (`chmod 600`). A key file that is there and cannot be used (others can read it, it is empty)
+  is not passed over: the search says so and `vigil doctor` says why. The key is sent to `api.search.brave.com` in a
+  header of the search request and appears nowhere else: not in the conversation, not in the session's record, not
+  in an error line.
 - With Brave a query goes to one company, tied to your key, and counts against the plan of that key; `vigil doctor`
   spends one test query on it. The question before a query says where it will go. Everything else on this page holds
   for both services: the approval, the check for private-looking content, the limits, the record.
-- This service is checked against a stand-in in the tests and against the real address without a key (which it
-  refuses, as it should); it has not been run with a real key yet.
+- This service is checked against a stand-in in the tests. On 2026-12-11 it was run against the real address: with
+  a real key (a search, the check of `vigil doctor`, a whole answer of the model with the page read and the sources
+  listed) and with a wrong one, which the service refuses with status 422 and vigil reports as a refused key.
 
 - **What leaves the machine.** A query goes to the SearXNG and from there to the search engines it uses, from your
   network address (or to Brave Search, when you named it). A page is asked for from its own site, from your network
@@ -280,6 +305,12 @@ Or the [Brave Search API](https://brave.com/search/api/) with a key of your own,
   model went on with the work instead) is asked for once more and never used as one. vigil itself appends the list of files
   written so far, your latest request word for word when it is no longer in the kept part (at every compaction, up
   to 5 % of the context), and the text of skills in use. The full replaced text stays readable for the model under `/.vigil/history/`.
+  When no summary can be made, the conversation stays as it is and compaction is tried again some steps later. When
+  the next request would not fit at all by then, the older part is replaced without a summary (or with one that was
+  cut off at the token limit, as far as it goes) and the model is told to read the end of the saved text first: a run
+  does not end because a summary could not be written. The line in the terminal says `compacted without a summary`,
+  and the session log keeps the start of the reply that was no summary. `/compact drop` does the same by hand, with
+  no model call: the way on when `/compact` answered that no summary could be written.
 - **Set-aside output.** Very long tool output and very large pasted text are stored per session
   (`state_dir/artifacts/<session id>/`, `/.vigil/` for the model) and the model gets a preview with the path.
 
@@ -326,7 +357,9 @@ A model server with a limit on the thinking of one step ends a too long thinking
 in a plan or a status in the middle of the work. An answer that comes right after such a cut goes back to the model
 once or twice in a run ("the answer came right after the model server cut the thinking short"): the note says that
 this limit is not the step budget and asks for the next tool call if the request is not done. Off with
-`answer_checks = false`, like the other checks.
+`answer_checks = false`, like the other checks. vigil knows the sentence Strata ends such a thinking with; for
+another server put its sentence into `thinking_cut_mark` (it is compared with the end of the thinking, spaces and
+line breaks aside).
 
 ## Instruction files
 
@@ -385,7 +418,8 @@ A comparable run switches off what depends on the person and the machine:
 
     vigil run … --set instructions=off --set skills=builtin [--set hints=off] [--set answer_checks=off] [--set prompt=v1]
 
-`prompt = "v2"` is the current rules text of the system prompt; `"v1"` is the earlier one, kept byte for byte.
+`prompt = "v2"` is the current rules text of the system prompt; `"v1"` is the earlier one, kept byte for byte. `persona` leaves the
+prompt alone unless it is `"full"`; `vigil run` never prints the character's lines.
 
 ## The model on another machine
 

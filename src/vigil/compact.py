@@ -30,6 +30,7 @@ SENT ="vigil_thinking_sent"           # on a reply: tokens of earlier thinking i
 SIDE = {"tags": ["nostream"]}          # the summary request is not part of the answer stream
 KEEP = 0.2                             # share of the context that the recent messages may keep
 RESULT_CHARS = 2000                    # how much of one tool result the summariser sees
+RECORD_SHARE = 0.6                     # share of the context that the record in the summary request may take
 REQUEST_CHARS = 8000                   # a request is attached again after a summary up to this length at least,
 REQUEST_SHARE = 0.05                   # and up to this share of the context (3 characters to a token)
 REQUEST_MOST = 0.25                    # but never more than this share: a small context must hold summary and request
@@ -80,6 +81,21 @@ FALLBACK_WORDS = 100                   # a second reply without the sections is 
 # stands in capitals with its colon inside a paragraph.
 _AT_LINE = re.compile(r"^[^\w\n]*(?:\d+[.)][^\w\n]*)?(request|done|files|facts|failed|open)\b", re.M | re.I)
 _INLINE = re.compile(r"\b(REQUEST|DONE|FILES|FACTS|FAILED|OPEN):")
+
+
+class RequestFailed(RuntimeError):
+    """The summary request itself failed. `refused`: the server turned it down as a request (status 400: too long for
+    its context, as a rule), so asking again gets the same answer; any other failure may be gone at the next try."""
+    refused = False
+
+
+class NoSummary(RuntimeError):
+    """The model's reply to the summary request cannot be used. `reply`: what it said last; `cut_off`: the reply ran
+    into the token limit; `partial`: a summary with its sections that was cut off before its end."""
+
+    def __init__(self, reply: str, cut_off: bool = False, partial: str | None = None) -> None:
+        super().__init__("the model gave no usable summary")
+        self.reply, self.cut_off, self.partial = reply, cut_off, partial
 
 
 def is_summary(text: str) -> bool:
@@ -227,21 +243,34 @@ def _save(cfg: Config, session_id: str, text: str) -> str:
     return f"/.vigil/history/{name}"
 
 
-async def compact(messages: list[AnyMessage], model, cfg: Config, session_id: str,
-                  reattach: tuple = ()) -> tuple[list, dict] | None:
-    """Returns the state update that replaces the older part, and what happened; None when there is nothing to
-    replace. Raises RuntimeError when the summary could not be made; nothing has been changed then.
-    `reattach`: the frame's providers of text to attach again after the summary (see vigil.reattach)."""
-    thinking = cfg.send_thinking == "all"
-    start = split(messages, int(cfg.context_tokens * KEEP), thinking)
-    if start is None:
-        return None
-    replaced, kept = messages[:start], messages[start:]
-    record = _record(replaced, RESULT_CHARS)
+HEAD = ("[The earlier part of this session was replaced by the summary below to save context. Its full text is in "
+        "{path}; read it with read_file when you need exact details.]")
+# The last resort, when no summary could be made and the next request would not fit: the run goes on, and the model
+# is told where what it found is, since nothing in its context repeats it.
+NO_SUMMARY = ("[The earlier part of this session was removed to save context, and no summary of it could be written. Its "
+              "full text is in {path}. Before you go on, read the end of that file with read_file, and your own notes "
+              "file if you keep one, to see what was found and what is still open: nothing below repeats it.]")
+CUT_SUMMARY = ("[The earlier part of this session was replaced by the summary below to save context. The summary was cut "
+               "off before its end, so its last sections are missing. The full text of the replaced part is in {path}; "
+               "read the end of it with read_file before you rely on what the summary does not say.]")
+REPLY_CHARS = 600                      # how much of a reply that was no summary is kept with the failure
+
+
+async def _summary(replaced: list[AnyMessage], model, cfg: Config) -> str:
+    """The model's summary of the part to replace. Raises NoSummary when its reply cannot be used, RuntimeError when
+    the request failed."""
+    whole = _record(replaced, RESULT_CHARS)
     # characters; the summary request must fit as well, and so must a second ask
-    limit = int(cfg.context_tokens * 0.6) * 3 - len(CLOSING) - ECHO_CHARS - len(NOT_A_SUMMARY)
-    if len(record) > limit:
-        record = record[:limit // 3] + "\n\n[… the middle of the record is left out here …]\n\n" + record[-2 * limit // 3:]
+    limit = int(cfg.context_tokens * RECORD_SHARE) * 3 - len(CLOSING) - ECHO_CHARS - len(NOT_A_SUMMARY)
+    record = whole
+    for _ in range(4):
+        if len(whole) > limit:
+            record = whole[:limit // 3] + "\n\n[… the middle of the record is left out here …]\n\n" + whole[-2 * limit // 3:]
+        # three characters a token holds for prose; a record of logs and numbers is far denser, so it is counted
+        dense = tokens(record + CLOSING) / (cfg.context_tokens * RECORD_SHARE)
+        if dense <= 1:
+            break
+        limit = int(min(limit, len(record)) / dense * 0.95)
     asked = [SystemMessage(INSTRUCTIONS), HumanMessage(record + CLOSING)]
     second = False
     try:
@@ -252,19 +281,28 @@ async def compact(messages: list[AnyMessage], model, cfg: Config, session_id: st
             reply = await model.ainvoke([*asked, AIMessage(said), HumanMessage(NOT_A_SUMMARY)], SIDE)
             second = True
     except Exception as problem:       # noqa: BLE001 - whatever went wrong, the conversation stays as it is
-        raise RuntimeError(f"the summary request failed: {type(problem).__name__}: {problem}") from problem
-    whole = _text(reply.content).strip()
-    summary = without_trailing_calls(whole)
-    if not (is_summary(summary) or second and _plain(summary)) or reply.additional_kwargs.get("vigil_cut_off"):
-        raise RuntimeError("the model gave no usable summary")
-    if summary != whole:
-        summary += "\n" + LEFT_OUT
+        failed = RequestFailed(f"the summary request failed: {type(problem).__name__}: {problem}")
+        failed.refused = getattr(problem, "status_code", None) in (400, 413)
+        raise failed from problem
+    said = _text(reply.content).strip()
+    summary = without_trailing_calls(said)
+    cut_off = bool(reply.additional_kwargs.get("vigil_cut_off"))
+    if not (is_summary(summary) or second and _plain(summary)) or cut_off:
+        raise NoSummary(said[:REPLY_CHARS], cut_off, summary if cut_off and is_summary(summary) else None)
+    return summary if summary == said else summary + "\n" + LEFT_OUT
+
+
+def _replace(messages: list[AnyMessage], start: int, lead: str, summary: str | None, cfg: Config, session_id: str,
+             reattach: tuple, how: str | None = None) -> tuple[list, dict]:
+    """The state update that puts `lead` (with the path of the saved text) and the summary in the place of
+    messages[:start], and what happened. Raises RuntimeError when the replaced part could not be saved."""
+    thinking = cfg.send_thinking == "all"
+    replaced, kept = messages[:start], messages[start:]
     try:
         path = _save(cfg, session_id, _record(replaced, None))
     except OSError as problem:         # a full disk, a folder that cannot be written: nothing has been changed
         raise RuntimeError(f"the replaced part could not be saved: {problem.strerror or problem}") from problem
-    text = (f"[The earlier part of this session was replaced by the summary below to save context. Its full text is in "
-            f"{path}; read it with read_file when you need exact details.]\n\n{summary}")
+    text = lead.format(path=path) + (f"\n\n{summary}" if summary else "")
     files = written(replaced, cfg.workspace)
     if files:
         text += "\n\n" + listing(files)
@@ -282,14 +320,40 @@ async def compact(messages: list[AnyMessage], model, cfg: Config, session_id: st
     # The token counts stored on the kept replies describe requests that no longer exist.
     kept = [m.model_copy(update={"usage_metadata": None}) if isinstance(m, AIMessage) else m for m in kept]
     info = {"type": "compaction", "before": estimate(messages, thinking), "after": estimate([*new, *kept], thinking), "file": path,
-            "replaced": len(replaced)}
+            "replaced": len(replaced), **({"summary": how} if how else {})}
     return [RemoveMessage(id=REMOVE_ALL_MESSAGES), *new, *kept], info
+
+
+async def compact(messages: list[AnyMessage], model, cfg: Config, session_id: str,
+                  reattach: tuple = ()) -> tuple[list, dict] | None:
+    """Returns the state update that replaces the older part, and what happened; None when there is nothing to
+    replace. Raises RuntimeError when the summary could not be made (NoSummary when the model's reply was none);
+    nothing has been changed then.
+    `reattach`: the frame's providers of text to attach again after the summary (see vigil.reattach)."""
+    start = split(messages, int(cfg.context_tokens * KEEP), cfg.send_thinking == "all")
+    if start is None:
+        return None
+    summary = await _summary(messages[:start], model, cfg)
+    return _replace(messages, start, HEAD, summary, cfg, session_id, reattach)
+
+
+def replace_without_summary(messages: list[AnyMessage], cfg: Config, session_id: str, reattach: tuple = (),
+                            partial: str | None = None) -> tuple[list, dict] | None:
+    """The last resort after a summary that could not be made: the older part is replaced by the path of its saved
+    text alone, or by a summary that was cut off (`partial`), with no model call. Same result and errors as compact()."""
+    start = split(messages, int(cfg.context_tokens * KEEP), cfg.send_thinking == "all")
+    if start is None:
+        return None
+    if partial:
+        return _replace(messages, start, CUT_SUMMARY, partial, cfg, session_id, reattach, "cut")
+    return _replace(messages, start, NO_SUMMARY, None, cfg, session_id, reattach, "none")
 
 
 class Compaction(AgentMiddleware):
     """Before a model call that would get too close to the context size, compact first. When that fails, it is not
     tried again before every step: only after RETRY_AFTER more messages, in the next run, or when the next request
-    would not fit at all."""
+    would not fit at all. When it fails then as well, the older part is replaced without a summary: a run does not end
+    because a summary could not be written."""
 
     def __init__(self, cfg: Config, model, session_id: str, reattach: tuple = ()) -> None:
         super().__init__()
@@ -321,11 +385,24 @@ class Compaction(AgentMiddleware):
             done = await compact(messages, self.model, self.cfg, self.session_id, self.reattach)
         except RuntimeError as problem:
             self._failed_at = len(messages)
-            write({"type": "compaction", "error": str(problem)})
-            return None
+            none = isinstance(problem, NoSummary)
+            write({"type": "compaction", "error": str(problem), **({"reply": problem.reply} if none else {}),
+                   **({"cut_off": True} if none and problem.cut_off else {})})
+            if fits or not (none or getattr(problem, "refused", False)):
+                return None
+            # The next request would not fit at all, and the run would end with the server's refusal: the older part
+            # goes without a summary. Not after a request that failed on the way (a server that is down answers the
+            # next request no better, and the conversation stays whole for a later try).
+            try:
+                done = replace_without_summary(messages, self.cfg, self.session_id, self.reattach,
+                                               problem.partial if none else None)
+            except RuntimeError as second:
+                write({"type": "compaction", "error": str(second)})
+                return None
         if done is None:
             return None
         update, info = done
+        self._failed_at = None                     # the conversation is shorter now: the count at the failure says nothing
         write(info)
         return {"messages": update}
 

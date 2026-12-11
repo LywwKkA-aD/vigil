@@ -66,3 +66,21 @@ def test_the_terminal_says_that_the_answer_was_sent_back():
     renderer = Renderer(console)
     renderer.feed({"type": "check", "kind": KIND, "unmet": ["the answer came right after the server cut the thinking short"]})
     assert "◇ check: the answer came right after the model server cut the thinking short — sent back to the model" in console.export_text()
+
+
+OTHER = "Reasoning budget reached; answering now."
+
+
+async def test_the_closing_sentence_of_another_server_is_known_once_it_is_named_in_the_settings(mock_server, tmp_path):
+    script = [{"content": "Here is my plan for the rest.", "reasoning": "First the hosts. " + OTHER},
+              {**call("run", command="echo fixed > fixed.txt"), "reasoning": "go on"}, {"content": "Done."}]
+    messages, srv, _ = await go(mock_server, tmp_path, script, lambda model: [], thinking_cut_mark="  " + OTHER + "\n")
+    assert len(srv.requests) == 3 and len(notes(messages)) == 1 and (tmp_path / "fixed.txt").exists()
+
+
+async def test_without_that_setting_only_the_known_sentence_counts(mock_server, tmp_path):
+    script = [{"content": "Here is my plan for the rest.", "reasoning": "First the hosts. " + OTHER}]
+    messages, srv, _ = await go(mock_server, tmp_path, script, lambda model: [])
+    assert len(srv.requests) == 1 and not notes(messages)
+    # an empty sentence is no sentence: it must not match every thinking
+    assert cut_short(CUT, ("",)) and not cut_short("ordinary thinking", ("", "   ")) and cut_short("x " + OTHER, (OTHER,))

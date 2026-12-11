@@ -224,6 +224,18 @@ def test_a_compaction_is_one_line_and_the_status_shows_the_smaller_context():
     assert "could not be compacted" in out and "boom" in out
 
 
+def test_a_compaction_without_a_summary_says_so_and_a_failed_one_does_not_print_the_reply():
+    out, renderer = render([{"type": "compaction", "before": 98_500, "after": 9_200, "file": "/.vigil/history/s-1.md", "replaced": 40,
+                             "summary": "none"}])
+    assert "context compacted without a summary: 98K → 9K tokens" in out and "/.vigil/history/s-1.md" in out
+    assert renderer.status.context_used == 9_200
+    out, _ = render([{"type": "compaction", "before": 98_500, "after": 9_200, "file": "/.vigil/history/s-1.md", "replaced": 40,
+                      "summary": "cut"}])
+    assert "context compacted with a summary that was cut off: 98K → 9K tokens" in out
+    out, _ = render([{"type": "compaction", "error": "the model gave no usable summary", "reply": "Next I will read baseline.md."}])
+    assert "could not be compacted" in out and "baseline.md" not in out
+
+
 @pytest.mark.parametrize("hidden", ["​", "‎", "‏", " ", " ", "⁠", "﻿", "؜"])
 def test_invisible_and_line_separator_characters_are_removed(hidden):
     assert sanitize(f"rm{hidden} -rf") == "rm -rf"

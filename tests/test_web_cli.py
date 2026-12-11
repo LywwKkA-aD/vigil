@@ -94,4 +94,20 @@ def test_status_names_brave_and_the_state_of_its_key_file_without_showing_the_ke
     assert main(arguments) == 0
     out = capsys.readouterr().out
     assert "its key file is in order" in out and "BSA-test-key" not in out
-    assert main(["web", *where(tmp_path)]) == 0 and "Brave" not in capsys.readouterr().out
+    assert main(["web", *where(tmp_path), "--set", "web_search_via=searxng"]) == 0 and "Brave" not in capsys.readouterr().out
+
+
+def test_the_web_status_says_which_service_the_automatic_choice_took(tmp_path, capsys):
+    key = tmp_path / "brave.key"
+    assert main(["web", *where(tmp_path), "--set", f"brave_key_file={key}"]) == 0
+    out = capsys.readouterr().out
+    assert f"web_search_via = auto: no key file for Brave Search at {key}, so queries go to SearXNG" in out and "not installed" in out
+    key.write_text("k" * 31 + "\n")
+    key.chmod(0o600)
+    assert main(["web", *where(tmp_path), "--set", f"brave_key_file={key}"]) == 0
+    out = capsys.readouterr().out
+    assert "web_search_via = auto: there is a key file for Brave Search" in out and "its key file is in order" in out
+    assert "SearXNG" not in out
+    assert main(["web", *where(tmp_path), "--set", f"brave_key_file={key}", "--set", "searxng_url=http://127.0.0.1:8888"]) == 0
+    out = capsys.readouterr().out
+    assert "queries go to Brave Search first, then to your SearXNG at http://127.0.0.1:8888" in out and "nothing else is needed" not in out

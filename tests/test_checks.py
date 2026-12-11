@@ -18,9 +18,9 @@ def call(name, **args):
     return {"tool_calls": [{"id": f"id-{name}-{len(json.dumps(args))}", "name": name, "arguments": json.dumps(args)}]}
 
 
-async def go(mock_server, tmp_path, script, make_checks, request="write it"):
+async def go(mock_server, tmp_path, script, make_checks, request="write it", **settings):
     srv = await mock_server(script)
-    cfg = Config.load(None, workspace=tmp_path, base_url=srv.url, check_ran_code=False)
+    cfg = Config.load(None, workspace=tmp_path, base_url=srv.url, check_ran_code=False, **settings)
     agent = build_agent(cfg, InMemorySaver(), extra_middleware=tuple(make_checks(make_model(cfg))))
     events = []
     async for mode, payload in agent.astream({"messages": [HumanMessage(request)]}, {"configurable": {"thread_id": "t"}},

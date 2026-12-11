@@ -9,6 +9,7 @@ import termios
 import time
 import traceback
 from collections.abc import Callable
+from datetime import datetime
 from contextlib import AsyncExitStack, contextmanager
 from pathlib import Path
 
@@ -25,7 +26,8 @@ from prompt_toolkit.styles import DynamicStyle
 from rich.console import Console
 from rich.text import Text
 
-from vigil.compact import estimate
+from vigil.compact import NoSummary, RequestFailed, estimate
+from vigil import persona
 from vigil.config import EFFORTS, THEMES, Config
 from vigil.remote import ACTIONS, RemoteError, Tunnel, models
 from vigil.sandbox import home_inside, sandbox_problem
@@ -98,6 +100,7 @@ class App:
     def __init__(self, cfg: Config, session_id: str | None = None, continue_last: bool = False) -> None:
         self.cfg = cfg
         self._first = (session_id, continue_last)
+        self._asked = False                        # the session holds something to come back to (for the parting line)
         self.console = Console(highlight=False)
         self.look = look(cfg.theme)
         self.status = Status(model=cfg.model, effort=cfg.reasoning_effort, context_max=cfg.context_tokens)
@@ -135,6 +138,7 @@ class App:
         self._stack, self.session, self._pinned = stack, session, []
         messages = await session.messages()
         self.status.context_used, self.status.tok_per_s, self.status.first_token_s = estimate(messages), None, None
+        self._asked = bool(messages)
         if messages:
             requests = [m for m in messages if m.type == "human" and isinstance(m.content, str) and not m.additional_kwargs]
             last = sanitize(requests[-1].content).strip().partition("\n")[0][:80] if requests else ""
@@ -431,12 +435,18 @@ class App:
                     self.console.print(Text(sanitize(text)))
                     if code:
                         self._say(f"the command ended with exit code {code}", "warn")
+        elif name == "compact" and arg not in ("", "drop"):
+            self._say("usage: /compact, or /compact drop (the older part goes without a summary)")
         elif name == "compact":
-            self._say("summarising the older part of the conversation… (Esc stops)")
+            if not arg:
+                self._say("summarising the older part of the conversation… (Esc stops)")
             try:
-                done = await self._stoppable(self.session.compact())
+                done = await self._stoppable(self.session.compact(summary=not arg))
             except _Stopped:
                 self._say("not compacted: stopped", "warn")
+            except (NoSummary, RequestFailed) as problem:
+                self._say(f"not compacted: {sanitize(str(problem))}. /compact drop replaces the older part by the path of "
+                          "its saved text, with no summary", "warn")
             except RuntimeError as problem:
                 self._say(f"not compacted: {sanitize(str(problem))}", "warn")
             else:
@@ -596,8 +606,12 @@ class App:
             loop.add_signal_handler(sig, me.cancel)
 
         colour = bool(self.console.color_system) and not self.console.no_color and not self.console.is_dumb_terminal
+        in_character = self.cfg.persona != "off"
+        # "continued" only when there is a session to go on with: -c in a workspace without one starts a new session
+        continued = bool(self._first[0] or self._first[1] and Session.latest(self.cfg))
+        said = persona.greeting(datetime.now().hour, continued) if in_character else None
         self.console.print(banner(self.look, self.status, self.cfg.workspace, version("vigil"), width=self.console.width,
-                                  colour=colour))
+                                  colour=colour, greeting=said))
         ws = Path(self.cfg.workspace)
         if not any((folder / ".git").exists() for folder in (ws, *ws.parents)):
             self._say("this workspace is not under git: /undo puts back what the model's file tools changed, "
@@ -621,12 +635,15 @@ class App:
             loop.add_signal_handler(signal.SIGTSTP, self._suspend)
             self._keyboard.start()
             try:
-                return await self._session(prompt, history, me)
+                code = await self._session(prompt, history, me)
             finally:
                 self._keyboard.pause()
                 self._take_answers()
                 loop.remove_signal_handler(signal.SIGTSTP)
                 loop.remove_signal_handler(signal.SIGCONT)
+        if in_character:                           # the terminal is in its normal mode again: the last line of the program
+            self.console.print(Text(persona.parting(self._asked), style=self.look.dim))
+        return code
 
     async def _session(self, prompt: PromptSession, history: _History, me: asyncio.Task) -> int:
         try:
@@ -668,6 +685,7 @@ class App:
                     command = parse(line)
                     if command is None:
                         pinned, self._pinned = self._pinned, []
+                        self._asked = True
                         await self._turn(self.session.send(line, skills=pinned))
                     elif await self._command(*command):
                         return 0

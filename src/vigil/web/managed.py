@@ -181,8 +181,9 @@ class Managed:
         command = self.command
         if command is None:
             if not self.installed():
-                raise ManagedProblem("no search server: install vigil's own with `vigil web install` (about 130 MB, no root), "
-                                     "or set searxng_url to a SearXNG of yours")
+                raise ManagedProblem("no search server: write the key of a Brave Search API subscription into the file that "
+                                     "brave_key_file names (nothing to install then), or install vigil's own SearXNG with "
+                                     "`vigil web install` (about 130 MB, no root), or set searxng_url to a SearXNG of yours")
             command = [str(self.release / "venv" / "bin" / "python"), "-m", "searx.webapp"]
         settings = self.folder / "settings.yml"
         if not settings.exists():

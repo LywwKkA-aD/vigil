@@ -8,12 +8,12 @@
 **A terminal agent for DevSecOps work on a local model.**<br>
 Commands run in a sandbox without network; a command outside it runs only after you approve its exact text.
 
-[![version 0.3.2](https://img.shields.io/badge/version-0.3.2-FF8204)](pyproject.toml)
+[![version 0.3.3](https://img.shields.io/badge/version-0.3.3-FF8204)](pyproject.toml)
 [![licence MIT](https://img.shields.io/badge/licence-MIT-5C5C6B)](LICENSE)
 [![Python 3.13+](https://img.shields.io/badge/python-3.13%2B-5C5C6B)](pyproject.toml)
 [![platform Linux](https://img.shields.io/badge/platform-Linux-5C5C6B)](#requirements)
 [![model local](https://img.shields.io/badge/model-local-FF8204)](#requirements)
-[![tests 2023 passing, local run](https://img.shields.io/badge/tests-2023%20passing%20%28local%20run%29-44BA82)](#tests)
+[![tests 2061 passing, local run](https://img.shields.io/badge/tests-2061%20passing%20%28local%20run%29-44BA82)](#tests)
 
 [User guide](docs/guide.md) · [Design](docs/design.md) · [Retrieval measurement](docs/retrieval-measurement.md)
 
@@ -81,7 +81,7 @@ Each of these is described with its settings in the [user guide](docs/guide.md);
 | A systemd user session | for the sandbox's memory limit (`sandbox_memory_mb`) |
 
 > [!NOTE]
-> vigil is not on PyPI; you run it from a clone with uv. Web access for the model is off unless you start a session with `--web`; `vigil web install` sets up the search server it needs ([guide](docs/guide.md#web-access)).
+> vigil is not on PyPI; you run it from a clone with uv. Web access for the model is off unless you start a session with `--web`; it needs a search service: a Brave Search API key of yours in `~/.config/vigil/brave.key` (nothing to install), or vigil's own SearXNG from `vigil web install` ([guide](docs/guide.md#web-access)).
 
 ## Install and first run
 
@@ -116,6 +116,7 @@ uv run vigil --workspace DIR -c                 # another directory, continue it
 uv run vigil run --task FILE --json out.json    # one request, no terminal
 uv run vigil --auto                             # the auto mode: asks only about what your rules or the built-in list name
 uv run vigil doctor                             # is this machine ready?
+uv run vigil --version                          # which version is installed here
 uv run vigil rules [check TOOL TEXT]            # your rules in the order they are tried; what a call would get
 uv run vigil tools [install]                    # command-line tools the sandbox has; install the missing (Homebrew)
 uv run vigil skills                             # the skills a session here would offer, and why others not
@@ -142,7 +143,7 @@ At an approval question Esc, Ctrl-C or Ctrl-D stop the run and nothing that wait
 | `/retry` | ask the last request again; after a step limit or a stop it continues the run |
 | `/diff`, `/diff <file>` | what the file tools changed in the last request: each file against what it was before; nothing is written |
 | `/undo`, `/undo chat` | take back the last request and its answer; files its file tools changed are put back after you say yes, and only while they are what the model left |
-| `/compact` | replace the older part of the conversation with a summary now |
+| `/compact`, `/compact drop` | replace the older part of the conversation with a summary now; `drop`: with the path of its saved text alone, when no summary can be written |
 | `/context` | how full the model's context is |
 | `/effort off\|high\|xhigh`, `/thinking on\|off` | reasoning effort; show or hide the model's thinking |
 | `/trust`, `/untrust` | read and trust the workspace's instruction files and skills |
@@ -184,6 +185,7 @@ tool_dirs = "auto"               # auto (Homebrew) | off | absolute directories 
 # help for the model
 hints = "on"                     # on | off: short facts appended to tool results
 answer_checks = true             # format guard and deliverable check on the final answer
+thinking_cut_mark = ""           # the sentence a server other than Strata ends a thinking with when it cuts it short
 check_requirements = false       # a second look at the answer, two short side requests to the model
 instructions = "all"             # all | user | off: instruction files
 skills = "all"                   # all | builtin | off
@@ -191,7 +193,7 @@ skills = "all"                   # all | builtin | off
 # web access (off unless a session is started with --web)
 web = false                      # true: every session may search the web and read pages
 searxng_url = ""                 # empty: vigil's own SearXNG (`vigil web install`); or the address of yours
-web_search_via = "searxng"       # searxng | brave | "searxng,brave" | "brave,searxng": who is asked, in this order
+web_search_via = "auto"          # auto (Brave when its key file is there, else SearXNG) | searxng | brave | "searxng,brave" | "brave,searxng"
 brave_key_file = "~/.config/vigil/brave.key"   # the key of your Brave Search API subscription, one line, chmod 600
 web_confirm = "ask"              # ask | session: show every query first, or only those that look private
 
@@ -203,6 +205,7 @@ deny = []                        # e.g. ["run_host: git push*"]
 
 # the interface and the machines
 theme = "ember"                  # ember | ember-light | terminal
+persona = "ui"                   # the watch-fire: ui (greets and takes its leave), full (the model speaks in its voice too), off
 remote = "none"                  # or a host alias from ~/.ssh/config: the machine that serves the models
 models_command = ""              # a command that takes start | stop | status
 embed_url = "http://127.0.0.1:8092/v1"   # embedding server for the document index ("" for none)
@@ -289,12 +292,12 @@ makes the kernel kill a process for its memory limit (the desktop may show a war
 `src/vigil/sandbox.py`. `uv run pytest -m live` runs against the real embedding server.
 
 > [!NOTE]
-> No CI runs for this repository. The "2023 passing" badge is the count of a local run of `uv run pytest -q` at
-> version 0.3.2; run the tests yourself before relying on a commit.
+> No CI runs for this repository. The "2061 passing" badge is the count of a local run of `uv run pytest -q` at
+> version 0.3.3; run the tests yourself before relying on a commit.
 
 ## Status, licence, credits
 
-Version 0.3.2. Built and tested: the core, the terminal, context compaction, long runs, instruction files, skills,
+Version 0.3.3. Built and tested: the core, the terminal, context compaction, long runs, instruction files, skills,
 hints and answer checks, the connection to a remote model machine and the document index. New in 0.3 and less
 worn in: web access (`--web`) and the rules with the auto mode (`--auto`); both are off unless you ask for them. `tools/live_check.py` and
 `tools/live_soak.py` walk through the terminal program on a real model. The project is young: expect changes.

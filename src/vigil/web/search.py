@@ -116,7 +116,7 @@ async def searx(base_url: str, query: str, *, timeout: float, client: httpx.Asyn
 def brave_key(cfg) -> str:
     """The key of the engineer's Brave Search API subscription, from its file. Raises ValueError with the line for the
     engineer: the file is missing, can be read by other users, or does not hold one key."""
-    path = Path(cfg.brave_key_file).expanduser()
+    path = cfg.brave_key_path()
     missing = f"no key file at {path} (brave_key_file): write the key of your Brave Search API subscription there"
     try:                                               # opened once and judged by what was opened: nothing can be swapped in between
         opened = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
@@ -162,6 +162,14 @@ async def brave(key: str, query: str, *, timeout: float, client: httpx.AsyncClie
     if response.status_code in (401, 403):
         raise unavailable("Brave Search refused the key", reached=True)
     if response.status_code == 422:
+        # the real service answers a wrong key with 422 and this code, not with 401 (asked 2026-12-11)
+        try:
+            error = response.json().get("error")
+            code = error.get("code") if isinstance(error, dict) else None
+        except (ValueError, RecursionError, AttributeError):
+            code = None
+        if isinstance(code, str) and code.startswith("SUBSCRIPTION_TOKEN"):
+            raise unavailable("Brave Search refused the key", reached=True)
         raise unavailable("Brave Search refused the request", reached=True)
     if response.status_code == 429:
         raise unavailable("Brave Search limits requests (the rate or the quota of the key's plan)", reached=True)

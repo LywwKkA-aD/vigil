@@ -5,7 +5,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from tests.test_session import call, collect, config
 from vigil.checks import NOTE, RUN_IT
-from vigil.compact import CLOSING, LEFT_OUT, NOT_A_SUMMARY, REQUEST, compact, is_summary, split
+from vigil.compact import CLOSING, LEFT_OUT, NOT_A_SUMMARY, REQUEST, NoSummary, compact, is_summary, split, tokens
 from vigil.model import make_model
 from vigil.sandbox import sandbox_available
 from vigil.session import Session
@@ -525,3 +525,132 @@ async def test_a_request_is_attached_again_up_to_a_quarter_of_a_small_context_at
     head = update[1]
     assert "THE END" not in head.content and "the request goes on" in head.content and head.content.count("x") <= 3000
     assert head.additional_kwargs[REQUEST] == request
+
+
+LOUD = "python3 -c \"print('x' * 4000)\""                               # a tool result of about 1300 tokens
+NEAR = {"prompt_tokens": 1700, "completion_tokens": 50}                 # with that result: above 75 % of 4000, and it still fits
+NO_ROOM = {"prompt_tokens": 3700, "completion_tokens": 50}              # with max_tokens = 400 the next request does not fit
+ASKED = "please do the two steps, and do not touch /etc"
+
+
+async def long_run(mock_server, tmp_path, *replies):
+    srv = await mock_server(list(replies))
+    cfg = config(tmp_path, srv.url, context_tokens=4000, max_tokens=400, check_ran_code=False)
+    async with Session.open(cfg) as s:
+        events = await collect(s.send(ASKED))
+        return srv, cfg, s, events, await s.messages()
+
+
+async def test_when_no_summary_can_be_made_and_the_next_request_would_not_fit_the_older_part_goes_without_one(mock_server, tmp_path):
+    # the run used to end here with "the conversation no longer fits": the summary failed at every step until nothing fitted
+    srv, cfg, s, events, messages = await long_run(
+        mock_server, tmp_path, call("run", command=LOUD), {**call("run", command=LOUD), "usage": NO_ROOM},
+        {"content": WORK_NOT_SUMMARY}, {"content": "Next I will read baseline.md."}, {"content": "all done"})
+    failed, done = [e for e in events if e["type"] == "compaction"]
+    assert failed["error"] == "the model gave no usable summary"
+    assert done["summary"] == "none" and done["file"].startswith("/.vigil/history/") and done["after"] < done["before"]
+    assert events[-1] == {"type": "done", "reason": "answer"} and messages[-1].content == "all done"
+    final = srv.requests[4]
+    head = final["messages"][1]["content"]
+    assert well_formed(final) and "no summary of it could be written" in head and done["file"] in head
+    assert ASKED in head and "Next I will read baseline.md." not in head
+    saved = cfg.state_dir / "artifacts" / s.id / "history" / done["file"].rsplit("/", 1)[1]
+    assert "x" * 4000 in saved.read_text()
+    assert len(final["messages"]) < len(srv.requests[1]["messages"]) + 2
+
+
+async def test_while_the_next_request_still_fits_a_failed_summary_replaces_nothing(mock_server, tmp_path):
+    srv, _, _, events, _ = await long_run(
+        mock_server, tmp_path, call("run", command=LOUD), {**call("run", command=LOUD), "usage": NEAR},
+        {"content": WORK_NOT_SUMMARY}, {"content": "Next I will read baseline.md."}, {"content": "all done"})
+    marks = [e for e in events if e["type"] == "compaction"]
+    assert len(marks) == 1 and marks[0]["error"] == "the model gave no usable summary"
+    assert len(srv.requests[4]["messages"]) == len(srv.requests[1]["messages"]) + 2 and events[-1] == {"type": "done", "reason": "answer"}
+
+
+async def test_a_summary_cut_off_at_the_token_limit_is_used_as_far_as_it_goes_when_nothing_else_fits(mock_server, tmp_path):
+    srv, _, _, events, _ = await long_run(
+        mock_server, tmp_path, call("run", command=LOUD), {**call("run", command=LOUD), "usage": NO_ROOM},
+        {"content": LABELLED, "finish_reason": "length"}, {"content": "all done"})
+    failed, done = [e for e in events if e["type"] == "compaction"]
+    assert failed["cut_off"] is True and done["summary"] == "cut"
+    head = srv.requests[3]["messages"][1]["content"]
+    assert LABELLED in head and "was cut off before its end" in head and done["file"] in head and ASKED in head
+
+
+async def test_a_reply_that_was_no_summary_is_kept_with_the_failure_so_the_cause_can_be_found(mock_server, tmp_path):
+    _, _, _, events, _ = await long_run(
+        mock_server, tmp_path, call("run", command=LOUD), {**call("run", command=LOUD), "usage": NEAR},
+        {"content": WORK_NOT_SUMMARY}, {"content": "Next I will read baseline.md. " + "z" * 2000}, {"content": "all done"})
+    failed = next(e for e in events if e["type"] == "compaction")
+    assert failed["reply"].startswith("Next I will read baseline.md.") and len(failed["reply"]) == 600 and "cut_off" not in failed
+    srv = await mock_server([{"content": WORK_NOT_SUMMARY}, {"content": ""}])
+    with pytest.raises(NoSummary) as caught:
+        await compact_directly(srv, tmp_path, [HumanMessage("count the failed logins"), AIMessage("a" * 6000), AIMessage("b" * 6000)])
+    assert caught.value.reply == "" and caught.value.partial is None and not caught.value.cut_off
+
+
+async def test_after_a_failed_attempt_and_a_later_summary_the_next_compaction_comes_at_the_usual_point_again(mock_server, tmp_path):
+    # the count of messages at the failure was kept across the successful compaction, which made the conversation much
+    # shorter: the next one then waited until the request did not fit at all
+    _, _, _, events, messages = await long_run(
+        mock_server, tmp_path, call("run", command=LOUD), {**call("run", command=LOUD), "usage": NEAR},
+        {"content": WORK_NOT_SUMMARY}, {"content": "Next I will read baseline.md."},          # the first attempt fails
+        {**call("run", command=LOUD), "usage": NO_ROOM}, {"content": SUMMARY},                 # compacted when nothing fits
+        {**call("run", command=LOUD), "usage": NEAR}, {"content": LABELLED},                   # and at 75 % again
+        {"content": "all done"})
+    marks = [e for e in events if e["type"] == "compaction"]
+    assert ["error" in m for m in marks] == [True, False, False] and messages[-1].content == "all done"
+
+
+async def test_the_summary_request_fits_when_the_record_is_dense_with_digits(mock_server, tmp_path):
+    # logs and number columns are close to one token a character: a limit counted at three characters a token let the
+    # summary request itself grow past the context
+    srv = await mock_server([{"content": LABELLED}])
+    steps = []
+    for i in range(12):
+        steps += [AIMessage("", tool_calls=[{"id": str(i), "name": "run", "args": {"command": "seq 1 400"}}]),
+                  ToolMessage("1234567890\n" * 170, tool_call_id=str(i), name="run")]
+    await compact_directly(srv, tmp_path, [HumanMessage("count the failed logins"), *steps, AIMessage("b" * 3000)])
+    asked = srv.requests[0]["messages"][1]["content"]
+    assert tokens(asked) <= 4000 * 0.6 and asked.endswith(CLOSING) and "count the failed logins" in asked
+    assert "the middle of the record is left out here" in asked
+
+
+async def test_a_summary_request_that_the_server_failed_does_not_cost_the_older_part(mock_server, tmp_path):
+    # a server that is down or broken answers the next request no better: the conversation stays whole for a later try
+    srv, _, _, events, messages = await long_run(
+        mock_server, tmp_path, call("run", command=LOUD), {**call("run", command=LOUD), "usage": NO_ROOM},
+        {"status": 500, "error": "boom"}, {"content": "all done"})
+    marks = [e for e in events if e["type"] == "compaction"]
+    assert len(marks) == 1 and marks[0]["error"].startswith("the summary request failed") and "reply" not in marks[0]
+    assert len(srv.requests[-1]["messages"]) == len(srv.requests[1]["messages"]) + 2
+
+
+@pytest.mark.parametrize("status", [400, 413])
+async def test_a_summary_request_that_the_server_refuses_as_too_long_lets_the_older_part_go_without_one(mock_server, tmp_path, status):
+    srv, _, _, events, messages = await long_run(
+        mock_server, tmp_path, call("run", command=LOUD), {**call("run", command=LOUD), "usage": NO_ROOM},
+        {"status": status, "error": "request exceeds the available context size"}, {"content": "all done"})
+    failed, done = [e for e in events if e["type"] == "compaction"]
+    assert failed["error"].startswith("the summary request failed") and done["summary"] == "none"
+    assert messages[-1].content == "all done"
+
+
+async def test_on_request_the_older_part_is_replaced_without_a_summary_and_without_asking_the_model(mock_server, tmp_path):
+    # the way out when /compact was advised after a refused request and the model then writes no summary
+    srv = await mock_server([{"content": "x" * 6000}, {"content": "y"}, {"content": WORK_NOT_SUMMARY},
+                             {"content": "Next I will read baseline.md."}])
+    cfg = config(tmp_path, srv.url, context_tokens=4000, max_tokens=400)
+    async with Session.open(cfg) as s:
+        await collect(s.send("one"))
+        await collect(s.send("two"))
+        with pytest.raises(RuntimeError, match="no usable summary"):
+            await s.compact()
+        info = await s.compact(summary=False)
+        assert info["summary"] == "none" and info["after"] < info["before"]
+        head = (await s.messages())[0]
+        assert "no summary of it could be written" in head.content and info["file"] in head.content
+        assert (cfg.state_dir / "artifacts" / s.id / "history").exists()
+    assert len(srv.requests) == 4
+
