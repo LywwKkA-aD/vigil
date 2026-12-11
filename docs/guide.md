@@ -47,6 +47,20 @@ before it was killed. An approved host command shows that it is running until it
 | `/model start\|stop\|status` | the model servers (your `models_command`) |
 | `/theme <name>`, `/quit` | |
 
+### The watch-fire
+
+vigil has a character: the fire of its logo, kept burning through the night watch. `persona` says how much of it
+you get:
+
+- `persona = "ui"` (default): the program greets under its header when it starts, by the hour of the day, and
+  takes its leave when it ends. The model sees nothing of this and answers as before. Errors, approval questions
+  and checks are never in character.
+- `persona = "full"`: the model speaks in that voice as well, from one more section of the system prompt: dry,
+  brief, a little gruff about careless configuration; one short remark per answer, and none in files, commands,
+  code, JSON or an answer whose form you fixed. A voice changes how a model behaves, so this is a choice and not
+  the default; compare for yourself with `--set persona=full`.
+- `persona = "off"`: neither.
+
 ### Undo
 
 `/undo` removes the last request and its answer from the conversation. When the model's file tools (`write_file`,
@@ -392,7 +406,8 @@ A comparable run switches off what depends on the person and the machine:
 
     vigil run … --set instructions=off --set skills=builtin [--set hints=off] [--set answer_checks=off] [--set prompt=v1]
 
-`prompt = "v2"` is the current rules text of the system prompt; `"v1"` is the earlier one, kept byte for byte.
+`prompt = "v2"` is the current rules text of the system prompt; `"v1"` is the earlier one, kept byte for byte. `persona` leaves the
+prompt alone unless it is `"full"`; `vigil run` never prints the character's lines.
 
 ## The model on another machine
 

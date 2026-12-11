@@ -205,6 +205,7 @@ deny = []                        # e.g. ["run_host: git push*"]
 
 # the interface and the machines
 theme = "ember"                  # ember | ember-light | terminal
+persona = "ui"                   # the watch-fire: ui (greets and takes its leave), full (the model speaks in its voice too), off
 remote = "none"                  # or a host alias from ~/.ssh/config: the machine that serves the models
 models_command = ""              # a command that takes start | stop | status
 embed_url = "http://127.0.0.1:8092/v1"   # embedding server for the document index ("" for none)

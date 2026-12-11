@@ -7,6 +7,7 @@ from vigil.config import Config
 from vigil.envsheet import environment_section
 from vigil.index.lookup import index_path
 from vigil.index.store import has_documents
+from vigil.persona import VOICE
 from vigil.rules import ALLOW, Rules
 
 
@@ -30,7 +31,8 @@ def make_frame(cfg: Config, *, interactive: bool = True) -> Frame:
     # without a terminal a host command can only run when a rule or the auto mode lets it: what would be asked is refused
     return Frame(lookup=has_documents(index_path(cfg)), run_host=interactive or rules.mentions("run_host", ALLOW), prompt=cfg.prompt,
                  thinking=cfg.send_thinking == "all", web=cfg.web and (bool(cfg.searxng_url) or "brave" in cfg.search_services()),
-                 rules=rules.auto or rules.mentions("run_host"))
+                 rules=rules.auto or rules.mentions("run_host"),
+                 sections=(VOICE,) if cfg.persona == "full" else ())
 
 
 async def probed_frame(cfg: Config, *, interactive: bool = True) -> Frame:

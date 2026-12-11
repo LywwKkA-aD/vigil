@@ -13,6 +13,7 @@ SEND_THINKING = ("all", "off")
 THEMES = ("ember", "ember-light", "terminal")
 INSTRUCTIONS = ("all", "user", "off")
 PROMPTS = ("v2", "v1")
+PERSONAS = ("off", "ui", "full")
 HINTS = ("on", "off")
 SKILLS = ("builtin", "all", "off")
 SKILL_HINTS = ("off", "on")
@@ -80,6 +81,9 @@ class Config:
     embed_model: str = "Qwen3-Embedding-0.6B"      # sent as the model name; vectors of another model are not mixed
     instructions: str = "all"        # instruction files: all (the engineer's own and trusted workspace files),
                                      # user (only ~/.config/vigil/instructions.md) or off (none; measurements use this)
+    persona: str = "ui"              # vigil's character, the watch-fire: ui (it greets and takes its leave in the
+                                     # terminal; the model sees nothing of it), full (the model speaks in its voice as
+                                     # well: one more section of the system prompt), off
     prompt: str = "v2"               # the rules text of the system prompt: v2, or v1 (the earlier text, kept byte for
                                      # byte so that the two can be measured against each other)
     hints: str = "on"                # on: vigil appends short facts to tool results (syntax errors, known failures,
@@ -176,6 +180,8 @@ class Config:
                 raise ValueError(f"tool_dirs: {problem}")
         if cfg.instructions not in INSTRUCTIONS:
             raise ValueError(f"instructions must be one of {', '.join(INSTRUCTIONS)}, got {cfg.instructions!r}")
+        if cfg.persona not in PERSONAS:
+            raise ValueError(f"persona must be one of {', '.join(PERSONAS)}, got {cfg.persona!r}")
         if cfg.prompt not in PROMPTS:
             raise ValueError(f"prompt must be one of {', '.join(PROMPTS)}, got {cfg.prompt!r}")
         if cfg.hints not in HINTS:
