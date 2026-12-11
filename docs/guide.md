@@ -205,7 +205,8 @@ key file is there and SearXNG when it is not:
 More on the [Brave Search API](https://brave.com/search/api/):
 
 - `web_search_via = "auto"` asks Brave alone when the key file is there (no SearXNG is needed or started) and SearXNG
-  when it is not; which one it took is decided when the session starts, and `vigil web` says it. To fix the choice:
+  when it is not; with a SearXNG of your own in `searxng_url`, that one is asked after Brave. Which one it took is
+  decided when the session starts, and `vigil web` says it. To fix the choice:
   `"brave"`, `"searxng"`, or both in the order to ask them, `"searxng,brave"` (Brave when SearXNG found nothing or
   did not answer) or `"brave,searxng"`.
 - The key is one line in `~/.config/vigil/brave.key` (`brave_key_file`; the default follows `XDG_CONFIG_HOME`),

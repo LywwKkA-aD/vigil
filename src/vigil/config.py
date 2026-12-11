@@ -112,14 +112,17 @@ class Config:
     def search_services(self) -> tuple[str, ...]:
         """The search services of web_search_via, in the order they are asked. "auto" is decided once, at the first
         question: Brave when its key file is there (nothing has to be installed then, and a key file that cannot be
-        used is said so, not passed over), else SearXNG."""
+        used is said so, not passed over), with the engineer's own SearXNG after it when searxng_url is set; else
+        SearXNG."""
         named = tuple(name.strip().lower() for name in self.web_search_via.split(","))
         if named != ("auto",):
             return named
         chosen = getattr(self, "_auto_search", None)
         if chosen is None:
             path = self.brave_key_path()
-            chosen = self._auto_search = ("brave",) if path.exists() or path.is_symlink() else ("searxng",)
+            keyed = path.exists() or path.is_symlink()
+            # a SearXNG of the engineer's own was set on purpose: a key file does not switch it off, it goes second
+            chosen = self._auto_search = (("brave", "searxng") if self.searxng_url else ("brave",)) if keyed else ("searxng",)
         return chosen
 
     def brave_key_path(self) -> Path:

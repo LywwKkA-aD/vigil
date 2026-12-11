@@ -108,3 +108,6 @@ def test_the_web_status_says_which_service_the_automatic_choice_took(tmp_path, c
     out = capsys.readouterr().out
     assert "web_search_via = auto: there is a key file for Brave Search" in out and "its key file is in order" in out
     assert "SearXNG" not in out
+    assert main(["web", *where(tmp_path), "--set", f"brave_key_file={key}", "--set", "searxng_url=http://127.0.0.1:8888"]) == 0
+    out = capsys.readouterr().out
+    assert "queries go to Brave Search first, then to your SearXNG at http://127.0.0.1:8888" in out and "nothing else is needed" not in out

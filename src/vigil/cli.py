@@ -201,6 +201,10 @@ def _web(cfg: Config, action: str, yes: bool) -> int:
                     state = "its key file is in order"
                 except ValueError as problem:
                     state = str(problem)
+                if auto and cfg.searxng_url:
+                    print(f"web_search_via = auto: there is a key file for Brave Search, so queries go to Brave Search first, "
+                          f"then to your SearXNG at {cfg.searxng_url} ({state})")
+                    return 0
                 if auto:
                     print(f"web_search_via = auto: there is a key file for Brave Search, so queries go to Brave Search and "
                           f"nothing else is needed ({state})")

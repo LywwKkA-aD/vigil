@@ -76,6 +76,14 @@ def test_by_default_brave_is_asked_when_its_key_file_is_there_and_searxng_when_i
     assert loose.search_services() == ("brave",)
 
 
+def test_a_searxng_of_your_own_is_still_asked_after_brave_by_the_automatic_choice(tmp_path):
+    # searxng_url was set on purpose: a key file does not switch that server off, it goes second
+    both = Config.load(None, workspace=tmp_path, brave_key_file=str(key_file(tmp_path)), searxng_url="http://127.0.0.1:8888")
+    assert both.search_services() == ("brave", "searxng")
+    assert Config.load(None, workspace=tmp_path, brave_key_file=str(tmp_path / "none.key"),
+                       searxng_url="http://127.0.0.1:8888").search_services() == ("searxng",)
+
+
 def test_the_choice_is_made_once_for_a_session(tmp_path):
     key = tmp_path / "later.key"
     config = Config.load(None, workspace=tmp_path, brave_key_file=str(key))
