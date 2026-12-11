@@ -373,7 +373,10 @@ async def test_pages_asked_for_side_by_side_are_counted_one_by_one_and_read_once
     agent, out, srv, searx, web = await start(mock_server, tmp_path, script, request=f"Read these: {urls}")
     pages = results(out, "web_fetch")
     assert len(web.sites.fetched()) == len(set(web.sites.fetched())) == 5                       # five pages, each of them once
-    assert sum(p.startswith("limit reached: 5 pages") for p in pages) == 1 and sum(p.startswith("<web ") for p in pages) == 7
+    # Which of the six pages is the one too many depends on which calls got in first (they run side by side): U1,
+    # asked for three times, or one of the others. Under load this test saw both.
+    refused, read = (sum(p.startswith(start) for p in pages) for start in ("limit reached: 5 pages", "<web "))
+    assert (refused, read) in ((1, 7), (3, 5))
 
 
 async def test_a_repeated_query_costs_none_of_the_four(mock_server, tmp_path):
