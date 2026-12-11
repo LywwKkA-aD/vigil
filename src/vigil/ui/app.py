@@ -607,7 +607,9 @@ class App:
 
         colour = bool(self.console.color_system) and not self.console.no_color and not self.console.is_dumb_terminal
         in_character = self.cfg.persona != "off"
-        said = persona.greeting(datetime.now().hour, bool(self._first[0] or self._first[1])) if in_character else None
+        # "continued" only when there is a session to go on with: -c in a workspace without one starts a new session
+        continued = bool(self._first[0] or self._first[1] and Session.latest(self.cfg))
+        said = persona.greeting(datetime.now().hour, continued) if in_character else None
         self.console.print(banner(self.look, self.status, self.cfg.workspace, version("vigil"), width=self.console.width,
                                   colour=colour, greeting=said))
         ws = Path(self.cfg.workspace)

@@ -124,3 +124,16 @@ async def test_with_persona_off_the_program_says_neither(mock_server, tmp_path):
         assert "fire" not in term.text().lower()
     finally:
         term.close()
+
+
+@needs_sandbox
+async def test_asked_to_continue_with_no_earlier_session_the_greeting_is_the_one_of_a_new_session(mock_server, tmp_path):
+    srv = await mock_server([])
+    term = start(tmp_path, srv.url, "-c")
+    try:
+        await term.wait_for("0K/131K")
+        assert "Still burning" not in term.text() and "fire" in term.text().lower()
+        term.send("/exit\r")
+        assert await term.wait_exit() == 0
+    finally:
+        term.close()
