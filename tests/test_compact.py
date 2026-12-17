@@ -654,3 +654,149 @@ async def test_on_request_the_older_part_is_replaced_without_a_summary_and_witho
         assert (cfg.state_dir / "artifacts" / s.id / "history").exists()
     assert len(srv.requests) == 4
 
+
+
+def step_with_result(n: int, body: str | None = None) -> list:
+    """One step: a reply that calls a tool, and a result of about 1000 tokens with a start, a middle and an end."""
+    text = body if body is not None else f"START-{n}\n" + f"middle-{n} line\n" * 200 + f"END-{n}"
+    return [AIMessage("", id=f"ai-{n}", tool_calls=[{"id": f"c{n}", "name": "run_host", "args": {"command": f"journalctl -u svc{n}"}}],
+                      usage_metadata={"input_tokens": 100 * n, "output_tokens": 50, "total_tokens": 100 * n + 50}),
+            ToolMessage(text, tool_call_id=f"c{n}", name="run_host", id=f"t{n}")]
+
+
+def test_old_tool_results_are_cut_to_their_start_and_end_oldest_first_and_the_newest_stay_whole(tmp_path):
+    from vigil.compact import TRIMMED, _size, trim_results
+    cfg = config(tmp_path, "http://127.0.0.1:1")
+    history = [HumanMessage("go", id="h")] + [m for n in range(1, 9) for m in step_with_result(n)]
+    total = sum(_size(m) for m in history)
+    update, info = trim_results(history, total - 1400, cfg, "s1")       # two results of about 1000 tokens have to be cut
+    by_id = {m.id: m for m in update}
+    cut = [i for i in by_id if i.startswith("t")]
+    assert cut == ["t1", "t2"] and info["results"] == 2 and info["type"] == "result_trim"
+    first = by_id["t1"].content
+    assert first.startswith("START-1\n") and first.rstrip().endswith("END-1") and first.count("middle-1 line") < 60
+    assert by_id["t1"].additional_kwargs[TRIMMED] and by_id["t1"].tool_call_id == "c1" and by_id["t1"].name == "run_host"
+    assert info["file"].startswith("/.vigil/history/") and info["file"] in first and "read_file" in first
+    assert all(by_id[f"ai-{n}"].usage_metadata is None for n in range(1, 9))     # the server's counts describe the old requests
+    changed = [by_id.get(m.id, m) for m in history]
+    assert info["after"] == sum(_size(m) for m in changed) <= total - 1400
+
+
+def test_the_whole_text_of_a_cut_result_is_saved_under_its_call_at_the_line_the_note_names(tmp_path):
+    import re
+
+    from vigil.compact import _size, trim_results
+    cfg = config(tmp_path, "http://127.0.0.1:1")
+    history = [HumanMessage("go", id="h")] + [m for n in range(1, 9) for m in step_with_result(n)]
+    update, info = trim_results(history, sum(_size(m) for m in history) - 3000, cfg, "s1")     # all that may be cut
+    saved = (cfg.state_dir / "artifacts" / "s1" / "history" / info["file"].rsplit("/", 1)[1])
+    assert stat.S_IMODE(saved.stat().st_mode) == 0o600
+    lines = saved.read_text().split("\n")
+    note = next(m for m in update if m.id == "t3").content
+    line, count = map(int, re.search(r"from line (\d+) \((\d+) lines\)", note).groups())
+    assert lines[line - 1] == "START-3" and lines[line - 1 + count - 1] == "END-3" and count == 202
+    assert "run_host" in lines[line - 2] and "journalctl -u svc3" in lines[line - 2]     # the call it answered, just above
+    assert [m.id for m in update if m.id.startswith("t")] == ["t1", "t2", "t3", "t4"]   # the newest four stay whole
+
+
+def test_a_result_is_cut_once_and_short_results_and_skill_bodies_are_left_alone(tmp_path):
+    from vigil.compact import _size, trim_results
+    from vigil.skilltool import TOOL
+    cfg = config(tmp_path, "http://127.0.0.1:1")
+    history = [HumanMessage("go", id="h")] + [m for n in range(1, 9) for m in step_with_result(n)]
+    history[2] = ToolMessage("ok, 3 files", tool_call_id="c1", name="run_host", id="t1")              # nothing to save
+    history[4] = ToolMessage("skill body " * 400, tool_call_id="c2", name=TOOL, id="t2", artifact={TOOL: "ansible"})
+    update, info = trim_results(history, sum(_size(m) for m in history) - 1400, cfg, "s1")
+    assert [m.id for m in update if m.id.startswith("t")] == ["t3", "t4"]
+    changed = {m.id: m for m in update}
+    again = [changed.get(m.id, m) for m in history]
+    assert trim_results(again, sum(_size(m) for m in again) - 500, cfg, "s1") is None     # what was cut is not cut again
+    assert trim_results(history, 1, cfg, "s2") is None                  # the target cannot be reached: nothing is changed
+    assert not (cfg.state_dir / "artifacts" / "s2").exists() or not list((cfg.state_dir / "artifacts" / "s2").rglob("*.md"))
+    assert sum(_size(m) for m in again) < sum(_size(m) for m in history)
+
+
+def test_old_thinking_goes_only_when_cutting_the_results_was_not_enough(tmp_path):
+    from vigil.compact import _size, trim_results
+    cfg = config(tmp_path, "http://127.0.0.1:1")
+    history = [HumanMessage("go", id="h")]
+    for n in range(1, 9):
+        ai, result = step_with_result(n)
+        history += [ai.model_copy(update={"additional_kwargs": {"reasoning_content": "t" * 3000}}), result]
+    total = sum(_size(m) for m in history)
+    update, info = trim_results(history, total - 1400, cfg, "s1")      # two results do it: every reply keeps its thinking
+    assert info["results"] == 2 and info["replies"] == 0
+    assert all(m.additional_kwargs.get("reasoning_content") for m in update if m.id.startswith("ai-"))
+    update, info = trim_results(history, total - 5000, cfg, "s2")      # the four results that may be cut, and two replies' thinking
+    by_id = {m.id: m for m in update}
+    assert info["results"] == 4 and info["replies"] == 2
+    assert [bool(by_id[f"ai-{n}"].additional_kwargs.get("reasoning_content")) for n in range(1, 9)] == [False] * 2 + [True] * 6
+    assert trim_results(history, total - 5000, cfg, "s3", thinking=False) is None      # send_thinking = off: there is none to drop
+    assert trim_results(history, total - 12000, cfg, "s4") is None                     # the last two replies keep theirs
+
+
+WORDY = "printf 'START\\n'; yes 'the quick brown fox jumps over the lazy dog' | head -n 80; printf 'END\\n'"    # about 1,200 tokens
+
+
+async def test_near_the_context_limit_old_results_are_cut_and_no_summary_is_asked_for(mock_server, tmp_path):
+    big = {"prompt_tokens": 12500, "completion_tokens": 50}                 # above 75 % of 16000
+    steps = [call("run", command=WORDY) for _ in range(9)]
+    srv = await mock_server([*steps[:8], {**steps[8], "usage": big}, {"content": "all done"}])
+    cfg = config(tmp_path, srv.url, context_tokens=16000, max_tokens=400, check_ran_code=False, trim_results=True,
+                 send_thinking="off")
+    async with Session.open(cfg) as s:
+        events = await collect(s.send("go"))
+    trims = [e for e in events if e["type"] == "result_trim"]
+    assert not [e for e in events if e["type"] == "compaction"] and len(srv.requests) == 10
+    assert len(trims) == 1 and 3 <= trims[0]["results"] <= 5 and trims[0]["after"] <= 8000 < 12000 <= trims[0]["before"]
+    results = [m["content"] for m in srv.requests[9]["messages"] if m["role"] == "tool"]
+    assert len(results) == 9 and well_formed(srv.requests[9])
+    assert "of this result were removed" in results[0] and "START" in results[0] and results[0].count("lazy dog") < 20
+    assert "removed" not in results[-1] and results[-1].count("lazy dog") == 80
+    assert events[-1] == {"type": "done", "reason": "answer"}
+
+
+async def test_with_the_setting_off_old_results_are_summarised_as_before(mock_server, tmp_path):
+    big = {"prompt_tokens": 12500, "completion_tokens": 50}
+    steps = [call("run", command=WORDY) for _ in range(9)]
+    srv = await mock_server([*steps[:8], {**steps[8], "usage": big}, {"content": SUMMARY}, {"content": "all done"}])
+    cfg = config(tmp_path, srv.url, context_tokens=16000, max_tokens=400, check_ran_code=False, send_thinking="off",
+                 trim_results=False)
+    async with Session.open(cfg) as s:
+        events = await collect(s.send("go"))
+    assert not [e for e in events if e["type"] == "result_trim"]
+    assert [e for e in events if e["type"] == "compaction" and "file" in e]
+
+
+def test_the_line_named_in_a_cut_result_is_the_line_read_file_shows_even_after_output_with_carriage_returns(tmp_path):
+    import re
+
+    from vigil.compact import _size, trim_results
+    from vigil.files import WorkspaceFiles
+    cfg = config(tmp_path, "http://127.0.0.1:1")
+    bars = "".join(f"Downloading {n}%\r" for n in range(0, 100, 5)) + "done\x0cpage two end\n" + "x" * 3000
+    history = [HumanMessage("go", id="h"), *step_with_result(1, bars)] + [m for n in range(2, 9) for m in step_with_result(n)]
+    update, info = trim_results(history, sum(_size(m) for m in history) - 3000, cfg, "s1")
+    note = next(m for m in update if m.id == "t3").content
+    line, count = map(int, re.search(r"from line (\d+) \((\d+) lines\)", note).groups())
+    folder = cfg.state_dir / "artifacts" / "s1"
+    shown = WorkspaceFiles(folder).read("/history/" + info["file"].rsplit("/", 1)[1], offset=line - 1, limit=count)
+    text = shown.file_data["content"]
+    assert text.split("\n")[0].endswith("START-3") and text.rstrip("\n").split("\n")[-1].endswith("END-3")
+    first = next(m for m in update if m.id == "t1").content
+    line, count = map(int, re.search(r"from line (\d+) \((\d+) lines\)", first).groups())
+    shown = WorkspaceFiles(folder).read("/history/" + info["file"].rsplit("/", 1)[1], offset=line - 1, limit=count)
+    assert shown.file_data["content"].split("\n")[0].endswith("Downloading 0%") and count == 24
+
+
+def test_the_results_of_the_latest_step_are_never_cut_however_many_calls_it_made(tmp_path):
+    from vigil.compact import _size, trim_results
+    cfg = config(tmp_path, "http://127.0.0.1:1")
+    history = [HumanMessage("go", id="h")] + [m for n in range(1, 4) for m in step_with_result(n)]
+    body = "START\n" + "wide step line\n" * 200 + "END"
+    calls = [{"id": f"p{k}", "name": "run", "args": {"command": f"cat part{k}"}} for k in range(6)]
+    history += [AIMessage("", id="ai-9", tool_calls=calls)] + [ToolMessage(body, tool_call_id=f"p{k}", name="run", id=f"tp{k}") for k in range(6)]
+    total = sum(_size(m) for m in history)
+    update, info = trim_results(history, total - 2000, cfg, "s1")       # the three older results are enough
+    assert sorted(m.id for m in update if m.id.startswith("t")) == ["t1", "t2", "t3"]
+    assert trim_results(history, total - 3500, cfg, "s2") is None       # more would take results the model has not read yet

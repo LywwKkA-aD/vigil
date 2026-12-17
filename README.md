@@ -8,12 +8,12 @@
 **A terminal agent for DevSecOps work on a local model.**<br>
 Commands run in a sandbox without network; a command outside it runs only after you approve its exact text.
 
-[![version 0.3.3](https://img.shields.io/badge/version-0.3.3-FF8204)](pyproject.toml)
+[![version 0.3.4](https://img.shields.io/badge/version-0.3.4-FF8204)](pyproject.toml)
 [![licence MIT](https://img.shields.io/badge/licence-MIT-5C5C6B)](LICENSE)
 [![Python 3.13+](https://img.shields.io/badge/python-3.13%2B-5C5C6B)](pyproject.toml)
 [![platform Linux](https://img.shields.io/badge/platform-Linux-5C5C6B)](#requirements)
 [![model local](https://img.shields.io/badge/model-local-FF8204)](#requirements)
-[![tests 2061 passing, local run](https://img.shields.io/badge/tests-2061%20passing%20%28local%20run%29-44BA82)](#tests)
+[![tests 2087 passing, local run](https://img.shields.io/badge/tests-2087%20passing%20%28local%20run%29-44BA82)](#tests)
 
 [User guide](docs/guide.md) · [Design](docs/design.md) · [Retrieval measurement](docs/retrieval-measurement.md)
 
@@ -48,9 +48,9 @@ Qwen4-35B-A3B) and, for the document index, an embedding server. It is built on 
 | **Sandbox without network** | `run` executes bash under bubblewrap: no network, only the workspace and a private `/tmp` writable, limits on time, memory, processes and file size. `.git` and `.env*` are refused to the file tools. |
 | **Every host command approved** | `run_host` (a command outside the sandbox) shows the exact command and waits for y, n, or "always" for that exact command in this session. Keys typed while vigil is busy are dropped, so nothing typed ahead can answer the question. Your own rules (allow, ask, deny by tool and pattern) and the auto mode can let chosen commands run unasked: [guide](docs/guide.md#rules-and-the-auto-mode). |
 | **Trust for workspace files** | `AGENTS.md`, `.vigil/instructions.md` and `.vigil/skills/` of a workspace are used only after `/trust`, which shows what would enter the prompt and records its SHA-256. Any change makes them untrusted again. They are prompt text only: they cannot change tools, approvals or the sandbox. |
-| **Long runs** | A step budget (`run_limit`, 150 model calls per request) with checkpoints every 25 calls, the last call always spent on the answer. Thinking is sent back to the server. At 75 % of the context the older part is replaced by a summary with fixed sections; the replaced text stays readable for the model. |
+| **Long runs** | A step budget (`run_limit`, 150 model calls per request) with checkpoints every 25 calls, the last call always spent on the answer. Thinking is sent back to the server. Near the context limit old tool results are cut to their start and end first, with no model call; only when that is not enough is the older part replaced by a summary with fixed sections. What was cut or replaced stays readable for the model. |
 | **Document index** | `lookup` searches your own documentation (Markdown, HTML, text; PDF with pypdf) by vectors, keywords and exact identifiers such as `T1003.001`, fused by reciprocal rank. Measured: a correct passage among the first five for 0.91 of 120 questions. |
-| **Help that costs no model call** | Syntax checks on written files, one-line advice on known command failures, a note after repeated identical calls, the closest lines when an edit's text was not found. Before an answer is accepted, the files the request asked for must exist and parse. |
+| **Help that costs no model call** | Syntax checks on written files, one-line advice on known command failures, a note after repeated identical calls, the closest lines when an edit's text was not found. Before an answer is accepted, the files the request asked for must exist and parse; OpenTofu files, sudoers drop-ins and Ansible playbooks are checked by their own tool. |
 | **Stable** | Stopping, a full disk, a server that goes away or a broken reply end in a message that says what happened, not in a traceback; `/retry` asks again. Two bug hunts went over the program for crashes, hangs, lost work and unapproved actions. |
 
 Each of these is described with its settings in the [user guide](docs/guide.md); the reasons are in the
@@ -173,7 +173,8 @@ request_timeout = 1800           # seconds the server may stay silent before a r
 
 # long runs
 run_limit = 150                  # model calls per request
-compact_at = 0.75                # share of the context at which the older part is summarised
+compact_at = 0.75                # share of the context at which room is made
+trim_results = true              # old tool results are cut to their start and end before anything is summarised
 send_thinking = "all"            # all | off: earlier replies go back with their thinking
 
 # the sandbox
@@ -185,6 +186,8 @@ tool_dirs = "auto"               # auto (Homebrew) | off | absolute directories 
 # help for the model
 hints = "on"                     # on | off: short facts appended to tool results
 answer_checks = true             # format guard and deliverable check on the final answer
+domain_checks = true             # tofu, visudo and ansible-playbook read the files written for them
+thinking_cut_note = true         # a step whose thinking the server cut short is told to write down what it decided
 thinking_cut_mark = ""           # the sentence a server other than Strata ends a thinking with when it cuts it short
 check_requirements = false       # a second look at the answer, two short side requests to the model
 instructions = "all"             # all | user | off: instruction files
@@ -292,12 +295,12 @@ makes the kernel kill a process for its memory limit (the desktop may show a war
 `src/vigil/sandbox.py`. `uv run pytest -m live` runs against the real embedding server.
 
 > [!NOTE]
-> No CI runs for this repository. The "2061 passing" badge is the count of a local run of `uv run pytest -q` at
-> version 0.3.3; run the tests yourself before relying on a commit.
+> No CI runs for this repository. The "2087 passing" badge is the count of a local run of `uv run pytest -q` at
+> version 0.3.4; run the tests yourself before relying on a commit.
 
 ## Status, licence, credits
 
-Version 0.3.3. Built and tested: the core, the terminal, context compaction, long runs, instruction files, skills,
+Version 0.3.4. Built and tested: the core, the terminal, context compaction, long runs, instruction files, skills,
 hints and answer checks, the connection to a remote model machine and the document index. New in 0.3 and less
 worn in: web access (`--web`) and the rules with the auto mode (`--auto`); both are off unless you ask for them. `tools/live_check.py` and
 `tools/live_soak.py` walk through the terminal program on a real model. The project is young: expect changes.

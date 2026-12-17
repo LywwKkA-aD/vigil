@@ -5,7 +5,11 @@ step.
 
 When thinking is sent back, a cheaper first stage comes before the summary: the thinking of the oldest replies is
 dropped in one batch, down to half of the context, with no model call. Thinking that has been sent once is never
-changed on a step of its own, so the prompt cache is rebuilt once per batch."""
+changed on a step of its own, so the prompt cache is rebuilt once per batch.
+
+With trim_results on, the first stage is another one: old tool results are cut to their start and end, oldest first,
+and their whole text is saved where the model can read it. Results are most of a long session, and the model's own
+words about them stay. Old thinking goes after that, and a summary is written only when both were not enough."""
 import json
 import os
 import re
@@ -39,6 +43,12 @@ WORTH = 1000                           # tokens: a smaller part is not replaced,
 TRIM_TO = 0.5                          # share of the context that dropping old thinking must reach, or summarise
 KEEP_THINKING = 2                      # the latest replies always keep their thinking
 RETRY_AFTER = 10                       # messages (about five steps) before a failed automatic compaction is tried again
+TRIMMED = "vigil_result_trimmed"       # on a tool result that was cut to its start and end: it is not cut again
+KEEP_RESULTS = 4                       # the newest tool results always stay whole
+RESULT_HEAD, RESULT_TAIL = 400, 200    # characters of an old tool result that stay, from its start and from its end
+RESULT_WORTH = 300                     # tokens: a result is cut only when that saves at least this much
+CUT_RESULT = ("\n[… {n} characters of this result were removed to save context. The whole result is in {path} from line "
+              "{line} ({lines} lines); read it with read_file when you need what is missing.]\n")
 
 INSTRUCTIONS = """\
 You are compacting the working record of a terminal assistant that helps a DevSecOps engineer. The record below is
@@ -203,6 +213,80 @@ def trim_thinking(messages: list[AnyMessage], target: int) -> tuple[list[AIMessa
         extra = {k: v for k, v in m.additional_kwargs.items() if i not in dropped or k != "reasoning_content"}
         update.append(m.model_copy(update={"additional_kwargs": extra, "usage_metadata": None}))
     return update, len(dropped)
+
+
+def _cut(text: str, path: str, line: int) -> str:
+    """An old tool result as it stays in the conversation: its start, where the whole of it is, and its end. The lines
+    are counted as read_file counts them (a carriage return of a progress bar ends a line there too)."""
+    note = CUT_RESULT.format(n=len(text) - RESULT_HEAD - RESULT_TAIL, path=path, line=line, lines=len(text.splitlines()))
+    return text[:RESULT_HEAD] + note + text[-RESULT_TAIL:]
+
+
+def trim_results(messages: list[AnyMessage], target: int, cfg: Config, session_id: str,
+                 thinking: bool = True) -> tuple[list[AnyMessage], dict] | None:
+    """The state update (and what happened) that brings the conversation down to an estimated `target` tokens with no
+    model call: tool results are cut to their start and end, oldest first, and only as many as it takes; when that is
+    not enough and thinking is sent back, the thinking of the oldest replies goes as well. The newest results, results
+    that are short, skill bodies and text attached again stay as they are. The whole text of what was cut is saved in
+    one file of the session's history folder, each result under the call it answered, and the cut result names the
+    file and the line. Copies with the same ids replace the stored messages in place. None: the target cannot be
+    reached this way; nothing was changed or saved then. Raises RuntimeError when the file could not be written."""
+    excess = sum(_size(m, thinking) for m in messages) - target
+    results = [i for i, m in enumerate(messages) if isinstance(m, ToolMessage)]
+    somewhere = f"/.vigil/history/{session_dir(cfg, session_id).name}-000.md"      # as long as the real path, to size the note
+    cut: list[int] = []
+    latest = max((i for i, m in enumerate(messages) if isinstance(m, AIMessage)), default=0)
+    # never a result of the latest step: the model has not read those yet, however many calls the step made
+    for i in (i for i in results[:-KEEP_RESULTS] if i < latest):
+        if excess <= 0:
+            break
+        m = messages[i]
+        text = _text(m.content)
+        if m.additional_kwargs.get(TRIMMED) or placeholder(m) or is_reattached(m):
+            continue
+        saved = tokens(text) - tokens(_cut(text, somewhere, 10_000))
+        if saved < RESULT_WORTH:
+            continue
+        excess -= saved
+        cut.append(i)
+    replies = [i for i, m in enumerate(messages) if isinstance(m, AIMessage)]
+    dropped: set[int] = set()
+    for i in (replies[:-KEEP_THINKING] if thinking else []):
+        if excess <= 0:
+            break
+        if sent_thinking(messages[i]):
+            excess -= _size(messages[i]) - _size(messages[i], thinking=False)
+            dropped.add(i)
+    if excess > 0 or not cut:
+        return None
+    # One file for this batch: a line that says which call a result answered, then the result, whole. Its lines are
+    # the lines read_file will show: that tool ends a line at a carriage return, a form feed and the like as well.
+    lines = ["Tool results that were cut in the conversation to save context, whole, each under the call it answered.", ""]
+    calls: dict[str, str] = {}
+    starts: dict[int, int] = {}
+    for i, m in enumerate(messages):
+        if isinstance(m, AIMessage):
+            calls.update({c["id"]: f"[tool call {c['name']}: {json.dumps(c['args'], ensure_ascii=False)[:300]}]" for c in m.tool_calls})
+        elif i in cut:
+            lines.append(calls.get(m.tool_call_id) or f"[tool call {m.name or 'tool'}]")
+            starts[i] = len(lines) + 1
+            lines += [*_text(m.content).splitlines(), ""]
+    try:
+        path = _save(cfg, session_id, "\n".join(lines))
+    except OSError as problem:
+        raise RuntimeError(f"the cut tool results could not be saved: {problem.strerror or problem}") from problem
+    update: list[AnyMessage] = []
+    for i, m in enumerate(messages):
+        if i in starts:
+            update.append(m.model_copy(update={"content": _cut(_text(m.content), path, starts[i]),
+                                               "additional_kwargs": {**m.additional_kwargs, TRIMMED: True}}))
+        elif isinstance(m, AIMessage):             # the server's token counts describe requests that no longer exist
+            extra = {k: v for k, v in m.additional_kwargs.items() if i not in dropped or k != "reasoning_content"}
+            update.append(m.model_copy(update={"additional_kwargs": extra, "usage_metadata": None}))
+    changed = {m.id: m for m in update}
+    info = {"type": "result_trim", "before": estimate(messages, thinking), "results": len(cut), "replies": len(dropped), "file": path,
+            "after": estimate([changed.get(m.id, m) for m in messages], thinking)}
+    return update, info
 
 
 def _record(messages: list[AnyMessage], result_chars: int | None) -> str:
@@ -374,6 +458,16 @@ class Compaction(AgentMiddleware):
         if fits and self._failed_at is not None and len(messages) < self._failed_at + RETRY_AFTER:
             return None
         write = get_stream_writer()
+        if self.cfg.trim_results:
+            try:
+                lighter = trim_results(messages, int(most * TRIM_TO), self.cfg, self.session_id, thinking)
+            except RuntimeError as problem:        # the file could not be written: the summary is the way on, as without the setting
+                write({"type": "compaction", "error": str(problem)})
+                lighter = None
+            if lighter is not None:
+                update, info = lighter
+                write(info)
+                return {"messages": update}
         trimmed = trim_thinking(messages, int(most * TRIM_TO)) if thinking else None
         if trimmed is not None:
             update, dropped = trimmed

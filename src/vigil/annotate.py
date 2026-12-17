@@ -16,6 +16,7 @@ from langchain_core.messages import ToolMessage
 from vigil import compressed
 from vigil.checks import _run_messages
 from vigil.config import Config
+from vigil.cutshort import STEP, step_note
 from vigil.hints import hints
 from vigil.nearmiss import closest
 from vigil.outcome import clean, exit_code, failed, ran_something
@@ -169,6 +170,12 @@ class Annotations(AgentMiddleware):
         try:
             mark = _mark(request.tool_call, result)
             notes = await self._notes(request.tool_call, result, mark, _earlier(request.state))
+            if self.cfg.thinking_cut_note:
+                state = request.state
+                run = _run_messages(state.get("messages", []) if isinstance(state, dict) else getattr(state, "messages", []))
+                more = (self.cfg.thinking_cut_mark,) if self.cfg.thinking_cut_mark.strip() else ()
+                if found := step_note(run, request.tool_call.get("id"), more, MARK):
+                    notes.append((STEP, found))
         except Exception:                          # a note is never worth a failed tool call
             return result
         mark["notes"] = [kind for kind, _ in notes]

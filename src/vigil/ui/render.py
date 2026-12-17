@@ -385,6 +385,14 @@ class Renderer:
             self.status.context_used = event["after"]
             self._print(Text(f"◇ context: thinking of {event['replies']} earlier steps dropped: "
                              f"{event['before'] // 1000}K → {event['after'] // 1000}K tokens", style=self.look.dim))
+        elif kind == "result_trim":
+            self._settle()
+            self.status.context_used = event["after"]
+            n, replies = event["results"], event.get("replies") or 0
+            what = (f"{n} older tool results cut to their start and end" if n != 1 else "1 older tool result cut to its start and end")
+            what += f", thinking of {replies} earlier steps dropped" if replies else ""
+            self._print(Text(f"◇ context: {what} (whole text in {sanitize(event['file'])}): "
+                             f"{event['before'] // 1000}K → {event['after'] // 1000}K tokens", style=self.look.dim))
         elif kind == "notice":
             self._settle()
             self._print(Text("■ " + sanitize(event["text"]), style=self.look.warn))

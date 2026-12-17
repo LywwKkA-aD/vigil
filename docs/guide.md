@@ -300,6 +300,12 @@ More on the [Brave Search API](https://brave.com/search/api/):
 - **Thinking.** Earlier replies go back to the server with their thinking (`send_thinking = "all"`; `"off"` for
   comparison), so a later step does not re-derive an earlier one. Near the context limit the thinking of the oldest
   replies is dropped first, in one batch, without a model call.
+- **Old tool results** (`trim_results`, on since 0.3.4; `false` brings back the order before it). Tool results are
+  most of a long session. The first thing that happens near the context limit is that old results are cut to
+  their start and end, oldest first and only as many as it takes; the four newest and those of the latest step
+  always stay whole. The
+  whole text of each is saved under `/.vigil/history/`, and the cut result names the file and the line, so the model
+  can read it again. Old thinking goes after that, and a summary is written only when both were not enough.
 - **Compaction.** At `compact_at` (0.75) of `context_tokens` the older part of the conversation is replaced by a
   summary with fixed sections (REQUEST, DONE, FILES, FACTS, FAILED, OPEN). A reply that is not such a summary (the
   model went on with the work instead) is asked for once more and never used as one. vigil itself appends the list of files
@@ -343,6 +349,19 @@ More on the [Brave Search API](https://brave.com/search/api/):
   are not compared, extra keys and `null` are fine, and an example that may belong to another file is not used. Otherwise the model gets one note naming each problem and answers
   again. What can no longer be sent back (the note was used, or no step is left) is shown to you beside the answer
   as "left"; `vigil run` prints it on standard error and puts it under `left` in the `--json` result.
+- **Checks by the file's own tool** (`domain_checks`, on since 0.3.4, `false` turns them off). The
+  deliverable check also asks the tool a written file is meant for, in the sandbox: an OpenTofu or Terraform file
+  (`.tf`, `.tfvars`) must parse (`tofu fmt` reads it; formatting does not count, nothing is initialised and no
+  provider is fetched), a sudoers drop-in must pass `visudo -cf` (a file with include lines, a template and a name
+  sudo would not read from a `sudoers.d` folder are left alone), and an Ansible playbook must pass
+  `ansible-playbook --syntax-check` as far as its own structure goes (conflicting actions, an attribute that does
+  not exist, a task without a module). A role or a collection that this machine does not have, an error inside a
+  role, a vault that cannot be opened and the inventory are never reported. A tool that is not installed is
+  skipped without a word. Where the system's sudo is sudo-rs (Ubuntu from 25.10), sudoers files are checked only
+  if the classic `visudo.ws` is installed: sudo-rs reads a narrower dialect and would call valid files wrong. The
+  checks run in the sandbox like the `run` tool, and they write nothing into the workspace. A playbook's syntax
+  check can run what the workspace names (an inventory script, plugins), so playbooks are not checked when one of
+  your `deny` or `ask` rules names the `run` tool.
 
 `check_requirements = false` (default off): a second look at the answer against the request's requirements, with
 two short side requests to the model. A failed side request skips the check; it never costs you the answer.
@@ -360,6 +379,12 @@ this limit is not the step budget and asks for the next tool call if the request
 `answer_checks = false`, like the other checks. vigil knows the sentence Strata ends such a thinking with; for
 another server put its sentence into `thinking_cut_mark` (it is compared with the end of the thinking, spaces and
 line breaks aside).
+
+In the middle of the work the same limit costs time: the model plans a whole piece of work in one thinking, is
+stopped, and plans it again some steps later. With `thinking_cut_note` (on since 0.3.4, `false` turns it off)
+the tool result of such a step says that the thinking was stopped, that what was worked out is kept, and
+to write it down and take one part a step; at most six times in a run. It is one of the hints: with
+`hints = "off"` nothing is appended.
 
 ## Instruction files
 

@@ -7,6 +7,8 @@ completion_tokens, cached_tokens, thinking_sent, tok_per_s, first_token_s} (thin
 thinking the request carried; None when thinking is not sent back); notice {text} (the run stopped short of an
 answer); error {text};
 thinking_trim {before, after, replies} (old thinking dropped near the context limit);
+result_trim {before, after, results, replies, file} (old tool results cut to their start and end near the context
+limit, their whole text saved in `file`; replies: how many also lost their thinking);
 answer {text} (the final reply as it stands at the end of the run; streamed text is only a preview of it);
 asked_again (the model is asked again within one step, vigil.again, after part of a reply streamed: that reply is
 not used);
