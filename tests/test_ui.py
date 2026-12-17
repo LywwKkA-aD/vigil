@@ -254,6 +254,16 @@ def test_a_thinking_trim_is_one_line_and_the_status_shows_the_smaller_context():
     assert "thinking of 12 earlier steps dropped: 98K → 60K tokens" in out and renderer.status.context_used == 60_200
 
 
+def test_a_result_trim_is_one_line_with_the_file_and_the_status_shows_the_smaller_context():
+    event = {"type": "result_trim", "before": 98_500, "after": 60_200, "results": 23, "replies": 0, "file": "/.vigil/history/s-2.md"}
+    out, renderer = render([event])
+    line = " ".join(out.split())                                       # a narrow terminal wraps it
+    assert "23 older tool results cut to their start and end (whole text in /.vigil/history/s-2.md): 98K → 60K tokens" in line
+    assert renderer.status.context_used == 60_200 and "thinking" not in out
+    out, _ = render([{**event, "results": 1, "replies": 4}])
+    assert "1 older tool result cut to its start and end, thinking of 4 earlier steps dropped (whole text in" in " ".join(out.split())
+
+
 def test_a_format_cut_is_shown_with_the_text_that_was_removed_from_the_answer():
     shown = [{"type": "text_delta", "text": '{"a": 1}\nVerified twice.\n'}, {"type": "usage", "prompt_tokens": 10, "completion_tokens": 5}]
     out, _ = render([*shown, {"type": "check", "kind": "format", "demand": "json",

@@ -300,6 +300,11 @@ More on the [Brave Search API](https://brave.com/search/api/):
 - **Thinking.** Earlier replies go back to the server with their thinking (`send_thinking = "all"`; `"off"` for
   comparison), so a later step does not re-derive an earlier one. Near the context limit the thinking of the oldest
   replies is dropped first, in one batch, without a model call.
+- **Old tool results** (`trim_results = true`, off by default while it is being measured). Tool results are most
+  of a long session. With this setting the first thing that happens near the context limit is that old results are
+  cut to their start and end, oldest first and only as many as it takes; the four newest always stay whole. The
+  whole text of each is saved under `/.vigil/history/`, and the cut result names the file and the line, so the model
+  can read it again. Old thinking goes after that, and a summary is written only when both were not enough.
 - **Compaction.** At `compact_at` (0.75) of `context_tokens` the older part of the conversation is replaced by a
   summary with fixed sections (REQUEST, DONE, FILES, FACTS, FAILED, OPEN). A reply that is not such a summary (the
   model went on with the work instead) is asked for once more and never used as one. vigil itself appends the list of files

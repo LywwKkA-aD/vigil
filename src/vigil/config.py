@@ -73,6 +73,8 @@ class Config:
     shift_enter: bool = True         # ask the terminal to report Shift+Enter apart from Enter (kitty keyboard protocol,
                                      # or modifyOtherKeys in tmux), so that it starts a new line; false: never ask
     compact_at: float = 0.75
+    trim_results: bool = False       # near the context limit, cut old tool results to their start and end first (the whole
+                                     # text is saved for the model to read); a summary is written only when that was not enough
     remote: str = "none"             # "none": the models run on this machine; otherwise a host alias from ~/.ssh/config
     ssh_options: str = ""            # extra options for ssh, rarely needed: the alias should carry everything
     remote_chat_port: int = 0        # the chat server's port on the remote machine; 0 = the same as in base_url
