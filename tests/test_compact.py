@@ -765,3 +765,37 @@ async def test_without_the_setting_old_results_are_summarised_as_before(mock_ser
         events = await collect(s.send("go"))
     assert not [e for e in events if e["type"] == "result_trim"]
     assert [e for e in events if e["type"] == "compaction" and "file" in e]
+
+
+def test_the_line_named_in_a_cut_result_is_the_line_read_file_shows_even_after_output_with_carriage_returns(tmp_path):
+    import re
+
+    from vigil.compact import _size, trim_results
+    from vigil.files import WorkspaceFiles
+    cfg = config(tmp_path, "http://127.0.0.1:1")
+    bars = "".join(f"Downloading {n}%\r" for n in range(0, 100, 5)) + "done\x0cpage two end\n" + "x" * 3000
+    history = [HumanMessage("go", id="h"), *step_with_result(1, bars)] + [m for n in range(2, 9) for m in step_with_result(n)]
+    update, info = trim_results(history, sum(_size(m) for m in history) - 3000, cfg, "s1")
+    note = next(m for m in update if m.id == "t3").content
+    line, count = map(int, re.search(r"from line (\d+) \((\d+) lines\)", note).groups())
+    folder = cfg.state_dir / "artifacts" / "s1"
+    shown = WorkspaceFiles(folder).read("/history/" + info["file"].rsplit("/", 1)[1], offset=line - 1, limit=count)
+    text = shown.file_data["content"]
+    assert text.split("\n")[0].endswith("START-3") and text.rstrip("\n").split("\n")[-1].endswith("END-3")
+    first = next(m for m in update if m.id == "t1").content
+    line, count = map(int, re.search(r"from line (\d+) \((\d+) lines\)", first).groups())
+    shown = WorkspaceFiles(folder).read("/history/" + info["file"].rsplit("/", 1)[1], offset=line - 1, limit=count)
+    assert shown.file_data["content"].split("\n")[0].endswith("Downloading 0%") and count == 24
+
+
+def test_the_results_of_the_latest_step_are_never_cut_however_many_calls_it_made(tmp_path):
+    from vigil.compact import _size, trim_results
+    cfg = config(tmp_path, "http://127.0.0.1:1")
+    history = [HumanMessage("go", id="h")] + [m for n in range(1, 4) for m in step_with_result(n)]
+    body = "START\n" + "wide step line\n" * 200 + "END"
+    calls = [{"id": f"p{k}", "name": "run", "args": {"command": f"cat part{k}"}} for k in range(6)]
+    history += [AIMessage("", id="ai-9", tool_calls=calls)] + [ToolMessage(body, tool_call_id=f"p{k}", name="run", id=f"tp{k}") for k in range(6)]
+    total = sum(_size(m) for m in history)
+    update, info = trim_results(history, total - 2000, cfg, "s1")       # the three older results are enough
+    assert sorted(m.id for m in update if m.id.startswith("t")) == ["t1", "t2", "t3"]
+    assert trim_results(history, total - 3500, cfg, "s2") is None       # more would take results the model has not read yet

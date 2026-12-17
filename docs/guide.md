@@ -351,11 +351,16 @@ More on the [Brave Search API](https://brave.com/search/api/):
 - **Checks by the file's own tool** (`domain_checks = true`, off by default while it is being measured). The
   deliverable check also asks the tool a written file is meant for, in the sandbox: an OpenTofu or Terraform file
   (`.tf`, `.tfvars`) must parse (`tofu fmt` reads it; formatting does not count, nothing is initialised and no
-  provider is fetched), a sudoers drop-in must pass `visudo -cf` (a file with include lines is left alone), and an
-  Ansible playbook must pass `ansible-playbook --syntax-check` as far as its own structure goes (conflicting
-  actions, an attribute that does not exist, a task without a module). A role or a collection that this machine
-  does not have, a vault that cannot be opened and the inventory are never reported. A tool that is not installed
-  is skipped without a word.
+  provider is fetched), a sudoers drop-in must pass `visudo -cf` (a file with include lines, a template and a name
+  sudo would not read from a `sudoers.d` folder are left alone), and an Ansible playbook must pass
+  `ansible-playbook --syntax-check` as far as its own structure goes (conflicting actions, an attribute that does
+  not exist, a task without a module). A role or a collection that this machine does not have, an error inside a
+  role, a vault that cannot be opened and the inventory are never reported. A tool that is not installed is
+  skipped without a word. Where the system's sudo is sudo-rs (Ubuntu from 25.10), sudoers files are checked only
+  if the classic `visudo.ws` is installed: sudo-rs reads a narrower dialect and would call valid files wrong. The
+  checks run in the sandbox like the `run` tool, and they write nothing into the workspace. A playbook's syntax
+  check can run what the workspace names (an inventory script, plugins), so playbooks are not checked when one of
+  your `deny` or `ask` rules names the `run` tool.
 
 `check_requirements = false` (default off): a second look at the answer against the request's requirements, with
 two short side requests to the model. A failed side request skips the check; it never costs you the answer.
@@ -377,7 +382,8 @@ line breaks aside).
 In the middle of the work the same limit costs time: the model plans a whole piece of work in one thinking, is
 stopped, and plans it again some steps later. With `thinking_cut_note = true` (off by default while it is being
 measured) the tool result of such a step says that the thinking was stopped, that what was worked out is kept, and
-to write it down and take one part a step; at most six times in a run.
+to write it down and take one part a step; at most six times in a run. It is one of the hints: with
+`hints = "off"` nothing is appended.
 
 ## Instruction files
 

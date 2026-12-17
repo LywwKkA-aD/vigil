@@ -71,6 +71,7 @@ class Config:
                                            # Ansible playbooks are checked by their own tool, in the sandbox
     thinking_cut_note: bool = False        # a step whose thinking the server cut short at its limit is told so in its
                                            # tool result: what was worked out is kept, write it down, one part a step
+                                           # (one of the hints: nothing is appended with hints = "off")
     undo_keep_days: int = 30               # copies kept for /undo are removed when their session has not changed for
                                            # this many days (looked at when a session opens); 0: never
     theme: str = "ember"

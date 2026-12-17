@@ -216,8 +216,9 @@ def trim_thinking(messages: list[AnyMessage], target: int) -> tuple[list[AIMessa
 
 
 def _cut(text: str, path: str, line: int) -> str:
-    """An old tool result as it stays in the conversation: its start, where the whole of it is, and its end."""
-    note = CUT_RESULT.format(n=len(text) - RESULT_HEAD - RESULT_TAIL, path=path, line=line, lines=text.count("\n") + 1)
+    """An old tool result as it stays in the conversation: its start, where the whole of it is, and its end. The lines
+    are counted as read_file counts them (a carriage return of a progress bar ends a line there too)."""
+    note = CUT_RESULT.format(n=len(text) - RESULT_HEAD - RESULT_TAIL, path=path, line=line, lines=len(text.splitlines()))
     return text[:RESULT_HEAD] + note + text[-RESULT_TAIL:]
 
 
@@ -234,7 +235,9 @@ def trim_results(messages: list[AnyMessage], target: int, cfg: Config, session_i
     results = [i for i, m in enumerate(messages) if isinstance(m, ToolMessage)]
     somewhere = f"/.vigil/history/{session_dir(cfg, session_id).name}-000.md"      # as long as the real path, to size the note
     cut: list[int] = []
-    for i in results[:-KEEP_RESULTS]:
+    latest = max((i for i, m in enumerate(messages) if isinstance(m, AIMessage)), default=0)
+    # never a result of the latest step: the model has not read those yet, however many calls the step made
+    for i in (i for i in results[:-KEEP_RESULTS] if i < latest):
         if excess <= 0:
             break
         m = messages[i]
@@ -256,7 +259,8 @@ def trim_results(messages: list[AnyMessage], target: int, cfg: Config, session_i
             dropped.add(i)
     if excess > 0 or not cut:
         return None
-    # One file for this batch: a line that says which call a result answered, then the result, whole.
+    # One file for this batch: a line that says which call a result answered, then the result, whole. Its lines are
+    # the lines read_file will show: that tool ends a line at a carriage return, a form feed and the like as well.
     lines = ["Tool results that were cut in the conversation to save context, whole, each under the call it answered.", ""]
     calls: dict[str, str] = {}
     starts: dict[int, int] = {}
@@ -266,7 +270,7 @@ def trim_results(messages: list[AnyMessage], target: int, cfg: Config, session_i
         elif i in cut:
             lines.append(calls.get(m.tool_call_id) or f"[tool call {m.name or 'tool'}]")
             starts[i] = len(lines) + 1
-            lines += [*_text(m.content).split("\n"), ""]
+            lines += [*_text(m.content).splitlines(), ""]
     try:
         path = _save(cfg, session_id, "\n".join(lines))
     except OSError as problem:

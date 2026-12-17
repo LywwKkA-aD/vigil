@@ -228,14 +228,15 @@ async def broken(cfg: Config, paths: list[str]) -> dict[str, str]:
 # - OpenTofu / Terraform (.tf, .tfvars): `tofu fmt` reads the file; only a parse error counts, never the formatting.
 #   Nothing is initialised and no provider is asked for.
 # - a sudoers drop-in (a file in a sudoers.d folder, or named sudoers): `visudo -cf`. A file with include lines is
-#   left alone: they name folders of the machine vigil runs on. Where sudo-rs is the system's sudo (Ubuntu from
-#   25.10), the classic visudo.ws is asked when it is there, and "unknown setting" is never reported: sudo-rs does
-#   not know `Defaults logfile`, which every classic sudo does (182 false finds in the files of earlier runs).
+#   left alone (they name folders of the machine vigil runs on), and so are a template and a name sudo would not
+#   read from such a folder (a dot in it, a ~ at its end). Where sudo-rs is the system's sudo (Ubuntu from 25.10),
+#   the classic visudo.ws is asked; without it nothing is checked, since sudo-rs reads another dialect: it does not
+#   know `Defaults logfile` or wildcards in arguments (182 false finds in the files of earlier runs).
 # - an Ansible playbook (a YAML list with a play in it): `ansible-playbook --syntax-check`, and of what it says only
 #   the errors in the playbook's own structure. A role or a collection that is not on this machine, a vault that
 #   cannot be opened and anything about the inventory are not reported.
 _HCL = ("tf", "tfvars", "tofu")
-_SUDOERS = re.compile(r"(?:^|/)(?:sudoers\.d/[^/]+|sudoers)$")
+_SUDOERS = re.compile(r"(?:^|/)(?:sudoers\.d/[^/.]*[^/.~]|sudoers)$")      # as sudo reads such a folder: no dot in the name, no ~ at its end
 _DOMAIN = {"hcl": "is not valid OpenTofu", "sudoers": "is not a valid sudoers file", "play": "is not a valid Ansible playbook"}
 _MOST_PLAYS = 3                            # playbooks checked per answer: each takes a second or two
 DOMAIN_TIMEOUT = 90                        # seconds for all of them
@@ -246,10 +247,16 @@ def report(i, line, msg):
 def run(argv, seconds, cwd=None):
     r = subprocess.run(argv, capture_output=True, text=True, timeout=seconds, cwd=cwd, env=ENV, stdin=subprocess.DEVNULL)
     return r.returncode, re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", r.stderr + "\n" + r.stdout)
-ENV = dict(os.environ, NO_COLOR="1", ANSIBLE_NOCOLOR="1", ANSIBLE_NOCOWS="1", ANSIBLE_LOCAL_TEMP="/tmp/.ansible",
-           ANSIBLE_HOME="/tmp/.ansible", PYTHONWARNINGS="ignore")
+ENV = dict(os.environ, HOME="/tmp", NO_COLOR="1", ANSIBLE_NOCOLOR="1", ANSIBLE_NOCOWS="1", ANSIBLE_LOCAL_TEMP="/tmp/.ansible",
+           ANSIBLE_HOME="/tmp/.ansible", PYTHONWARNINGS="ignore")          # HOME: the tools leave their folders in /tmp, not in the workspace
 tofu = shutil.which("tofu") or shutil.which("terraform")
-visudo, ansible = shutil.which("visudo.ws") or shutil.which("visudo"), shutil.which("ansible-playbook")
+ansible = shutil.which("ansible-playbook") if sys.argv[1] != "0" else None
+visudo = shutil.which("visudo.ws")
+if not visudo and (found := shutil.which("visudo")):
+    try:                                         # sudo-rs reads another dialect (no wildcards in arguments, fewer settings): it is not asked
+        visudo = None if re.search(r"sudo-rs|visudo-rs", run([found, "--version"], 10)[1]) else found
+    except Exception:
+        visudo = None
 root, plays = os.getcwd(), 0
 for i, spec in enumerate(sys.argv[2:]):
     kind, path = spec.split(":", 1)
@@ -260,7 +267,8 @@ for i, spec in enumerate(sys.argv[2:]):
             if code and what:
                 report(i, int(where[1]) if where else None, what[1])
         elif kind == "sudoers" and visudo:
-            if re.search(r"^\s*[#@]include", open(path, errors="replace").read(), re.M):
+            text = open(path, errors="replace").read()
+            if re.search(r"^\s*[#@]include", text, re.M) or "{{" in text or "{%" in text:      # includes; a template
                 continue
             code, out = run([visudo, "-cf", path], 10)
             found = re.search(r":(\d+):\d+: (.+)", out)
@@ -281,8 +289,11 @@ for i, spec in enumerate(sys.argv[2:]):
             code, out = run([ansible, "--syntax-check", os.path.abspath(path)], 40, cwd=home)
             found = re.search(r"(?:\[ERROR\]: |ERROR! )(.+)", out)
             if code and found and re.search(r"conflicting action statements|is not a valid attribute for|no module/action detected in task", found[1]):
-                where = re.search(r"Origin: .*?:(\d+):\d+", out) or re.search(r"line (\d+), column", out)
-                report(i, int(where[1]) if where else None, found[1].rstrip(". "))
+                where = (re.search(r"Origin: (.*?):(\d+):\d+", out)
+                         or re.search(r"appears to be in '(.*?)': line (\d+), column", out))
+                # an error in a role or an included file is not this file's: its line would name nothing here
+                if where and os.path.realpath(os.path.join(home, where[1])) == os.path.realpath(path):
+                    report(i, int(where[2]), found[1].rstrip(". "))
     except Exception:
         continue
 """.replace("MARK", _MARK)
@@ -310,11 +321,15 @@ async def invalid(cfg: Config, paths: list[str]) -> dict[str, str]:
     chosen = [(path, kind, real) for real, (path, kind) in files.items()][-_MOST:]
     if not chosen:
         return {}
-    command = (f"python3 -I -B -c {shlex.quote(_VALIDATOR)} {_MOST_PLAYS} "
+    # A playbook's syntax check can run what the workspace names (an inventory script, plugins): where the engineer
+    # has a rule that refuses or asks about the run tool, vigil does not run it on its own.
+    ruled = any(str(rule).split(":", 1)[0].strip() == "run" for rule in (*cfg.deny, *cfg.ask))
+    command = (f"python3 -I -B -c {shlex.quote(_VALIDATOR)} {0 if ruled else _MOST_PLAYS} "
                + " ".join(shlex.quote(f"{kind}:{real}") for _, kind, real in chosen))
     try:
         result = await run_sandboxed(workspace, command, timeout=DOMAIN_TIMEOUT, memory_mb=cfg.sandbox_memory_mb,
-                                     processes=cfg.sandbox_processes, tools=tool_dirs(cfg.tool_dirs))
+                                     processes=cfg.sandbox_processes, state_dir=Path(cfg.state_dir),
+                                     tools=tool_dirs(cfg.tool_dirs))
     except Exception:          # noqa: BLE001 - a check that cannot run says nothing
         return {}
     found: dict[str, str] = {}

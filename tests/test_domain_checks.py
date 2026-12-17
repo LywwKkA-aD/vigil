@@ -53,6 +53,11 @@ async def test_a_sudoers_drop_in_that_visudo_rejects_is_reported_and_a_file_with
         "remediation/db-01/etc/sudoers.d/41-ops": "ops ALL=(ALL NOPASSWD /bin/x\n",
         "remediation/db-01/etc/sudoers": "Defaults env_reset\nroot ALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n",
         "docs/sudoers.md": "ops ALL=(ALL NOPASSWD /bin/x\n",
+        # what sudo itself does not read from such a folder, and templates, are not sudoers files to check
+        "roles/base/templates/sudoers.d/deploy.j2": "{{ deploy_user }} ALL=(ALL) NOPASSWD: /bin/x\n",
+        "roles/base/templates/sudoers.d/ops": "{{ ops_user }} ALL=(ALL) NOPASSWD: /bin/x\n",
+        "roles/base/files/sudoers.d/README.md": "Files here are copied to the hosts.\n",
+        "roles/base/files/sudoers.d/40-old~": "ops ALL=(ALL NOPASSWD /bin/x\n",
         # a setting of classic sudo that sudo-rs (Ubuntu's visudo from 25.10) does not know: no error
         "hosts/db-02/etc/sudoers.d/00-defaults": "Defaults env_reset\nDefaults use_pty\nDefaults logfile=/var/log/sudo.log\n",
     })
@@ -111,3 +116,62 @@ async def test_without_the_setting_the_file_is_not_checked_this_way(mock_server,
     script = [call("write_file", file_path="/main.tf", content='variable "n" {\n  type = \n}\n'), {"content": "Written."}]
     events, srv, _, _ = await run(mock_server, tmp_path, script, "Write the module.")
     assert len(srv.requests) == 2 and notes(srv) == []
+
+
+@needs_sandbox
+@needs_ansible
+async def test_an_error_inside_a_role_is_not_reported_against_the_playbook_that_uses_it(tmp_path):
+    role = ("---\n" + "- name: fine\n  ansible.builtin.debug:\n    msg: hi\n" * 2
+            + "- name: two actions\n  ansible.builtin.copy:\n    src: a\n    dest: /b\n  ansible.builtin.file:\n    path: /c\n")
+    paths = put(tmp_path, {"site.yml": "---\n- hosts: all\n  roles:\n    - web\n", "roles/web/tasks/main.yml": role})
+    assert await invalid(Config.load(None, workspace=tmp_path), paths) == {}
+
+
+@needs_sandbox
+@needs_tofu
+async def test_the_checks_leave_nothing_behind_in_the_workspace(tmp_path):
+    tmp_path = tmp_path / "ws"                 # the test's own config and state folders lie beside it
+    put(tmp_path, {"main.tf": 'variable "n" {\n  type = number\n}\n', "etc/sudoers.d/ops": "ops ALL=(ALL) ALL\n",
+                   "site.yml": PLAY + "    - name: say\n      ansible.builtin.debug:\n        msg: hi\n"})
+    before = sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*"))
+    assert await invalid(Config.load(None, workspace=tmp_path), ["/main.tf", "/etc/sudoers.d/ops", "/site.yml"]) == {}
+    assert sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*")) == before
+
+
+@needs_sandbox
+@pytest.mark.skipif("rs" not in __import__("subprocess").run(["/usr/sbin/visudo", "--version"], capture_output=True, text=True).stdout,
+                    reason="the system's visudo is not sudo-rs")
+async def test_where_only_sudo_rs_is_there_sudoers_files_are_not_checked_at_all(tmp_path, monkeypatch):
+    import vigil.deliverables as d
+    assert 'shutil.which("visudo.ws")' in d._VALIDATOR
+    monkeypatch.setattr(d, "_VALIDATOR", d._VALIDATOR.replace('shutil.which("visudo.ws")', "None"))     # a machine without classic sudo
+    paths = put(tmp_path, {"etc/sudoers.d/deploy": "deploy ALL=(root) /usr/bin/systemctl restart app*\n",   # valid for classic sudo
+                           "etc/sudoers.d/broken": "ops ALL=(ALL NOPASSWD /bin/x\n"})
+    assert await invalid(Config.load(None, workspace=tmp_path), paths) == {}
+
+
+@needs_sandbox
+async def test_the_checks_run_with_the_state_folder_protected_like_the_run_tool(tmp_path, monkeypatch):
+    import vigil.deliverables as d
+    seen = []
+
+    async def spy(workspace, command, **kw):
+        seen.append(kw)
+        return await real(workspace, command, **kw)
+
+    real = d.run_sandboxed
+    monkeypatch.setattr(d, "run_sandboxed", spy)
+    put(tmp_path, {"main.tf": "x = 1\n"})
+    cfg = Config.load(None, workspace=tmp_path, state_dir=tmp_path / ".state")
+    await invalid(cfg, ["/main.tf"])
+    assert [kw.get("state_dir") for kw in seen] == [cfg.state_dir]
+
+
+@needs_sandbox
+@needs_ansible
+async def test_a_playbook_is_not_run_through_ansible_when_the_engineer_has_a_rule_about_the_run_tool(tmp_path):
+    bad = {"two.yml": PLAY + "    - name: a\n      ansible.builtin.copy:\n        src: a\n      ansible.builtin.file:\n        path: /c\n"}
+    paths = put(tmp_path, bad)
+    assert set(await invalid(Config.load(None, workspace=tmp_path), paths)) == {"/two.yml"}
+    for rules in ({"deny": ("run",)}, {"ask": ("run: ansible-playbook *",)}):
+        assert await invalid(Config.load(None, workspace=tmp_path, **rules), paths) == {}
