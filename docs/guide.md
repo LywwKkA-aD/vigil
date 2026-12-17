@@ -348,6 +348,14 @@ More on the [Brave Search API](https://brave.com/search/api/):
   are not compared, extra keys and `null` are fine, and an example that may belong to another file is not used. Otherwise the model gets one note naming each problem and answers
   again. What can no longer be sent back (the note was used, or no step is left) is shown to you beside the answer
   as "left"; `vigil run` prints it on standard error and puts it under `left` in the `--json` result.
+- **Checks by the file's own tool** (`domain_checks = true`, off by default while it is being measured). The
+  deliverable check also asks the tool a written file is meant for, in the sandbox: an OpenTofu or Terraform file
+  (`.tf`, `.tfvars`) must parse (`tofu fmt` reads it; formatting does not count, nothing is initialised and no
+  provider is fetched), a sudoers drop-in must pass `visudo -cf` (a file with include lines is left alone), and an
+  Ansible playbook must pass `ansible-playbook --syntax-check` as far as its own structure goes (conflicting
+  actions, an attribute that does not exist, a task without a module). A role or a collection that this machine
+  does not have, a vault that cannot be opened and the inventory are never reported. A tool that is not installed
+  is skipped without a word.
 
 `check_requirements = false` (default off): a second look at the answer against the request's requirements, with
 two short side requests to the model. A failed side request skips the check; it never costs you the answer.

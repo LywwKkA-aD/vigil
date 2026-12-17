@@ -67,6 +67,8 @@ class Config:
                                            # files that are missing and written files that do not parse go back once
     thinking_cut_mark: str = ""            # the sentence your model server ends a thinking with when it cuts it short
                                            # at its limit, when it is not one vigil knows (Strata's is known)
+    domain_checks: bool = False            # before an answer is accepted, written OpenTofu files, sudoers drop-ins and
+                                           # Ansible playbooks are checked by their own tool, in the sandbox
     thinking_cut_note: bool = False        # a step whose thinking the server cut short at its limit is told so in its
                                            # tool result: what was worked out is kept, write it down, one part a step
     undo_keep_days: int = 30               # copies kept for /undo are removed when their session has not changed for
