@@ -67,9 +67,9 @@ class Config:
                                            # files that are missing and written files that do not parse go back once
     thinking_cut_mark: str = ""            # the sentence your model server ends a thinking with when it cuts it short
                                            # at its limit, when it is not one vigil knows (Strata's is known)
-    domain_checks: bool = False            # before an answer is accepted, written OpenTofu files, sudoers drop-ins and
+    domain_checks: bool = True             # before an answer is accepted, written OpenTofu files, sudoers drop-ins and
                                            # Ansible playbooks are checked by their own tool, in the sandbox
-    thinking_cut_note: bool = False        # a step whose thinking the server cut short at its limit is told so in its
+    thinking_cut_note: bool = True         # a step whose thinking the server cut short at its limit is told so in its
                                            # tool result: what was worked out is kept, write it down, one part a step
                                            # (one of the hints: nothing is appended with hints = "off")
     undo_keep_days: int = 30               # copies kept for /undo are removed when their session has not changed for
@@ -78,7 +78,7 @@ class Config:
     shift_enter: bool = True         # ask the terminal to report Shift+Enter apart from Enter (kitty keyboard protocol,
                                      # or modifyOtherKeys in tmux), so that it starts a new line; false: never ask
     compact_at: float = 0.75
-    trim_results: bool = False       # near the context limit, cut old tool results to their start and end first (the whole
+    trim_results: bool = True        # near the context limit, cut old tool results to their start and end first (the whole
                                      # text is saved for the model to read); a summary is written only when that was not enough
     remote: str = "none"             # "none": the models run on this machine; otherwise a host alias from ~/.ssh/config
     ssh_options: str = ""            # extra options for ssh, rarely needed: the alias should carry everything

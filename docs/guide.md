@@ -300,9 +300,10 @@ More on the [Brave Search API](https://brave.com/search/api/):
 - **Thinking.** Earlier replies go back to the server with their thinking (`send_thinking = "all"`; `"off"` for
   comparison), so a later step does not re-derive an earlier one. Near the context limit the thinking of the oldest
   replies is dropped first, in one batch, without a model call.
-- **Old tool results** (`trim_results = true`, off by default while it is being measured). Tool results are most
-  of a long session. With this setting the first thing that happens near the context limit is that old results are
-  cut to their start and end, oldest first and only as many as it takes; the four newest always stay whole. The
+- **Old tool results** (`trim_results`, on since 0.3.4; `false` brings back the order before it). Tool results are
+  most of a long session. The first thing that happens near the context limit is that old results are cut to
+  their start and end, oldest first and only as many as it takes; the four newest and those of the latest step
+  always stay whole. The
   whole text of each is saved under `/.vigil/history/`, and the cut result names the file and the line, so the model
   can read it again. Old thinking goes after that, and a summary is written only when both were not enough.
 - **Compaction.** At `compact_at` (0.75) of `context_tokens` the older part of the conversation is replaced by a
@@ -348,7 +349,7 @@ More on the [Brave Search API](https://brave.com/search/api/):
   are not compared, extra keys and `null` are fine, and an example that may belong to another file is not used. Otherwise the model gets one note naming each problem and answers
   again. What can no longer be sent back (the note was used, or no step is left) is shown to you beside the answer
   as "left"; `vigil run` prints it on standard error and puts it under `left` in the `--json` result.
-- **Checks by the file's own tool** (`domain_checks = true`, off by default while it is being measured). The
+- **Checks by the file's own tool** (`domain_checks`, on since 0.3.4, `false` turns them off). The
   deliverable check also asks the tool a written file is meant for, in the sandbox: an OpenTofu or Terraform file
   (`.tf`, `.tfvars`) must parse (`tofu fmt` reads it; formatting does not count, nothing is initialised and no
   provider is fetched), a sudoers drop-in must pass `visudo -cf` (a file with include lines, a template and a name
@@ -380,8 +381,8 @@ another server put its sentence into `thinking_cut_mark` (it is compared with th
 line breaks aside).
 
 In the middle of the work the same limit costs time: the model plans a whole piece of work in one thinking, is
-stopped, and plans it again some steps later. With `thinking_cut_note = true` (off by default while it is being
-measured) the tool result of such a step says that the thinking was stopped, that what was worked out is kept, and
+stopped, and plans it again some steps later. With `thinking_cut_note` (on since 0.3.4, `false` turns it off)
+the tool result of such a step says that the thinking was stopped, that what was worked out is kept, and
 to write it down and take one part a step; at most six times in a run. It is one of the hints: with
 `hints = "off"` nothing is appended.
 

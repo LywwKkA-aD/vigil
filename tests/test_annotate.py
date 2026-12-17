@@ -307,8 +307,8 @@ async def test_a_step_whose_thinking_was_cut_short_is_told_so_in_its_tool_result
         assert later["messages"][:len(earlier["messages"])] == earlier["messages"]
 
 
-async def test_without_the_setting_a_cut_step_gets_no_note(mock_server, tmp_path):
-    results, _ = await go(mock_server, tmp_path, [{**call("run", command="echo two"), "reasoning": PLANNED}])
+async def test_with_the_setting_off_a_cut_step_gets_no_note(mock_server, tmp_path):
+    results, _ = await go(mock_server, tmp_path, [{**call("run", command="echo two"), "reasoning": PLANNED}], thinking_cut_note=False)
     assert results[0].content == "two\n[exit code 0]"
 
 

@@ -112,9 +112,9 @@ async def test_a_written_opentofu_file_that_does_not_parse_goes_back_once_with_t
 
 @needs_sandbox
 @needs_tofu
-async def test_without_the_setting_the_file_is_not_checked_this_way(mock_server, tmp_path):
+async def test_with_the_setting_off_the_file_is_not_checked_this_way(mock_server, tmp_path):
     script = [call("write_file", file_path="/main.tf", content='variable "n" {\n  type = \n}\n'), {"content": "Written."}]
-    events, srv, _, _ = await run(mock_server, tmp_path, script, "Write the module.")
+    events, srv, _, _ = await run(mock_server, tmp_path, script, "Write the module.", domain_checks=False)
     assert len(srv.requests) == 2 and notes(srv) == []
 
 

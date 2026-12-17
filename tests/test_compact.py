@@ -756,11 +756,12 @@ async def test_near_the_context_limit_old_results_are_cut_and_no_summary_is_aske
     assert events[-1] == {"type": "done", "reason": "answer"}
 
 
-async def test_without_the_setting_old_results_are_summarised_as_before(mock_server, tmp_path):
+async def test_with_the_setting_off_old_results_are_summarised_as_before(mock_server, tmp_path):
     big = {"prompt_tokens": 12500, "completion_tokens": 50}
     steps = [call("run", command=WORDY) for _ in range(9)]
     srv = await mock_server([*steps[:8], {**steps[8], "usage": big}, {"content": SUMMARY}, {"content": "all done"}])
-    cfg = config(tmp_path, srv.url, context_tokens=16000, max_tokens=400, check_ran_code=False, send_thinking="off")
+    cfg = config(tmp_path, srv.url, context_tokens=16000, max_tokens=400, check_ran_code=False, send_thinking="off",
+                 trim_results=False)
     async with Session.open(cfg) as s:
         events = await collect(s.send("go"))
     assert not [e for e in events if e["type"] == "result_trim"]
