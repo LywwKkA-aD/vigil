@@ -366,6 +366,11 @@ this limit is not the step budget and asks for the next tool call if the request
 another server put its sentence into `thinking_cut_mark` (it is compared with the end of the thinking, spaces and
 line breaks aside).
 
+In the middle of the work the same limit costs time: the model plans a whole piece of work in one thinking, is
+stopped, and plans it again some steps later. With `thinking_cut_note = true` (off by default while it is being
+measured) the tool result of such a step says that the thinking was stopped, that what was worked out is kept, and
+to write it down and take one part a step; at most six times in a run.
+
 ## Instruction files
 
 Standing instructions, read once when a session starts:

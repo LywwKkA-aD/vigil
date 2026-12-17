@@ -288,3 +288,58 @@ async def test_a_path_that_leaves_the_workspace_is_not_looked_into(mock_server, 
     (tmp_path / "outside.gz").write_bytes(gzip.compress(b"x" * 100))
     results, srv = await go(mock_server, tmp_path, [call("run", command="grep -c x ../outside.gz; true")])
     assert not noted(results[0])
+
+
+CUT_MARK = "I have thought about this long enough; time to give my answer."
+PLANNED = "Let me write the remediation files now. Let me plan each host. app-01: ... " + CUT_MARK
+
+
+async def test_a_step_whose_thinking_was_cut_short_is_told_so_in_its_tool_result(mock_server, tmp_path):
+    script = [{**call("run", command="echo one"), "reasoning": "look first"},
+              {**call("run", command="echo two"), "reasoning": PLANNED},
+              {**call("run", command="echo three"), "reasoning": "go on"}]
+    results, srv = await go(mock_server, tmp_path, script, thinking_cut_note=True)
+    assert [("limit on the thinking of one step" in r.content) for r in results] == [False, True, False]
+    note = results[1].content.split("\n\n", 1)[1]
+    assert results[1].content.startswith("two\n") and "do not work it out again" in note and "notes file" in note
+    assert "not the step budget" in note and "one at a time" in note
+    for earlier, later in zip(srv.requests, srv.requests[1:]):             # the note is stored, never rewritten
+        assert later["messages"][:len(earlier["messages"])] == earlier["messages"]
+
+
+async def test_without_the_setting_a_cut_step_gets_no_note(mock_server, tmp_path):
+    results, _ = await go(mock_server, tmp_path, [{**call("run", command="echo two"), "reasoning": PLANNED}])
+    assert results[0].content == "two\n[exit code 0]"
+
+
+async def test_a_second_cut_soon_after_the_first_is_told_to_take_one_part_only(mock_server, tmp_path):
+    script = [{**call("run", command="echo one"), "reasoning": PLANNED},
+              {**call("run", command="echo two"), "reasoning": "a short look"},
+              {**call("run", command="echo three"), "reasoning": PLANNED},
+              {**call("run", command="echo four"), "reasoning": "short"}, {**call("run", command="echo five"), "reasoning": "short"},
+              {**call("run", command="echo six"), "reasoning": "short"}, {**call("run", command="echo seven"), "reasoning": "short"},
+              {**call("run", command="echo eight"), "reasoning": PLANNED}]
+    results, _ = await go(mock_server, tmp_path, script, thinking_cut_note=True)
+    assert "do not work it out again" in results[0].content and "again" not in results[1].content
+    assert "stopped by the server's limit again, 2 steps after the last time" in results[2].content
+    assert "one part only" in results[2].content and "do not work it out again" not in results[2].content
+    assert "do not work it out again" in results[7].content            # five steps later it is a first time again
+
+
+async def test_only_the_first_result_of_a_cut_step_carries_the_note(mock_server, tmp_path):
+    both = {"tool_calls": [{"id": "a1", "name": "run", "arguments": json.dumps({"command": "echo a"})},
+                           {"id": "a2", "name": "run", "arguments": json.dumps({"command": "echo b"})}], "reasoning": PLANNED}
+    results, _ = await go(mock_server, tmp_path, [both], thinking_cut_note=True)
+    assert ["limit on the thinking" in r.content for r in results] == [True, False]
+
+
+async def test_a_run_gets_at_most_six_notes_about_cut_thinking(mock_server, tmp_path):
+    script = [{**call("run", command=f"echo {i}"), "reasoning": PLANNED} for i in range(9)]
+    results, _ = await go(mock_server, tmp_path, script, thinking_cut_note=True)
+    assert sum("server's limit" in r.content for r in results) == 6 and results[-1].content == "8\n[exit code 0]"
+
+
+async def test_the_closing_sentence_named_in_the_settings_counts_for_the_note_too(mock_server, tmp_path):
+    script = [{**call("run", command="echo two"), "reasoning": "Plan, plan. [thinking budget reached]"}]
+    results, _ = await go(mock_server, tmp_path, script, thinking_cut_note=True, thinking_cut_mark="[thinking budget reached]")
+    assert "limit on the thinking of one step" in results[0].content
